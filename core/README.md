@@ -15,6 +15,7 @@
 | `confidential` | 기밀어 사전(문서에서 자동 추출 + 수동 보완), 외부 쿼리 필터 | M4 |
 | `connectors` | 외부 연동 프록시(허용 목록·기밀어 차단·키 가림·스냅샷·폐쇄망 차단), 웹 조회, OpenDART·KIPRIS Plus·KOSIS·ECOS 커넥터 | M4 |
 | `agents` | 에이전트 실행 루프, 도구, 제안·발견 모델, 에이전트 4종(자료 추출·특허·시장·재무), 에이전트 eval | M4 |
+| `reports` | 보고서 사양(YAML), 문장·표 초안(LLM 또는 분석 문장), 자리표시자, DOCX 렌더링, QA 검사기 | M5 |
 
 ## 개발
 
@@ -102,3 +103,23 @@ ctx.findings  # 보고서 서술용 정성 분석
 - 외부 조회 쿼리에 기밀어가 있으면 프록시가 차단하고 감사 로그에 남긴다.
 - 커넥터 인증 키와 API 형식: [docs/domain/connectors.md](../docs/domain/connectors.md)
 - 실제 LLM으로 품질 측정: `python -m tve_core.agents.evaluate --config llm.yaml --cases cases.yaml`
+
+## 보고서 생성
+
+```python
+from tve_core.reports import ReportSpec, build_report, check_report, render_docx
+
+spec = ReportSpec.builtin("ip_collateral")
+draft = build_report(
+    spec, inp, result, findings=ctx.findings, evidence=ctx.evidence.values(), gateway=gateway
+)
+qa = check_report(draft, spec, inp, result)  # qa.passed, qa.errors, qa.warnings
+render_docx(draft, spec, inp, result, "report.docx")
+```
+
+- **숫자는 자리표시자로만**: 문장에는 `{{v:tech_value}}`, `{{p:operating.cogs_ratio}}` 같은 자리표시자를 쓰고, 렌더링 시점에 엔진 결과로 채운다. 근거 인용에 없는 숫자가 문장에 있으면 QA 오류다.
+- **서술 섹션**: 게이트웨이가 있으면 LLM이 분석(Finding)과 그 근거 ID만으로 문장을 쓴다(`submit_section`). 없으면 근거가 검증된 분석 문장을 그대로 쓴다.
+- **필수 문구**: 목적 외 사용 제한, 유효기간, AI 활용 고지(AI 기본법 제31조). 빠지거나 바뀌면 QA 오류다.
+- **QA 오류**: 자리표시자 미해결, 근거 없는 숫자, 근거 누락·미확인·미검증, 필수 섹션·문구 누락, 현금흐름표 합계 불일치, 초안 이후 입력 변경, 검증 상태 표 누락, 예시 기준표 사용
+- **QA 경고**: 근거가 모두 C등급, 원문 확인 전 산식, 낙관적 가정(매출 성장률·점유율 배수·기여도), 평가자 검토 전 섹션(발행 시에는 오류)
+- 보고서 양식은 기관 양식을 확인하기 전의 일반 관행 기준 초안이다. 기관 양식은 같은 형식의 사양 YAML로 바꿔 끼운다.

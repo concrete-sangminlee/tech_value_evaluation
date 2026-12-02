@@ -1,0 +1,94 @@
+# IP 담보 평가 보고서 사양
+# 기관 양식을 확인하기 전의 초안이다. 섹션 구성은 일반적인 기술가치평가 보고서 관행과
+# 2026 IP 담보대출 연계 평가 지원사업 공고의 조건(docs/domain/purposes.md §1)을 따른다.
+
+id: ip_collateral
+title: 기술가치평가 보고서 (IP 담보)
+purpose: ip_collateral
+form_status: "기관 양식 미확인: 일반 관행 기준 초안"
+validity: "1년"   # [확인] 유효기간은 협약은행·기관 기준에 맞춘다
+
+clauses:
+  usage_restriction: >-
+    본 보고서는 지식재산(IP) 담보대출 심사 목적으로만 사용할 수 있으며, 다른 목적으로 사용하거나
+    제3자에게 제공할 수 없다.
+  validity: >-
+    본 보고서의 평가 결과는 평가기준일({{m:valuation_date}})로부터 {{m:validity}} 동안 유효하며,
+    이후에는 재평가가 필요하다.
+  ai_notice: >-
+    본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로
+    산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다.
+
+conservatism:
+  max_revenue_cagr: 0.30
+  max_share_multiple: 3.0
+  max_contribution: 0.50
+
+sections:
+  - id: overview
+    title: 평가 개요
+    kind: template
+    template:
+      - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 평가 방법은 소득접근법(기술요소법)이다."
+      - text: "평가 결과 대상 기술의 가치는 {{v:tech_value}}으로 산정되었다."
+      - text: "{{clause:usage_restriction}}"
+        clause: usage_restriction
+      - text: "{{clause:validity}}"
+        clause: validity
+
+  - id: technology
+    title: 평가 대상 기술 개요
+    kind: narrative
+    topics: [tech.overview, tech.differentiation]
+    instructions: 대상 기술의 구성, 핵심 특징, 경쟁 기술 대비 차별성을 설명한다.
+
+  - id: rights
+    title: 권리성 분석
+    kind: narrative
+    topics: [patent.rights, patent.collateral]
+    instructions: 등록 여부, 존속기간, 청구항의 권리범위, 담보로서의 처분 가능성을 설명한다.
+
+  - id: market
+    title: 시장성 분석
+    kind: narrative
+    topics: [market.overview, market.competition]
+    tables: [market_size]
+    instructions: 시장 규모와 성장 전망, 경쟁 구도를 출처와 함께 설명한다.
+
+  - id: business
+    title: 사업성 분석
+    kind: narrative
+    topics: [business.plan, business.risks]
+    tables: [revenue_costs]
+    instructions: 사업화 계획과 실적, 추정 매출·비용의 근거와 위험 요인을 설명한다.
+
+  - id: valuation
+    title: 가치 산정
+    kind: tables
+    template:
+      - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였다."
+      - text: "추정 현금흐름에 기술기여도를 곱한 기술 현금흐름을 현재가치로 할인한 결과, 기술가치는 {{v:tech_value}}이다."
+    tables: [life, discount, contribution, cashflow]
+
+  - id: sensitivity
+    title: 민감도 분석
+    kind: tables
+    template:
+      - text: "주요 가정의 변화에 따른 기술가치의 변동은 다음 표와 같다."
+    tables: [sensitivity_one_way, sensitivity_two_way]
+
+  - id: opinion
+    title: 종합 의견
+    kind: narrative
+    topics: [tech.differentiation, patent.collateral, market.overview, business.risks]
+    requires_evaluator: true
+    instructions: 앞선 분석을 바탕으로 평가 결과의 적정성과 유의 사항을 요약한다. 평가자가 최종 검토한다.
+
+  - id: appendix
+    title: 부록
+    kind: appendix
+    template:
+      - text: "{{clause:ai_notice}}"
+        clause: ai_notice
+    tables: [assumptions, evidence]

@@ -1,0 +1,238 @@
+"""엔진 결과·입력·근거에서 보고서 표를 만든다 (결정론적, LLM 없음)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from tve_engine.models import TraceStep, ValuationInput, ValuationResult, VerificationStatus
+
+from ..evidence.models import Evidence, SourceType
+from .models import TableBlock
+
+STATUS_LABEL = {
+    VerificationStatus.VERIFIED: "원문 확인",
+    VerificationStatus.SECONDARY: "2차 자료 확인",
+    VerificationStatus.UNVERIFIED: "확인 필요",
+    VerificationStatus.EXAMPLE: "예시값",
+}
+SOURCE_LABEL = {
+    SourceType.DOCUMENT: "제출 문서",
+    SourceType.WEB: "웹",
+    SourceType.DATABASE: "공공 DB",
+    SourceType.EVALUATOR: "평가자 의견",
+}
+
+
+def money(v: float) -> str:
+    return f"{v:,.1f}"
+
+
+def pct(v: float) -> str:
+    return f"{v * 100:.2f}%"
+
+
+def _step_value(step: TraceStep) -> str:
+    if step.unit == "비율":
+        return pct(step.value)
+    if step.unit == "년":
+        return f"{step.value:.2f}"
+    if step.unit == "배":
+        return f"{step.value:.4f}"
+    if step.unit == "점":
+        return f"{step.value:g}"
+    if step.unit.startswith("지수"):
+        return f"{step.value:.4f}"
+    return money(step.value)
+
+
+def _trace_table(table_id: str, title: str, result: ValuationResult, prefix: str) -> TableBlock:
+    rows = [
+        [s.label, _step_value(s), s.formula or ""]
+        for s in result.trace
+        if s.key.startswith(prefix) and not s.key.startswith(f"{prefix}tct.")
+    ]
+    tct = [s for s in result.trace if s.key.startswith(f"{prefix}tct.")]
+    rows = [[s.label, _step_value(s), "기준값"] for s in tct] + rows
+    return TableBlock(id=table_id, title=title, columns=["항목", "값", "산식·비고"], rows=rows)
+
+
+def life_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    t = _trace_table("life", "경제적 수명 산정", result, "life.")
+    if result.economic_life.evaluator_override:
+        t.note = "확정 수명은 평가자 합의값이다."
+    return t
+
+
+def discount_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    return _trace_table("discount", "할인율 산정", result, "discount.")
+
+
+def contribution_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    return _trace_table("contribution", "기술기여도 산정", result, "contribution.")
+
+
+def cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    unit = inp.meta.currency_unit.value
+    years = [str(r.period.year) for r in result.table]
+    lines: list[tuple[str, Callable[..., str], bool]] = [
+        ("매출", lambda r: money(r.revenue), True),
+        ("영업이익", lambda r: money(r.ebit), True),
+        ("법인세", lambda r: money(r.tax), True),
+        ("기간 FCF", lambda r: money(r.fcf_period), True),
+        ("기술 현금흐름", lambda r: money(r.tech_fcf), True),
+        ("할인계수", lambda r: f"{r.discount_factor:.4f}", False),
+        ("현재가치", lambda r: money(r.tech_pv), True),
+    ]
+    rows = []
+    for label, fn, summable in lines:
+        total = ""
+        if label == "현재가치":
+            total = money(result.tech_value)
+        rows.append([label, *[fn(r) for r in result.table], total if summable else ""])
+    lengths = [r.period.length for r in result.table]
+    note = f"금액 단위: {unit}."
+    if any(x != 1 for x in lengths):
+        note += " 마지막 기간은 경제적 수명의 소수 부분만큼 비례 배분했다."
+    return TableBlock(
+        id="cashflow",
+        title="추정 현금흐름과 현재가치",
+        columns=["항목", *years, "합계"],
+        rows=rows,
+        note=note,
+    )
+
+
+def market_size_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    years = [str(r.period.year) for r in result.table]
+    n = len(years)
+    rev = inp.revenue
+    rows = []
+    if rev.method == "market_share":
+        rows.append(["시장 규모", *[money(v) for v in rev.market_size[:n]]])
+        rows.append(["점유율", *[pct(v) for v in rev.market_share[:n]]])
+    rows.append(["추정 매출", *[money(r.revenue) for r in result.table]])
+    return TableBlock(
+        id="market_size",
+        title="시장 규모와 추정 매출",
+        columns=["항목", *years],
+        rows=rows,
+        note=f"금액 단위: {inp.meta.currency_unit.value}.",
+        source="input",
+    )
+
+
+def revenue_costs_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    years = [str(r.period.year) for r in result.table]
+    rows = [
+        ["매출", *[money(r.revenue) for r in result.table]],
+        ["매출원가", *[money(r.cogs) for r in result.table]],
+        ["판매비와관리비", *[money(r.sga) for r in result.table]],
+        ["영업이익", *[money(r.ebit) for r in result.table]],
+    ]
+    return TableBlock(
+        id="revenue_costs",
+        title="추정 손익",
+        columns=["항목", *years],
+        rows=rows,
+        note=f"금액 단위: {inp.meta.currency_unit.value}.",
+    )
+
+
+def sensitivity_one_way(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    rows = []
+    if result.sensitivity:
+        for t in result.sensitivity.one_way:
+            for p in t.points:
+                shift = f"{p.shift:+g}" if t.shift_kind == "delta" else f"×{p.shift:g}"
+                rows.append(
+                    [
+                        t.label,
+                        shift,
+                        money(p.tech_value) if p.tech_value is not None else "계산 불가",
+                    ]
+                )
+    return TableBlock(
+        id="sensitivity_one_way",
+        title="민감도 분석 (1차원)",
+        columns=["가정", "변화", "기술가치"],
+        rows=rows,
+        note=None if rows else "민감도 분석을 실행하지 않았다.",
+    )
+
+
+def sensitivity_two_way(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    two = result.sensitivity.two_way if result.sensitivity else None
+    if two is None:
+        return TableBlock(
+            id="sensitivity_two_way",
+            title="민감도 분석 (할인율 × 기술기여도)",
+            columns=["-"],
+            rows=[],
+            note="2차원 민감도 분석을 실행하지 않았다.",
+        )
+    base = result.discount_rate.rate
+    rows = [
+        [pct(base + d), *[money(v) if v is not None else "-" for v in row]]
+        for d, row in zip(two.row_shifts, two.values, strict=True)
+    ]
+    return TableBlock(
+        id="sensitivity_two_way",
+        title="민감도 분석 (할인율 × 기술기여도)",
+        columns=["할인율 \\ 기여도 배수", *[f"×{m:g}" for m in two.column_shifts]],
+        rows=rows,
+    )
+
+
+def assumptions_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    rows = [[a.description, STATUS_LABEL[a.status]] for a in result.assumptions]
+    rows += [
+        [f"기준표: {r.title} ({r.id} v{r.version})", STATUS_LABEL[r.status]]
+        for r in result.references
+    ]
+    return TableBlock(
+        id="assumptions",
+        title="사용한 산식·기준표와 검증 상태",
+        columns=["내용", "검증 상태"],
+        rows=rows,
+        source="assumptions",
+        note="'확인 필요' 항목은 실무가이드 원문 대조와 자문 검토 전이다.",
+    )
+
+
+def evidence_table(evidence: list[tuple[int, Evidence]]) -> TableBlock:
+    rows = []
+    for number, e in evidence:
+        where = e.title or e.document_id or e.url or e.database or ""
+        locator = e.anchor.locator if e.anchor else (e.query or "")
+        when = e.retrieved_at.date().isoformat() if e.retrieved_at else ""
+        rows.append(
+            [
+                f"[{number}]",
+                SOURCE_LABEL[e.source_type],
+                e.reliability.value,
+                where,
+                locator,
+                when,
+                (e.quote or e.note or "")[:200],
+            ]
+        )
+    return TableBlock(
+        id="evidence",
+        title="근거 목록",
+        columns=["번호", "출처 유형", "신뢰도", "출처", "위치·질의", "조회일", "인용"],
+        rows=rows,
+        source="evidence",
+    )
+
+
+BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
+    "life": life_table,
+    "discount": discount_table,
+    "contribution": contribution_table,
+    "cashflow": cashflow_table,
+    "market_size": market_size_table,
+    "revenue_costs": revenue_costs_table,
+    "sensitivity_one_way": sensitivity_one_way,
+    "sensitivity_two_way": sensitivity_two_way,
+    "assumptions": assumptions_table,
+}

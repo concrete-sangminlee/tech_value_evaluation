@@ -1,0 +1,114 @@
+"""보고서 자리표시자 해석.
+
+{{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
+                            discount_rate, economic_life)
+{{p:operating.cogs_ratio}}  평가 입력 값 (ValuationInput 경로)
+{{m:valuation_date}}        메타 (name, valuation_date, purpose_label, validity, currency_unit)
+{{clause:usage_restriction}} 사양의 필수 문구 (안의 자리표시자도 해석)
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from tve_engine.models import ValuationInput, ValuationResult
+
+PLACEHOLDER = re.compile(r"\{\{\s*(v|p|m|clause):([A-Za-z0-9_.\[\]]+)\s*\}\}")
+
+PURPOSE_LABELS = {
+    "ip_collateral": "지식재산(IP) 담보대출",
+    "tech_transfer": "기술이전",
+    "in_kind_contribution": "현물출자",
+}
+
+_PERCENT_HINTS = ("ratio", "rate", "share", "premium", "contribution")
+
+
+class UnresolvedPlaceholderError(KeyError):
+    pass
+
+
+def fmt_money(value: float, unit: str) -> str:
+    return f"{value:,.1f}{unit}"
+
+
+def fmt_percent(value: float) -> str:
+    return f"{value * 100:.2f}%"
+
+
+def fmt_number(value: float) -> str:
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.4g}"
+
+
+class Resolver:
+    def __init__(
+        self,
+        inp: ValuationInput,
+        result: ValuationResult,
+        clauses: dict[str, str] | None = None,
+        validity: str = "1년",
+    ) -> None:
+        self.inp, self.result = inp, result
+        self.clauses = clauses or {}
+        self.unit = inp.meta.currency_unit.value
+        self._input = inp.model_dump(mode="json")
+        self.meta = {
+            "name": inp.meta.name,
+            "valuation_date": inp.meta.valuation_date.isoformat(),
+            "purpose_label": PURPOSE_LABELS.get(inp.meta.purpose.value, inp.meta.purpose.value),
+            "validity": validity,
+            "currency_unit": self.unit,
+        }
+
+    def value(self, kind: str, key: str) -> str:
+        if kind == "v":
+            r = self.result
+            values = {
+                "tech_value": fmt_money(r.tech_value, self.unit),
+                "business_value": fmt_money(r.business_value, self.unit),
+                "contribution": fmt_percent(r.contribution.value),
+                "discount_rate": fmt_percent(r.discount_rate.rate),
+                "economic_life": f"{r.economic_life.years:.2f}년",
+            }
+            if key not in values:
+                raise UnresolvedPlaceholderError(f"v:{key}")
+            return values[key]
+        if kind == "m":
+            if key not in self.meta:
+                raise UnresolvedPlaceholderError(f"m:{key}")
+            return self.meta[key]
+        if kind == "clause":
+            if key not in self.clauses:
+                raise UnresolvedPlaceholderError(f"clause:{key}")
+            return self.resolve(self.clauses[key])
+        return self._input_value(key)
+
+    def _input_value(self, key: str) -> str:
+        node: Any = self._input
+        for part in key.split("."):
+            if not isinstance(node, dict) or part not in node:
+                raise UnresolvedPlaceholderError(f"p:{key}")
+            node = node[part]
+        percent = key.rsplit(".", 1)[-1].endswith(_PERCENT_HINTS)
+        if isinstance(node, list):
+            return ", ".join(fmt_percent(v) if percent else fmt_number(v) for v in node)
+        if isinstance(node, int | float) and not isinstance(node, bool):
+            return fmt_percent(node) if percent else fmt_number(node)
+        if node is None:
+            raise UnresolvedPlaceholderError(f"p:{key}")
+        return str(node)
+
+    def resolve(self, text: str) -> str:
+        return PLACEHOLDER.sub(lambda m: self.value(m.group(1), m.group(2)), text)
+
+    def unresolved(self, text: str) -> list[str]:
+        missing = []
+        for m in PLACEHOLDER.finditer(text):
+            try:
+                self.value(m.group(1), m.group(2))
+            except UnresolvedPlaceholderError:
+                missing.append(m.group(0))
+        if "{{" in PLACEHOLDER.sub("", text):
+            missing.append("형식이 잘못된 자리표시자")
+        return missing
