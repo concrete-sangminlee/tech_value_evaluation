@@ -88,6 +88,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
 
     rec.assume("method.tech_factor")
     rec.assume("fcf.definition")
+    if inp.operating.investment_recovery:
+        rec.assume("fcf.investment_recovery")
     rec.assume("nwc.base_year")
     rec.assume(
         "discount.mid_year" if inp.discounting.convention == "mid_year" else "discount.end_of_year"
@@ -203,6 +205,7 @@ def _resolve(
         depreciation=tuple(expand_series("operating.depreciation_ratio", op.depreciation_ratio, n)),
         capex=tuple(expand_series("operating.capex_ratio", op.capex_ratio, n)),
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
+        investment_recovery=op.investment_recovery,
     )
     tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec)
     contribution = resolve_contribution(inp.contribution, inp.meta.methodology, rec)
@@ -232,9 +235,18 @@ def _trace_rows(rows: Sequence[YearRow], rec: Recorder) -> None:
             f"{y}년 기간 FCF",
             row.fcf_period,
             "금액",
-            formula="(영업이익 − 법인세 + 감가상각비 − 자본적지출 − 운전자본 증가) × 기간 길이",
+            formula="(영업이익 − 법인세 + 감가상각비 − 자본적지출 − 운전자본 증가) × 기간 길이"
+            + (" + 투자액 회수" if row.investment_recovery else ""),
             note=f"기간 길이 {row.period.length:g}년" if row.period.length != 1 else None,
         )
+        if row.investment_recovery:
+            rec.step(
+                f"recovery[{y}]",
+                f"{y}년 투자액 회수",
+                row.investment_recovery,
+                "금액",
+                formula="(자본적지출 누계 − 감가상각비 누계) + 순운전자본 증가 누계",
+            )
         rec.step(
             f"tech_fcf[{y}]",
             f"{y}년 기술 현금흐름",

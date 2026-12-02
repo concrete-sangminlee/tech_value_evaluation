@@ -15,25 +15,31 @@ Rounding = Literal["prorate", "floor", "round"]
 
 
 def tct_adjusted_life(
-    tct: TctBasis, scores: list[int], score_min: int, score_max: int
+    tct: TctBasis,
+    scores: list[int],
+    score_min: int,
+    score_max: int,
+    weights: list[float] | None = None,
+    base_pct: float = 60.0,
 ) -> tuple[float, float]:
-    """영향요인 점수로 TCT 중앙값을 조정한다.
+    """영향요인 평가로 TCT 사분위수 사이를 보간한다 (2021 실무가이드 p.72, 모델 Ⅱ).
 
-    점수 합을 −1(전부 최저점)~+1(전부 최고점)로 정규화한 지수 s를 구하고,
-    s ≥ 0이면 중앙값에서 Q3 쪽으로, s < 0이면 Q1 쪽으로 |s|만큼 선형 이동한다.
-    가이드 원문의 조정 방식을 확인하기 전까지의 가정이다 (``life.tct_linear``).
+    획득값(%) = Σ(가중치 × 점수) ÷ (최고점 × Σ가중치) × 100, 최소값 = 최저점/최고점 × 100
+    획득값 ≥ 기준값: Q2 + (Q3 − Q2) × (획득값 − 기준값) ÷ (100 − 기준값)
+    획득값 < 기준값: Q1 + (Q2 − Q1) × (획득값 − 최소값) ÷ (기준값 − 최소값)
 
-    Returns: (수명, 정규화 지수 s)
+    Returns: (수명, 획득값 %)
     """
-    n = len(scores)
-    midpoint = (score_min + score_max) / 2 * n
-    half_range = (score_max - score_min) / 2 * n
-    index = (sum(scores) - midpoint) / half_range
-    if index >= 0:
-        life = tct.median + index * (tct.q3 - tct.median)
+    w = weights or [1.0] * len(scores)
+    obtained = sum(wi * si for wi, si in zip(w, scores, strict=True)) / (score_max * sum(w)) * 100
+    min_pct = score_min / score_max * 100
+    if not min_pct < base_pct < 100:
+        raise ValueError(f"기준값 {base_pct:g}%는 최소값 {min_pct:g}%와 100% 사이여야 합니다")
+    if obtained >= base_pct:
+        life = tct.median + (tct.q3 - tct.median) * (obtained - base_pct) / (100 - base_pct)
     else:
-        life = tct.median + index * (tct.median - tct.q1)
-    return life, index
+        life = tct.q1 + (tct.median - tct.q1) * (obtained - min_pct) / (base_pct - min_pct)
+    return life, obtained
 
 
 def build_periods(
@@ -73,25 +79,32 @@ def computed_life(inp: EconomicLifeInput, rec: Recorder) -> float:
     rec.step("life.tct.q1", "TCT 1사분위", tct.q1, "년", source=tct.source)
     rec.step("life.tct.median", "TCT 중앙값", tct.median, "년", source=tct.source)
     rec.step("life.tct.q3", "TCT 3사분위", tct.q3, "년", source=tct.source)
-    life, index = tct_adjusted_life(
-        tct, inp.factor_scores, inp.factor_scale.min, inp.factor_scale.max
+    life, obtained = tct_adjusted_life(
+        tct,
+        inp.factor_scores,
+        inp.factor_scale.min,
+        inp.factor_scale.max,
+        inp.factor_weights or None,
+        inp.base_pct,
     )
     rec.step(
-        "life.factor_index",
-        "영향요인 정규화 지수",
-        index,
-        "지수(−1~+1)",
-        formula="(Σ점수 − 중간점×항목수) ÷ (반폭×항목수)",
+        "life.obtained_pct",
+        "영향요인 획득값",
+        obtained,
+        "%",
+        formula="Σ(가중치 × 점수) ÷ (최고점 × Σ가중치) × 100",
         inputs=[f"factor[{i}]={s}" for i, s in enumerate(inp.factor_scores)],
     )
+    rec.step("life.base_pct", "기준값", inp.base_pct, "%")
     rec.assume("life.tct_linear")
     return rec.step(
         "life.computed",
         "경제적 수명 (TCT 조정)",
         life,
         "년",
-        formula="s ≥ 0: 중앙값 + s × (Q3 − 중앙값), s < 0: 중앙값 + s × (중앙값 − Q1)",
-        inputs=("life.tct.median", "life.factor_index"),
+        formula="획득값 ≥ 기준값: Q2 + (Q3 − Q2)(획득값 − 기준값)/(100 − 기준값), "
+        "아니면 Q1 + (Q2 − Q1)(획득값 − 최소값)/(기준값 − 최소값)",
+        inputs=("life.tct.median", "life.obtained_pct", "life.base_pct"),
     )
 
 
@@ -111,6 +124,15 @@ def resolve_life(
     else:
         final, evaluator_override = computed, False
 
+    legal = inp.legal_remaining_years
+    if legal is not None:
+        rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
+        if final > legal + EPS:
+            rec.warn(
+                f"경제적 수명 {final:.2f}년이 법적 잔존기간 {legal:.2f}년을 넘어 "
+                "잔존기간을 적용합니다"
+            )
+            final = legal
     rec.step(
         "life.final",
         "경제적 수명 (확정)",
@@ -118,8 +140,8 @@ def resolve_life(
         "년",
         note="평가자 합의값" if evaluator_override else None,
     )
-    if inp.rounding == "prorate" and abs(final - round(final)) > EPS:
-        rec.assume("life.prorate")
+    if abs(final - round(final)) > EPS:
+        rec.assume("life.prorate" if inp.rounding == "prorate" else f"life.{inp.rounding}")
 
     periods = build_periods(final, inp.rounding, start_year, convention)
     return LifeResult(

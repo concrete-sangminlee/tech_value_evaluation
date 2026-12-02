@@ -134,6 +134,16 @@ class OperatingRatios:
     depreciation: tuple[float, ...]
     capex: tuple[float, ...]
     nwc: tuple[float, ...]
+    investment_recovery: bool = True
+
+
+def investment_recovery(cum_capex: float, cum_dep: float, cum_dnwc: float) -> float:
+    """투자액 회수 = (자본적지출 누계 − 감가상각비 누계) + 순운전자본 증가 누계 (가이드 p.96).
+
+    추정 기간 전부터 있던 자산의 감가상각으로 감가상각 누계가 자본적지출 누계보다 크면
+    회수할 장부가액이 없으므로 자산 부분은 0으로 둔다 (구현상 가정).
+    """
+    return max(0.0, cum_capex - cum_dep) + cum_dnwc
 
 
 def compute_rows(
@@ -147,6 +157,8 @@ def compute_rows(
 ) -> list[YearRow]:
     rows: list[YearRow] = []
     previous_nwc = base_year_revenue * ratios.nwc[0]
+    cum_capex = cum_dep = cum_dnwc = 0.0
+    last = len(periods) - 1
     for i, period in enumerate(periods):
         rev = revenue[i]
         cogs = rev * ratios.cogs[i]
@@ -160,7 +172,15 @@ def compute_rows(
         delta_nwc = nwc - previous_nwc
         previous_nwc = nwc
         fcf_annual = nopat + depreciation - capex - delta_nwc
-        fcf_period = fcf_annual * period.length
+        cum_capex += capex * period.length
+        cum_dep += depreciation * period.length
+        cum_dnwc += delta_nwc * period.length
+        recovery = (
+            investment_recovery(cum_capex, cum_dep, cum_dnwc)
+            if ratios.investment_recovery and i == last
+            else 0.0
+        )
+        fcf_period = fcf_annual * period.length + recovery
         tech_fcf = fcf_period * contribution
         discount_factor = (1 + discount_rate) ** -period.timing
         rows.append(
@@ -177,6 +197,7 @@ def compute_rows(
                 nwc=nwc,
                 delta_nwc=delta_nwc,
                 fcf_annual=fcf_annual,
+                investment_recovery=recovery,
                 fcf_period=fcf_period,
                 tech_fcf=tech_fcf,
                 discount_factor=discount_factor,

@@ -23,19 +23,43 @@ TCT = TctBasis(q1=5.0, median=7.0, q3=10.0)
 
 
 @pytest.mark.parametrize(
-    ("scores", "expected_life", "expected_index"),
+    ("scores", "expected_life", "expected_pct"),
     [
-        ([4, 4, 5, 3], 8.5, 0.5),  # 합 16, 중간 12, 반폭 8 → +0.5 → 7 + 0.5 × 3
-        ([2, 2, 2, 2], 6.0, -0.5),  # −0.5 → 7 − 0.5 × 2
-        ([3, 3, 3, 3], 7.0, 0.0),  # 중립 → 중앙값
-        ([5, 5, 5, 5], 10.0, 1.0),  # 최고점 → Q3
-        ([1, 1, 1, 1], 5.0, -1.0),  # 최저점 → Q1
+        # 가이드 p.72: 획득값 = 합 ÷ (5 × 항목수) × 100, 기준 60%, 최소 20%, 최대 100%
+        ([4, 4, 5, 3], 8.5, 80.0),  # 16/20 → 80% → 7 + 3 × (80 − 60)/40
+        ([2, 2, 2, 2], 6.0, 40.0),  # 40% → 5 + 2 × (40 − 20)/40
+        ([3, 3, 3, 3], 7.0, 60.0),  # 기준값 → 중앙값
+        ([5, 5, 5, 5], 10.0, 100.0),  # 최대 → Q3
+        ([1, 1, 1, 1], 5.0, 20.0),  # 최소 → Q1
     ],
 )
-def test_tct_adjusted_life(scores: list[int], expected_life: float, expected_index: float) -> None:
-    life, index = tct_adjusted_life(TCT, scores, 1, 5)
+def test_tct_adjusted_life(scores: list[int], expected_life: float, expected_pct: float) -> None:
+    life, pct = tct_adjusted_life(TCT, scores, 1, 5)
     assert math.isclose(life, expected_life)
-    assert math.isclose(index, expected_index)
+    assert math.isclose(pct, expected_pct)
+
+
+def test_tct_guide_examples() -> None:
+    """가이드 pp.71~76 예시."""
+    from tve_engine.models import TctBasis
+
+    # 표 17 가중치, 획득값 64 = 132/205 × 100 (p.71)
+    weights = [7, 4, 5, 3, 3, 4, 4, 4, 3, 4]
+    assert sum(weights) * 5 == 205
+    # 모델 Ⅱ 예시 (p.76): TCT 4.5/8/14.5, 획득값 62.4% → 8 + 6.5 × 2.4/40 = 8.39
+    tct = TctBasis(q1=4.5, median=8, q3=14.5)
+    scores_624 = [3] * 22 + [4] * 3  # 78 ÷ (5 × 25) = 62.4%
+    life, pct = tct_adjusted_life(tct, scores_624, 1, 5)
+    assert math.isclose(pct, 62.4)
+    assert round(life, 2) == 8.39 and round(life) == 8  # 반올림 → 8년
+    scores = [3, 4, 4, 3, 3, 3, 3, 3, 3, 3]  # Σw·s = 123 + 4 + 5 = 132 (가중치 표 17)
+    assert sum(w * s for w, s in zip(weights, scores, strict=True)) == 132
+    life, pct = tct_adjusted_life(TCT, scores, 1, 5, [float(w) for w in weights])
+    assert math.isclose(pct, 132 / 205 * 100)
+    assert math.isclose(life, 7 + 3 * (pct - 60) / 40)
+    # 기준값 변경
+    life, _ = tct_adjusted_life(TCT, [3, 3, 3, 3], 1, 5, None, 50.0)
+    assert math.isclose(life, 7 + 3 * (60 - 50) / 50)
 
 
 def test_periods_prorate_end_and_mid() -> None:
@@ -277,3 +301,44 @@ def test_unverified_tax_table_warns() -> None:
         )
     )
     assert any("kr-corporate-tax-2023" in w and "확인" in w for w in result.warnings)
+
+
+def test_legal_remaining_life_caps_economic_life() -> None:
+    from tve_engine import evaluate
+
+    from .conftest import make_input
+
+    r = evaluate(make_input({"economic_life": {"years": 3, "legal_remaining_years": 2}}))
+    assert r.economic_life.years == 2 and len(r.table) == 2
+    assert any("법적 잔존기간" in w for w in r.warnings)
+    r = evaluate(make_input({"economic_life": {"years": 3, "legal_remaining_years": 10}}))
+    assert r.economic_life.years == 3 and not any("법적 잔존기간" in w for w in r.warnings)
+
+
+def test_investment_recovery_toggle() -> None:
+    from tve_engine import evaluate
+
+    from .conftest import make_input
+
+    on = evaluate(make_input({"operating": {"capex_ratio": 0.1, "depreciation_ratio": 0.02}}))
+    off = evaluate(
+        make_input(
+            {
+                "operating": {
+                    "capex_ratio": 0.1,
+                    "depreciation_ratio": 0.02,
+                    "investment_recovery": False,
+                }
+            }
+        )
+    )
+    last_on, last_off = on.table[-1], off.table[-1]
+    assert last_off.investment_recovery == 0 and last_on.investment_recovery > 0
+    assert on.tech_value > off.tech_value
+    # 자산 부분이 음수(감가상각 > 자본적지출)이면 0
+    r = evaluate(
+        make_input(
+            {"operating": {"capex_ratio": 0.0, "depreciation_ratio": 0.05, "nwc_ratio": 0.0}}
+        )
+    )
+    assert r.table[-1].investment_recovery == 0

@@ -43,6 +43,17 @@ def fmt_number(value: float) -> str:
     return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.4g}"
 
 
+def _life_text(r: ValuationResult) -> str:
+    """적용한 경제적 수명. 반올림·내림이면 추정 기간 수(산정값은 계산 추적 표에 있다)."""
+    life = r.economic_life
+    if life.rounding == "prorate":
+        return f"{life.years:.2f}년"
+    applied = len(life.periods)
+    if abs(life.years - applied) < 1e-9:
+        return f"{applied}년"
+    return f"{applied}년(산정 {life.years:.2f}년)"
+
+
 class Resolver:
     def __init__(
         self,
@@ -71,7 +82,7 @@ class Resolver:
                 "business_value": fmt_money(r.business_value, self.unit),
                 "contribution": fmt_percent(r.contribution.value),
                 "discount_rate": fmt_percent(r.discount_rate.rate),
-                "economic_life": f"{r.economic_life.years:.2f}년",
+                "economic_life": _life_text(r),
                 "concluded_value": fmt_money(r.concluded_value, self.unit),
             }
             if r.royalty is not None:

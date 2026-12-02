@@ -22,7 +22,7 @@ economic_life:
     source: "예시값 (KISTI TCT 지수 아님)"
   # 기술수명 영향요인 10개, 1~5점 (3점 = 중립)
   factor_scores: [4, 3, 4, 3, 2, 4, 3, 3, 4, 3]
-  rounding: prorate
+  rounding: round  # 소수 수명 반올림 (2021 실무가이드 p.72)
 
 revenue:
   method: market_share
