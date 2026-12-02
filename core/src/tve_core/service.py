@@ -29,6 +29,7 @@ from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
 from .evidence.models import Evidence
 from .graph import NodeStatus, ValuationGraph
+from .institution import InstitutionProfile
 from .llm.gateway import Gateway, GatewayConfig
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.qa import QaReport, Severity
@@ -42,6 +43,7 @@ from .storage import (
     ProjectRow,
     RecordRow,
     ReportRow,
+    SettingRow,
     UserRow,
     ValuationRow,
     now,
@@ -55,8 +57,16 @@ AGENT_NODES = {
     "market": "market_research",
     "finance": "business_analysis",
 }
-REPORT_SPECS = {"ip_collateral": "ip_collateral", "tech_transfer": "tech_transfer"}
-PURPOSES = {"ip_collateral": "IP 담보", "tech_transfer": "기술이전"}
+REPORT_SPECS = {
+    "ip_collateral": "ip_collateral",
+    "tech_transfer": "tech_transfer",
+    "in_kind_contribution": "in_kind_contribution",
+}
+PURPOSES = {
+    "ip_collateral": "IP 담보",
+    "tech_transfer": "기술이전",
+    "in_kind_contribution": "현물출자",
+}
 
 
 class Settings(BaseModel):
@@ -180,7 +190,28 @@ def input_template(name: str, valuation_date: date, purpose: str, unit: str) -> 
         "discounting": {"convention": "end_of_year"},
         "sensitivity": {},
         **(_TRANSFER_TEMPLATE if purpose == "tech_transfer" else {}),
+        **(_IN_KIND_TEMPLATE if purpose == "in_kind_contribution" else {}),
     }
+
+
+# 현물출자: 민감도·보수적 시나리오가 필수다 (R-IK-3)
+_IN_KIND_TEMPLATE: dict[str, Any] = {
+    "in_kind": {
+        "contribution_amount": None,
+        "route": "new_shares",
+        "contributor": None,
+        "company": None,
+        "holding_company": False,
+        "venture_company": False,
+    },
+    "scenarios": [
+        {
+            "name": "보수",
+            "description": "할인율 +2%p, 매출 10% 감소",
+            "overrides": {"discount_rate": {"method": "direct", "rate": None}},
+        }
+    ],
+}
 
 
 # 기술이전: 로열티공제법과 결론 방식 초안 (2021 실무가이드 Ⅳ장)
@@ -473,6 +504,43 @@ class ProjectService:
         counts["blobs"] = self.blobs.delete_namespace(pid)
         self.audit.append(user.actor, "project.delete", pid, {"reason": reason, **counts})
         return counts
+
+    # ------------------------------------------------------------------ 기관
+
+    def institution(self) -> InstitutionProfile:
+        with self.db.session() as s:
+            row = s.get(SettingRow, "institution")
+            return InstitutionProfile.model_validate(row.value if row else {})
+
+    def set_institution(self, user: User, profile: InstitutionProfile) -> None:
+        require(user, Role.ADMIN)
+        with self.db.session() as s, s.begin():
+            row = s.get(SettingRow, "institution")
+            value = profile.model_dump(mode="json")
+            if row is None:
+                s.add(SettingRow(key="institution", value=value, updated_by=user.username))
+            else:
+                row.value, row.updated_by, row.updated_at = value, user.username, now()
+        self.audit.append(user.actor, "institution.update", None, profile.model_dump(mode="json"))
+
+    def in_kind_basis(self, inp: ValuationInput) -> str | None:
+        ik = inp.in_kind
+        return self.institution().in_kind_basis(
+            inp.meta.valuation_date,
+            venture_company=bool(ik and ik.venture_company),
+            holding_company=bool(ik and ik.holding_company),
+        )
+
+    def report_meta(self, inp: ValuationInput) -> dict[str, str]:
+        """보고서 자리표시자 {{m:...}}에 쓰는 기관 정보."""
+        inst = self.institution()
+        on = inp.meta.valuation_date
+        return {
+            "institution_name": inst.name or "(기관명 미등록)",
+            "institution_designation": inst.designation or "",
+            "qualifications": ", ".join(q.label for q in inst.active(on)) or "(등록된 자격 없음)",
+            "in_kind_basis": self.in_kind_basis(inp) or "",
+        }
 
     # ------------------------------------------------------------------ 문서
 
@@ -815,7 +883,7 @@ class ProjectService:
             project_id=pid,
             report_id=f"rpt_{secrets.token_hex(4)}",
         )
-        qa = check_report(draft, spec, inp, result)
+        qa = check_report(draft, spec, inp, result, extra_meta=self.report_meta(inp))
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             s.add(
@@ -853,7 +921,7 @@ class ProjectService:
         _, inp, result = latest
         with self.db.session() as s:
             purpose = self._row(s, user, pid).purpose
-        qa = check_report(draft, self._spec(purpose), inp, result)
+        qa = check_report(draft, self._spec(purpose), inp, result, extra_meta=self.report_meta(inp))
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             rep = _must(s.get(ReportRow, report_id), "보고서")
@@ -940,7 +1008,12 @@ class ProjectService:
                 raise AuthorizationError("평가를 작성한 사람은 검토·승인할 수 없습니다 (직무 분리)")
             purpose = row.purpose
         qa = check_report(
-            draft, self._spec(purpose), latest[1], latest[2], for_issue=gate == "approval"
+            draft,
+            self._spec(purpose),
+            latest[1],
+            latest[2],
+            for_issue=gate == "approval",
+            extra_meta=self.report_meta(latest[1]),
         )
         if not qa.passed:
             raise StateError(
@@ -978,7 +1051,12 @@ class ProjectService:
 
         with tempfile.TemporaryDirectory() as tmp:
             path = render_docx(
-                draft, self._spec(inp.meta.purpose.value), inp, result, Path(tmp) / "r.docx"
+                draft,
+                self._spec(inp.meta.purpose.value),
+                inp,
+                result,
+                Path(tmp) / "r.docx",
+                self.report_meta(inp),
             )
             data = path.read_bytes()
         self.audit.append(

@@ -21,6 +21,7 @@ from .cashflow import (
 )
 from .contribution import resolve_contribution
 from .discount import resolve_discount_rate
+from .in_kind import check_in_kind
 from .life import resolve_life
 from .models import (
     ContributionResult,
@@ -173,6 +174,12 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         royalty=royalty,
         conclusion=conclusion,
     )
+    if inp.in_kind is not None:
+        in_kind = check_in_kind(inp, result)
+        for c in in_kind.checks:
+            if c.severity != "info":
+                rec.warn(f"[현물출자] {c.message}")
+        result = result.model_copy(update={"in_kind": in_kind, "warnings": rec.warnings})
     return Evaluation(input=inp, resolved=resolved, result=result)
 
 

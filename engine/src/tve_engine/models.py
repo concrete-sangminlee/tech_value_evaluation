@@ -542,6 +542,33 @@ class ConclusionInput(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+# 현물출자 (상법 제299조의2·제422조, 기술이전법 제23조①, 벤처기업법 제6조②)
+# ---------------------------------------------------------------------------
+
+
+class InKindInput(StrictModel):
+    """현물출자 평가 정보. 출자 가액이 평가액을 넘지 않는지 보수적으로 점검한다."""
+
+    contribution_amount: float = Field(gt=0, description="출자 가액 (평가 통화 단위)")
+    route: Literal["establishment", "new_shares"] = Field(
+        default="new_shares", description="설립 시 현물출자(상법 제299조의2) / 신주발행(제422조)"
+    )
+    contributor: str | None = Field(default=None, description="출자자")
+    company: str | None = Field(default=None, description="출자 대상 회사")
+    holding_company: bool = Field(
+        default=False,
+        description="기술지주회사·자회사 출자 (기술이전법 제21조의3⑥, 제21조의4③ 준용)",
+    )
+    venture_company: bool = Field(
+        default=False, description="벤처기업 출자 (벤처기업법 제6조② 감정 간주 대상)"
+    )
+    shares: float | None = Field(default=None, gt=0, description="발행 주식 수")
+    margin_warning: float = Field(
+        default=0.9, gt=0, le=1, description="출자 가액이 보수적 하한의 이 비율을 넘으면 경고"
+    )
+
+
+# ---------------------------------------------------------------------------
 # 평가 입력 전체
 # ---------------------------------------------------------------------------
 
@@ -559,6 +586,7 @@ class ValuationInput(StrictModel):
     scenarios: list[ScenarioInput] = Field(default_factory=list)
     royalty: RoyaltyInput | None = Field(default=None, description="로열티공제법 (기술이전 등)")
     conclusion: ConclusionInput | None = Field(default=None, description="복수 방법 결론")
+    in_kind: InKindInput | None = Field(default=None, description="현물출자 정보")
 
     @model_validator(mode="after")
     def _methodology(self) -> ValuationInput:
@@ -732,6 +760,29 @@ class ConclusionResult(StrictModel):
     rationale: str
 
 
+class InKindCheck(StrictModel):
+    code: str
+    severity: Literal["error", "warning", "info"]
+    message: str
+
+
+class InKindResult(StrictModel):
+    contribution_amount: float
+    concluded_value: float
+    conservative_value: float = Field(
+        description="보수적 하한: 방법별·민감도·시나리오 결과 중 최솟값"
+    )
+    conservative_basis: str
+    coverage: float = Field(description="평가액 ÷ 출자 가액")
+    conservative_coverage: float = Field(description="보수적 하한 ÷ 출자 가액")
+    price_per_share: float | None = None
+    checks: list[InKindCheck]
+
+    @property
+    def errors(self) -> list[InKindCheck]:
+        return [c for c in self.checks if c.severity == "error"]
+
+
 class ValuationResult(StrictModel):
     engine_version: str
     meta: Meta
@@ -750,6 +801,7 @@ class ValuationResult(StrictModel):
     scenarios: list[ScenarioResult] = Field(default_factory=list)
     royalty: RoyaltyResult | None = None
     conclusion: ConclusionResult | None = None
+    in_kind: InKindResult | None = None
 
     @property
     def concluded_value(self) -> float:

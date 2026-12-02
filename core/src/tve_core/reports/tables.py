@@ -307,6 +307,78 @@ def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock
     )
 
 
+def _require_in_kind(result: ValuationResult) -> None:
+    if result.in_kind is None:
+        raise ValueError("현물출자 정보가 없습니다. 평가 입력에 in_kind를 넣으세요")
+
+
+def in_kind_summary_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_in_kind(result)
+    ik, ikin = result.in_kind, inp.in_kind
+    assert ik is not None and ikin is not None
+    route = {
+        "establishment": "회사 설립 (상법 제299조의2)",
+        "new_shares": "신주발행 (상법 제422조)",
+    }
+    rows = [
+        ["출자 방식", route[ikin.route]],
+        ["출자자", ikin.contributor or ""],
+        ["출자 대상 회사", ikin.company or ""],
+        ["출자 가액", money(ik.contribution_amount)],
+        ["평가액 (최종)", money(ik.concluded_value)],
+        ["보수적 하한", f"{money(ik.conservative_value)} ({ik.conservative_basis})"],
+        ["평가액 ÷ 출자 가액", f"{ik.coverage:.2f}배"],
+        ["보수적 하한 ÷ 출자 가액", f"{ik.conservative_coverage:.2f}배"],
+    ]
+    if ik.price_per_share is not None:
+        rows.append(["주당 출자 가액", money(ik.price_per_share)])
+    return TableBlock(
+        id="in_kind_summary",
+        title=f"출자 가액과 평가액 비교 (단위: {inp.meta.currency_unit.value})",
+        columns=["항목", "내용"],
+        rows=rows,
+        source="engine",
+        note="보수적 하한: 방법별 결과·민감도·시나리오 결과 중 가장 낮은 값",
+    )
+
+
+def in_kind_checks_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_in_kind(result)
+    assert result.in_kind is not None
+    label = {"error": "오류", "warning": "주의", "info": "참고"}
+    rows = [[label[c.severity], c.code, c.message] for c in result.in_kind.checks]
+    if not rows:
+        rows = [["통과", "", "출자 가액이 보수적 하한 이내이며 필수 분석을 모두 갖췄습니다"]]
+    return TableBlock(
+        id="in_kind_checks",
+        title="과대평가 방지 점검",
+        columns=["판정", "코드", "내용"],
+        rows=rows,
+        source="engine",
+    )
+
+
+def scenarios_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    rows = [
+        [
+            sc.name,
+            sc.description or "",
+            money(sc.tech_value),
+            f"{sc.economic_life:.2f}",
+            pct(sc.discount_rate),
+            pct(sc.contribution),
+        ]
+        for sc in result.scenarios
+    ]
+    return TableBlock(
+        id="scenarios",
+        title="시나리오 분석 (기술요소법)",
+        columns=["시나리오", "설명", "기술가치", "수명(년)", "할인율", "기술기여도"],
+        rows=rows,
+        source="engine",
+    )
+
+
 BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "life": life_table,
     "discount": discount_table,
@@ -321,4 +393,7 @@ BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "royalty_cashflow": royalty_cashflow_table,
     "royalty_sensitivity": royalty_sensitivity_table,
     "conclusion": conclusion_table,
+    "in_kind_summary": in_kind_summary_table,
+    "in_kind_checks": in_kind_checks_table,
+    "scenarios": scenarios_table,
 }

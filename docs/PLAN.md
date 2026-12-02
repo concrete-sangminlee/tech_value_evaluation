@@ -286,7 +286,9 @@ IP 담보로 진입한 뒤 다음 순서로 넓힌다. 규모는 Phase 0에서 �
 
 - [ ] 도메인 자문 후보 목록 작성과 접촉
 - [ ] 인터뷰 8~10건 ([interview-guide.md](discovery/interview-guide.md))
-- [ ] 「기술평가 실무가이드」 2021판 원문 확보와 산식 재확인 ([methodology.md](domain/methodology.md))
+- [x] 「기술평가 실무가이드」 2021판 원문 확보와 산식 재확인 ([methodology.md](domain/methodology.md) §2.1, §3)
 - [ ] 기준 데이터(산업기술요소표, TCT 지수, 업종별 할인율, 로열티율 통계)의 이용 조건 확인
-- [ ] M1 착수: 가치산정 엔진 v1 (공개 예제 기반 테스트부터)
-- [ ] 공개 데이터 기반 데모 시나리오 설계
+- [x] M1 가치산정 엔진, Phase B(M2~M9) 제품 코어 ([PHASE_B.md](PHASE_B.md))
+- [ ] 실제 키로 전환 검증 ([PHASE_B.md](PHASE_B.md) §4): LLM, 공공 데이터 API
+- [x] 데모 데이터 (`python -m tve_core.demo`), 예시 입력 3종 (IP 담보·기술이전·현물출자)
+- [ ] 파일럿 제안 ([pilot-proposal.md](business/pilot-proposal.md)), 자문 모집 ([advisor-outreach.md](business/advisor-outreach.md))

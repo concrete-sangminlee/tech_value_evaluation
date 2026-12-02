@@ -23,6 +23,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from ..agents.proposals import FINDING_TOPICS, PARAMETERS
 from ..auth import AuthorizationError, Role, User
 from ..graph import GraphLockedError, GraphOrderError
+from ..institution import InstitutionProfile, Qualification
 from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
 
 HERE = Path(__file__).parent
@@ -240,6 +241,33 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         flash(request, f"사용자 {form['username']}을(를) 만들었습니다")
         return RedirectResponse("/admin/users", status_code=303)
 
+    @app.get("/admin/institution", response_class=HTMLResponse)
+    async def institution_page(request: Request) -> Response:
+        user = user_of(request)
+        if not user.has(Role.ADMIN):
+            raise AuthorizationError("관리자만 볼 수 있습니다")
+        return page(
+            request,
+            "institution.html",
+            institution=service.institution(),
+            all_qualifications=list(Qualification),
+        )
+
+    @app.post("/admin/institution")
+    async def save_institution(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        valid_until = str(form.get("valid_until") or "")
+        profile = InstitutionProfile(
+            name=str(form.get("name", "")).strip(),
+            qualifications=[Qualification(str(q)) for q in form.getlist("qualifications")],
+            designation=str(form.get("designation") or "").strip() or None,
+            valid_until=date.fromisoformat(valid_until) if valid_until else None,
+        )
+        service.set_institution(user_of(request), profile)
+        flash(request, "기관 정보를 저장했습니다")
+        return RedirectResponse("/admin/institution", status_code=303)
+
     # ------------------------------------------------------------------ 프로젝트 화면
 
     @app.get("/", response_class=HTMLResponse)
@@ -261,6 +289,15 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     ) -> Response:
         await check_csrf(request)
         pid = service.create_project(user_of(request), name, valuation_date, purpose)
+        if purpose == "in_kind_contribution" and not service.institution().in_kind_basis(
+            valuation_date, venture_company=True
+        ):
+            flash(
+                request,
+                "현물출자 평가 자격(기술이전법 제35조 기술평가기관 등)이 등록되어 있지 않습니다. "
+                "자격 없이는 보고서를 승인·발행할 수 없습니다",
+                "error",
+            )
         return back(pid)
 
     @app.get("/projects/{pid}", response_class=HTMLResponse)
@@ -383,7 +420,9 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         from ..reports.render import render_text
 
         spec = service._spec(latest[1].meta.purpose.value)
-        resolver = Resolver(latest[1], latest[2], spec.clauses, spec.validity)
+        resolver = Resolver(
+            latest[1], latest[2], spec.clauses, spec.validity, service.report_meta(latest[1])
+        )
         return page(
             request,
             "report.html",

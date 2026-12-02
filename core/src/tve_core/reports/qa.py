@@ -86,11 +86,12 @@ def check_report(
     result: ValuationResult,
     *,
     for_issue: bool = False,
+    extra_meta: dict[str, str] | None = None,
 ) -> QaReport:
     qa = QaReport()
     add = qa.add
 
-    resolver = Resolver(inp, result, spec.clauses, spec.validity)
+    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
 
     # 1. 입력·결과가 초안 이후 바뀌었는지
     if draft.input_hash != input_hash(inp):
@@ -202,6 +203,8 @@ def check_report(
 
     # 7. 보수성 점검 (IP 담보: 부실률 상승 → 낙관적 가정 경고)
     _check_conservatism(spec, inp, result, qa)
+    if spec.purpose == "in_kind_contribution":
+        _check_in_kind(inp, result, extra_meta or {}, qa)
 
     # 8. 평가자 검토
     for s in draft.sections:
@@ -327,3 +330,23 @@ def _check_conservatism(
             f"기준 {rules.max_contribution:.0%}를 넘습니다",
             "valuation",
         )
+
+
+def _check_in_kind(
+    inp: ValuationInput, result: ValuationResult, meta: dict[str, str], qa: QaReport
+) -> None:
+    """현물출자: 평가 자격(R-IK-1)과 과대평가 방지 점검(R-IK-3) 결과를 QA에 반영한다."""
+    if not meta.get("in_kind_basis"):
+        qa.add(
+            Severity.ERROR,
+            "IK_QUALIFICATION",
+            "현물출자 평가를 감정으로 볼 자격이 등록되어 있지 않습니다 "
+            "(기술이전법 제35조 기술평가기관·기술진흥원, "
+            "벤처기업 출자는 벤처기업법 시행령 제4조 기관)",
+        )
+    if result.in_kind is None:
+        qa.add(Severity.ERROR, "IK_MISSING", "현물출자 정보(in_kind: 출자 가액 등)가 없습니다")
+        return
+    severity = {"error": Severity.ERROR, "warning": Severity.WARNING, "info": Severity.INFO}
+    for c in result.in_kind.checks:
+        qa.add(severity[c.severity], c.code, c.message)

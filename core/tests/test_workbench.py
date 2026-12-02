@@ -427,3 +427,109 @@ def test_tech_transfer_project_report(service: ProjectService, tmp_path: Path) -
     assert f"{result.royalty.value:,.1f}" in body
     assert f"{result.royalty.final_rate * 100:.2f}%" in body
     assert "최종 평가액 (채택)" in cells
+
+
+def test_in_kind_project_requires_qualification(service: ProjectService) -> None:
+    import io
+    from datetime import date
+
+    import docx
+    from tve_engine.io import read_document
+
+    from tve_core.institution import InstitutionProfile, Qualification
+
+    admin = service.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    kim = service.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR], by=admin)
+    pid = service.create_project(kim, "현물출자 시험", date(2026, 12, 31), "in_kind_contribution")
+    draft, _ = service.input_draft(kim, pid)
+    assert "in_kind" in draft and draft["scenarios"]
+
+    example = Path(__file__).parents[2] / "engine" / "examples" / "in_kind_example.yaml"
+    data = read_document(example)
+    service.set_input(kim, pid, data)
+    service.confirm_parameters(kim, pid)
+    result = service.run_valuation(kim, pid)
+    assert result.in_kind is not None and not result.in_kind.errors
+
+    # 1) 자격이 없으면 QA 오류
+    _, qa = service.build_report(kim, pid)
+    assert "IK_QUALIFICATION" in {i.code for i in qa.errors}
+
+    # 2) 관리자가 기술이전법 제35조 지정 자격을 등록하면 해소
+    with pytest.raises(Exception, match="관리자"):
+        service.set_institution(kim, InstitutionProfile(name="x"))
+    service.set_institution(
+        admin,
+        InstitutionProfile(
+            name="가상평가(주)",
+            qualifications=[Qualification.TECH_TRANSFER_ACT],
+            designation="산업통상부 고시 제0000-00호",
+        ),
+    )
+    report, qa = service.build_report(kim, pid)
+    codes = {i.code for i in qa.issues}
+    assert "IK_QUALIFICATION" not in codes
+    assert not [i for i in qa.errors if i.code.startswith("IK_")], qa.errors
+    tables = {t.id for sec in report.sections for t in sec.tables}
+    assert {"in_kind_summary", "in_kind_checks", "scenarios", "sensitivity_one_way"} <= tables
+
+    document = docx.Document(io.BytesIO(service.report_docx(kim, pid)))
+    body = "\n".join(p.text for p in document.paragraphs)
+    assert "가상평가(주)" in body and "제23조제1항에 따라" in body
+    assert "250.0백만원" in body and "{{" not in body
+
+    # 3) 유효기간이 지나면 자격 없음
+    service.set_institution(
+        admin,
+        InstitutionProfile(
+            name="가상평가(주)",
+            qualifications=[Qualification.TECH_TRANSFER_ACT],
+            valid_until=date(2026, 1, 1),
+        ),
+    )
+    _, qa = service.build_report(kim, pid)
+    assert "IK_QUALIFICATION" in {i.code for i in qa.errors}
+
+    # 4) 벤처기업법 기관은 벤처기업 출자에만
+    service.set_institution(
+        admin, InstitutionProfile(name="v", qualifications=[Qualification.VENTURE_ACT])
+    )
+    _, qa = service.build_report(kim, pid)
+    assert "IK_QUALIFICATION" in {i.code for i in qa.errors}
+    data["in_kind"]["venture_company"] = True
+    service.set_input(kim, pid, data)
+    service.confirm_parameters(kim, pid)
+    service.run_valuation(kim, pid)
+    _, qa = service.build_report(kim, pid)
+    assert "IK_QUALIFICATION" not in {i.code for i in qa.errors}
+
+    # 5) 출자 가액이 평가액을 넘으면 오류
+    data["in_kind"]["contribution_amount"] = 10_000
+    service.set_input(kim, pid, data)
+    service.confirm_parameters(kim, pid)
+    service.run_valuation(kim, pid)
+    _, qa = service.build_report(kim, pid)
+    assert "IK_OVER_VALUE" in {i.code for i in qa.errors}
+    assert any(e.action == "institution.update" for e in service.audit.events)
+
+
+def test_institution_admin_page(service: ProjectService) -> None:
+    service.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    client = TestClient(create_app(service), follow_redirects=False)
+    token = _login(client, "admin")
+    page = client.get("/admin/institution")
+    assert page.status_code == 200 and "기술이전법 제35조" in page.text
+    resp = client.post(
+        "/admin/institution",
+        data={
+            "csrf": token,
+            "name": "가상평가",
+            "qualifications": ["tech_transfer_act_35", "invention_act_28"],
+            "designation": "",
+            "valid_until": "2030-12-31",
+        },
+    )
+    assert resp.status_code == 303
+    inst = service.institution()
+    assert inst.name == "가상평가" and len(inst.qualifications) == 2
+    assert str(inst.valid_until) == "2030-12-31"

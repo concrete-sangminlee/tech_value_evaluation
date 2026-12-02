@@ -41,3 +41,4 @@ jobs:
         run: |
           .venv/bin/tve-engine run examples/ip_collateral_example.yaml --xlsx "$RUNNER_TEMP/model.xlsx"
           .venv/bin/tve-engine run examples/tech_transfer_example.yaml --xlsx "$RUNNER_TEMP/transfer.xlsx"
+          .venv/bin/tve-engine run examples/in_kind_example.yaml --xlsx "$RUNNER_TEMP/in_kind.xlsx"
