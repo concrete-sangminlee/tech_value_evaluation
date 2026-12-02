@@ -49,7 +49,36 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         same_site="strict",
         max_age=8 * 3600,
         session_cookie="tve_session",
+        https_only=service.settings.secure_cookies,
     )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'",
+        )
+        if not request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        if service.settings.secure_cookies:
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
+
+    @app.get("/healthz")
+    async def healthz() -> Any:
+        from sqlalchemy import text
+
+        from .. import __version__
+
+        with service.db.session() as s:
+            s.execute(text("select 1"))
+        return {"status": "ok", "version": __version__, "profile": service.settings.profile}
+
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.globals.update(
         PARAMETERS=PARAMETERS, FINDING_TOPICS=FINDING_TOPICS, AGENT_LABELS=AGENT_LABELS
@@ -152,7 +181,14 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         await check_csrf(request)
         user = service.authenticate(username, password)
         if user is None:
-            flash(request, "아이디 또는 비밀번호가 맞지 않습니다", "error")
+            locked = service.is_locked(username)
+            flash(
+                request,
+                "로그인 시도가 너무 많아 잠시 잠겼습니다"
+                if locked
+                else "아이디 또는 비밀번호가 맞지 않습니다",
+                "error",
+            )
             return RedirectResponse("/login", status_code=303)
         request.session.clear()
         request.session["user"] = user.username
@@ -385,6 +421,16 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         service.issue(user_of(request), pid)
         flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
         return back(pid, "#gates")
+
+    @app.post("/projects/{pid}/delete")
+    async def delete_project(request: Request, pid: str, reason: str = Form("")) -> Response:
+        await check_csrf(request)
+        counts = service.delete_project(user_of(request), pid, reason)
+        flash(
+            request,
+            f"프로젝트를 삭제했습니다 (문서 {counts['documents']}건, 파일 {counts['blobs']}개)",
+        )
+        return RedirectResponse("/", status_code=303)
 
     @app.get("/projects/{pid}/report.docx")
     async def report_docx(request: Request, pid: str) -> Response:

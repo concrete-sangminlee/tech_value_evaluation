@@ -20,6 +20,9 @@
 | [domain/regulatory.md](domain/regulatory.md) | 규제·보안 요건, LLM 데이터 소재지 |
 | [domain/glossary.md](domain/glossary.md) | 용어집 (도메인 용어 ↔ 코드 식별자) |
 | [discovery/interview-guide.md](discovery/interview-guide.md) | 고객 인터뷰 가이드 |
+| [security/design.md](security/design.md) | 보안 설계서 (구현 현황), [점검표 응답](security/checklist-answers.md) |
+| [ops/deployment.md](ops/deployment.md) | 설치 안내, [운영 런북](ops/runbook.md) |
+| [business/pilot-proposal.md](business/pilot-proposal.md) | 파일럿 제안서, [자문 모집](business/advisor-outreach.md) |
 | [decisions/](decisions/) | 의사결정 기록(ADR) |
 
 ---

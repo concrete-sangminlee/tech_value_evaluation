@@ -17,10 +17,12 @@
 | `agents` | 에이전트 실행 루프, 도구, 제안·발견 모델, 에이전트 4종(자료 추출·특허·시장·재무), 에이전트 eval | M4 |
 | `reports` | 보고서 사양(YAML), 문장·표 초안(LLM 또는 분석 문장), 자리표시자, DOCX 렌더링, QA 검사기 | M5 |
 | `graph` | 평가 그래프: 단계 상태, 순서 강제, 하위 단계 무효화, 게이트, 발행 후 잠금 | M6 |
-| `storage` | SQLAlchemy 저장소(운영 PostgreSQL, 개발 SQLite), DB 감사 로그(해시 체인), 원문 파일 저장소 | M6 |
+| `storage` | SQLAlchemy 저장소(운영 PostgreSQL, 개발 SQLite), DB 감사 로그(해시 체인, 다중 프로세스 잠금), 원문 파일 저장소(AES-256-GCM 봉투 암호화, crypto-shredding) | M6·M7 |
 | `auth` | 로컬 계정(scrypt), 역할 5종, 직무 분리 | M6 |
 | `service` | 프로젝트 생성 → 문서 → 분석 → 제안 결정 → 입력 확정 → 가치 산정 → 보고서·QA → 검토·승인 → 발행, 작업 큐 | M6 |
-| `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션 | M6 |
+| `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션, 보안 헤더, `/healthz` | M6·M7 |
+| `admin` | 운영 명령 `tve-admin`: 설정 점검, 키 생성, 첫 관리자, 감사 로그 검증·내보내기 | M7 |
+| `worker` | 분석 작업 워커 (SIGTERM 시 처리 중 작업을 끝내고 종료) | M6·M7 |
 
 ## 개발
 
@@ -147,5 +149,9 @@ export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs TVE_SE
 | `TVE_PROFILE` | 보안 프로파일 S·P·A. A는 외부 조회를 끈다 | `S` |
 | `TVE_ALLOWED_HOSTS` | 외부 조회 허용 호스트 (쉼표 구분) | 공공 데이터 API 4종 |
 | `TVE_INLINE_JOBS` | `0`이면 분석 작업을 큐에 넣고 `python -m tve_core.worker`가 처리 | `1` |
+| `TVE_BLOB_KEY` | 원문 파일 암호화 마스터 키 (base64 32바이트, `tve-admin gen-key`). 운영 필수 | 없음 (암호화 안 함) |
+| `TVE_SECURE_COOKIES` | `1`이면 HTTPS 전용 쿠키와 HSTS | `0` (이미지 기본값 `1`) |
+
+운영 배포는 [설치 안내](../docs/ops/deployment.md)를 따른다. `tve-admin check`가 운영 설정 미비(키 미설정, SQLite, 인라인 작업 등)를 잡아낸다.
 
 처음 접속하면 관리자 계정을 만드는 화면이 나온다. 관리자가 평가자·검토자·승인자를 만든다. 평가를 작성한 사람은 그 평가를 검토·승인할 수 없다.

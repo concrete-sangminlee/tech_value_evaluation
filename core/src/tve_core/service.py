@@ -66,6 +66,12 @@ class Settings(BaseModel):
     profile: Literal["S", "P", "A"] = "S"
     allowed_hosts: list[str] = Field(default_factory=lambda: list(PUBLIC_DATA_HOSTS))
     inline_jobs: bool = True
+    secure_cookies: bool = False
+    login_max_failures: int = 5
+    login_lockout_seconds: int = 900
+    blob_key: str | None = Field(
+        default=None, description="원문 파일 암호화 마스터 키 (base64, 32바이트). 운영 필수"
+    )
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -77,6 +83,7 @@ class Settings(BaseModel):
             "TVE_SECRET_KEY": "secret_key",
             "TVE_LLM_CONFIG": "llm_config",
             "TVE_PROFILE": "profile",
+            "TVE_BLOB_KEY": "blob_key",
         }
         for var, field in mapping.items():
             if env.get(var):
@@ -87,7 +94,36 @@ class Settings(BaseModel):
             ]
         if env.get("TVE_INLINE_JOBS"):
             values["inline_jobs"] = env["TVE_INLINE_JOBS"] not in ("0", "false", "False")
+        if env.get("TVE_SECURE_COOKIES"):
+            values["secure_cookies"] = env["TVE_SECURE_COOKIES"] in ("1", "true", "True")
         return cls(**values)
+
+    def master_key(self) -> bytes | None:
+        if not self.blob_key:
+            return None
+        import base64
+
+        key = base64.b64decode(
+            self.blob_key.strip() + "=" * (-len(self.blob_key.strip()) % 4), altchars=b"-_"
+        )
+        if len(key) != 32:
+            raise ValueError("TVE_BLOB_KEY는 base64로 인코딩한 32바이트여야 합니다")
+        return key
+
+    def production_warnings(self) -> list[str]:
+        """운영 배포 전 점검. 비어 있어야 한다 (tve-admin check)."""
+        warnings = []
+        if "TVE_SECRET_KEY" not in os.environ:
+            warnings.append("TVE_SECRET_KEY 미설정: 재시작하면 모든 세션이 끊깁니다")
+        if not self.blob_key:
+            warnings.append("TVE_BLOB_KEY 미설정: 원문 파일이 암호화되지 않습니다")
+        if not self.secure_cookies:
+            warnings.append("TVE_SECURE_COOKIES 미설정: HTTPS 전용 쿠키가 아닙니다")
+        if self.database_url.startswith("sqlite"):
+            warnings.append("SQLite 사용 중: 운영에서는 PostgreSQL을 쓰세요")
+        if self.inline_jobs:
+            warnings.append("TVE_INLINE_JOBS=1: 분석이 웹 요청 안에서 실행됩니다 (워커 권장)")
+        return warnings
 
     def egress_policy(self) -> EgressPolicy:
         return EgressPolicy(enabled=self.profile != "A", allowed_hosts=self.allowed_hosts)
@@ -196,7 +232,7 @@ class ProjectService:
                 parents=True, exist_ok=True
             )
         self.db = Database(settings.database_url)
-        self.blobs = BlobStore(settings.blob_dir)
+        self.blobs = BlobStore(settings.blob_dir, settings.master_key())
         self.audit = DbAuditLog(self.db)
         if gateway is None and settings.llm_config:
             gateway = Gateway(GatewayConfig.load(settings.llm_config), audit=self.audit)
@@ -204,6 +240,7 @@ class ProjectService:
             gateway.audit = self.audit  # LLM 호출도 같은 감사 체인에 남긴다
         self.gateway = gateway
         self.transport = transport
+        self._failures: dict[str, list[float]] = {}
 
     # ------------------------------------------------------------------ 사용자
 
@@ -241,11 +278,36 @@ class ProjectService:
         return User(username=username, display_name=display_name, roles=roles)
 
     def authenticate(self, username: str, password: str) -> User | None:
+        """로그인. 연속 실패가 한도를 넘으면 일정 시간 잠근다 (프로세스 단위)."""
+        import time
+
+        failures = [
+            t
+            for t in self._failures.get(username, [])
+            if time.monotonic() - t < self.settings.login_lockout_seconds
+        ]
+        if len(failures) >= self.settings.login_max_failures:
+            self.audit.append(f"user:{username}", "auth.locked", None, {})
+            return None
         with self.db.session() as s:
             row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
         ok = row is not None and row.active and verify_password(password, row.password_hash)
         self.audit.append(f"user:{username}", "auth.login" if ok else "auth.failed", None, {})
-        return self.get_user(username) if ok else None
+        if ok:
+            self._failures.pop(username, None)
+            return self.get_user(username)
+        self._failures[username] = [*failures, time.monotonic()]
+        return None
+
+    def is_locked(self, username: str) -> bool:
+        import time
+
+        recent = [
+            t
+            for t in self._failures.get(username, [])
+            if time.monotonic() - t < self.settings.login_lockout_seconds
+        ]
+        return len(recent) >= self.settings.login_max_failures
 
     def get_user(self, username: str) -> User:
         with self.db.session() as s:
@@ -362,6 +424,35 @@ class ProjectService:
 
     def _graph(self, row: ProjectRow) -> ValuationGraph:
         return ValuationGraph.for_purpose(row.purpose, row.graph)
+
+    def delete_project(self, user: User, pid: str, reason: str) -> dict[str, int]:
+        """데이터 삭제 요청 처리 (관리자). 업무 데이터와 원본 파일을 지우고, 감사 로그에는
+        삭제 사실만 남긴다 (원문 없음)."""
+        require(user, Role.ADMIN)
+        if not reason.strip():
+            raise ValueError("삭제 사유가 필요합니다")
+        counts: dict[str, int] = {}
+        with self.db.session() as s, s.begin():
+            row = s.get(ProjectRow, pid)
+            if row is None:
+                raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+            tables: list[tuple[Any, str]] = [
+                (DocumentRow, "documents"),
+                (RecordRow, "records"),
+                (ReportRow, "reports"),
+                (ValuationRow, "valuations"),
+                (JobRow, "jobs"),
+            ]
+            for model, name in tables:
+                rows = list(s.scalars(select(model).where(model.project_id == pid)))
+                counts[name] = len(rows)
+                for r in rows:
+                    s.delete(r)
+            s.flush()
+            s.delete(row)
+        counts["blobs"] = self.blobs.delete_namespace(pid)
+        self.audit.append(user.actor, "project.delete", pid, {"reason": reason, **counts})
+        return counts
 
     # ------------------------------------------------------------------ 문서
 
@@ -921,7 +1012,8 @@ class ProjectService:
 
     def process(self, job_id: int) -> None:
         with self.db.session() as s, s.begin():
-            job = s.get(JobRow, job_id)
+            # 워커가 여러 개여도 한 작업은 한 번만 잡는다 (PostgreSQL 행 잠금)
+            job = s.get(JobRow, job_id, with_for_update=True)
             if job is None or job.status != "queued":
                 return
             job.status = "running"

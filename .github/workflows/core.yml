@@ -38,3 +38,32 @@ jobs:
         run: .venv/bin/mypy
       - name: Test
         run: .venv/bin/pytest
+
+  # PostgreSQL(서울 시간대)에서 워크벤치 테스트 실행: 해시 체인·잠금·JSON 열 호환 확인
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tve_test
+          TZ: Asia/Seoul
+          PGTZ: Asia/Seoul
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv venv .venv && uv pip install --python .venv/bin/python -e ../engine -e ".[dev,postgres]"
+      - name: Test on PostgreSQL
+        env:
+          TVE_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/tve_test
+        run: .venv/bin/pytest tests/test_workbench.py

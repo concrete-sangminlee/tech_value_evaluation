@@ -135,4 +135,16 @@
   <form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>
   <form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>
 </section>
+
+{% if user.has('admin') %}
+<section class="card" id="delete">
+  <h2>데이터 삭제 (관리자)</h2>
+  <p class="muted">의뢰기업 요청이나 보존 기간 만료 시 사용한다. 원본 파일의 데이터 키를 먼저 파기하므로 백업 사본도 복호화할 수 없다. 감사 로그에는 삭제 사실과 사유만 남는다.</p>
+  <form method="post" action="/projects/{{ project.id }}/delete">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>삭제 사유 <input name="reason" required placeholder="예: 의뢰기업 삭제 요청 (2026-12-02 공문)"></label>
+    <button class="danger">프로젝트 영구 삭제</button>
+  </form>
+</section>
+{% endif %}
 {% endblock %}

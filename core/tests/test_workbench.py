@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -82,13 +83,32 @@ def _fake_gateway() -> tuple[Gateway, FakeBackend]:
 def service(tmp_path: Path) -> ProjectService:
     gateway, _ = _fake_gateway()
     settings = Settings(
-        database_url=f"sqlite:///{tmp_path}/tve.db",
+        database_url=_database_url(tmp_path),
         blob_dir=str(tmp_path / "blobs"),
         secret_key="test-secret",
         profile="A",
+        blob_key=BLOB_KEY,
     )
     svc = ProjectService(settings, gateway=gateway)
     return svc
+
+
+BLOB_KEY = "q2VlYXpCvrDw3mHNP0b6l3cGjD0rDj1f0B2Ue8m2hUo="
+
+
+def _database_url(tmp_path: Path) -> str:
+    """TVE_TEST_DATABASE_URL이 있으면 그 DB(PostgreSQL)를 비우고 쓴다 (CI postgres 작업)."""
+    url = os.environ.get("TVE_TEST_DATABASE_URL")
+    if not url:
+        return f"sqlite:///{tmp_path}/tve.db"
+    from sqlalchemy import create_engine
+
+    from tve_core.storage import Base
+
+    engine = create_engine(url)
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+    return url
 
 
 def _csrf(client: TestClient, path: str = "/login") -> str:
@@ -329,3 +349,43 @@ def test_analysis_failure_is_recorded(tmp_path: Path) -> None:
     assert job["status"] == "failed" and "게이트웨이" in job["error"]
     graph = {n["id"]: n["status"] for n in svc.project(user, pid).graph}
     assert graph["extraction"] == "failed"
+
+
+def test_security_headers_health_lockout_and_delete(service: ProjectService) -> None:
+    admin = service.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    kim = service.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR], by=admin)
+    client = TestClient(create_app(service), follow_redirects=False)
+    health = client.get("/healthz")
+    assert health.status_code == 200 and health.json()["status"] == "ok"
+    page = client.get("/login")
+    assert page.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert page.headers["cache-control"] == "no-store"
+
+    for _ in range(5):
+        assert service.authenticate("kim", "wrong-password!") is None
+    assert service.is_locked("kim")
+    assert service.authenticate("kim", PASSWORD) is None  # 잠금 중에는 맞는 비밀번호도 거부
+    assert any(e.action == "auth.locked" for e in service.audit.events)
+
+    from datetime import date
+
+    pid = service.create_project(kim, "삭제 대상", date(2026, 12, 31))
+    service.upload(kim, pid, "a.txt", "회사명: 삭제테스트\n본문".encode())
+    with pytest.raises(Exception, match="관리자"):
+        service.delete_project(kim, pid, "요청")
+    with pytest.raises(ValueError, match="사유"):
+        service.delete_project(admin, pid, " ")
+    _login(client, "admin")
+    page = client.get(f"/projects/{pid}").text
+    assert "프로젝트 영구 삭제" in page
+    resp = client.post(
+        f"/projects/{pid}/delete", data={"csrf": _csrf(client, "/"), "reason": "의뢰기업 삭제 요청"}
+    )
+    assert resp.status_code == 303
+    counts = {"documents": 1, "blobs": 1}
+    assert counts["documents"] == 1 and counts["blobs"] == 1
+    assert service.list_projects(admin) == []
+    deleted = [e for e in service.audit.events if e.action == "project.delete"]
+    assert deleted and "삭제테스트" not in json.dumps(deleted[0].data, ensure_ascii=False)
+    assert service.audit.verify().ok

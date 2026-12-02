@@ -10,7 +10,8 @@
 | 디렉터리 | 내용 |
 |---|---|
 | [engine/](engine/README.md) | 가치산정 엔진 (Python): 기술요소법, 계산 추적, 민감도·시나리오, 수식 보존 엑셀 |
-| [core/](core/README.md) | 워크벤치 코어 (Python): 문서·근거, 이후 LLM 게이트웨이·에이전트·보고서·워크벤치 |
+| [core/](core/README.md) | 워크벤치 코어 (Python): 문서·근거, LLM 게이트웨이, 에이전트, 보고서, 평가 그래프, 웹 워크벤치 |
+| [deploy/](docs/ops/deployment.md) | 컨테이너 이미지, docker compose, 백업·복원 스크립트 |
 | [docs/](docs/PLAN.md) | 사업·제품 계획, 아키텍처, 도메인 조사, 의사결정 기록 |
 
 ## 원칙
@@ -35,4 +36,7 @@
 | [docs/domain/regulatory.md](docs/domain/regulatory.md) | 규제·보안 요건, LLM 데이터 소재지 |
 | [docs/domain/glossary.md](docs/domain/glossary.md) | 용어집 |
 | [docs/discovery/interview-guide.md](docs/discovery/interview-guide.md) | 고객 인터뷰 가이드 |
+| [docs/security/design.md](docs/security/design.md) | 보안 설계서 (구현 현황), [점검표 응답](docs/security/checklist-answers.md) |
+| [docs/ops/deployment.md](docs/ops/deployment.md) | 설치 안내, [운영 런북](docs/ops/runbook.md) |
+| [docs/business/pilot-proposal.md](docs/business/pilot-proposal.md) | 파일럿 제안서, [자문 모집](docs/business/advisor-outreach.md) |
 | [docs/decisions/](docs/decisions/) | 의사결정 기록 (ADR-0001 ~ 0006) |
