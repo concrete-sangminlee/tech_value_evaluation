@@ -62,12 +62,15 @@ check.status, check.anchor  # (CitationStatus.EXACT, Anchor(page=2, locator="p.2
 from tve_core.llm import Gateway, GatewayConfig, LlmRequest, Message
 from tve_core.security import DataClass
 
-gateway = Gateway(GatewayConfig.load("llm.yaml"))      # 또는 GatewayConfig.from_env() (TVE_LLM_CONFIG)
-response = gateway.complete(LlmRequest(
-    purpose="analyze",                                  # → 모델 등급 standard
-    messages=[Message.user("기술설명서 요약 ...", DataClass.C3)],
-    project_id="prj_1", step="tech_analysis",
-))
+gateway = Gateway(GatewayConfig.load("llm.yaml"))  # 또는 GatewayConfig.from_env() (TVE_LLM_CONFIG)
+response = gateway.complete(
+    LlmRequest(
+        purpose="analyze",  # → 모델 등급 standard
+        messages=[Message.user("기술설명서 요약 ...", DataClass.C3)],
+        project_id="prj_1",
+        step="tech_analysis",
+    )
+)
 ```
 
 - **데이터 등급 정책**: 요청의 최고 등급을 허용하는 백엔드만 후보가 된다. 없으면 `PolicyViolationError`와 감사 로그 `llm.blocked`.
