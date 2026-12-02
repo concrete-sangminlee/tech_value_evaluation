@@ -1,0 +1,59 @@
+name: deploy
+
+on:
+  push:
+    paths:
+      - "core/**"
+      - "engine/**"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+  pull_request:
+    paths:
+      - "core/**"
+      - "engine/**"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  # 이미지 빌드 → compose 기동 → 시연 데이터 → 운영 점검 → 백업·전체 삭제·복원 확인
+  compose-smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -f Dockerfile -t tve-workbench:latest ..
+      - name: Write .env
+        run: |
+          docker run --rm tve-workbench tve-admin gen-key > .env
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" >> .env
+          echo "TVE_PROFILE=A" >> .env
+      - name: Start stack
+        run: |
+          docker compose --env-file .env up -d --no-build
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8000/healthz
+      - name: Seed demo and run production check
+        run: |
+          docker compose --env-file .env exec -T app python -m tve_core.demo
+          docker compose --env-file .env exec -T app tve-admin check
+      - name: Backup, wipe, restore
+        run: |
+          ./backup.sh "$RUNNER_TEMP/backup"
+          docker compose --env-file .env down -v
+          docker compose --env-file .env up -d --no-build
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 2; done
+          ./restore.sh "$RUNNER_TEMP/backup"
+          docker compose --env-file .env exec -T app python -c "
+          from tve_core.service import ProjectService, Settings
+          s = ProjectService(Settings.from_env())
+          assert len(s.list_projects(s.get_user('admin'))) == 1
+          print('restored')"
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --env-file .env logs --no-color | tail -200

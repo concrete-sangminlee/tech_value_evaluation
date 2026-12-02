@@ -23,3 +23,10 @@ result*.json
 .DS_Store
 .idea/
 .vscode/
+
+# 배포 비밀값·로컬 데이터
+deploy/.env
+deploy/config/*.yaml
+deploy/backups/
+tve-data/
+demo/

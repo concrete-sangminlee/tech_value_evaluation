@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
+import secrets
 import threading
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -23,6 +26,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -165,6 +169,9 @@ class DbAuditLog:
         at: datetime | None = None,
     ) -> AuditEvent:
         with self._lock, self.db.session() as s, s.begin():
+            if s.bind is not None and s.bind.dialect.name == "postgresql":
+                # 웹·워커 등 여러 프로세스가 동시에 쓸 때 체인이 갈라지지 않도록 트랜잭션 잠금
+                s.execute(text("select pg_advisory_xact_lock(:k)"), {"k": AUDIT_LOCK_KEY})
             last = s.scalars(select(AuditRow).order_by(AuditRow.seq.desc()).limit(1)).first()
             at_dt = at or now()
             seq = (last.seq if last else 0) + 1
@@ -222,36 +229,108 @@ class DbAuditLog:
 
 
 def _aware(dt: datetime) -> datetime:
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    """DB가 세션 시간대로 돌려줘도 해시 재계산이 같도록 UTC로 맞춘다."""
+    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+AUDIT_LOCK_KEY = 7_340_001  # pg_advisory_xact_lock 키 (감사 체인 전용)
+BLOB_MAGIC = b"TVE1"
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """소유자만 읽을 수 있게 쓴다 (폴더 0700, 파일 0600)."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+DEK_FILE = ".dek"
 
 
 class BlobStore:
-    """원문 파일 저장소 (로컬 디렉터리). 운영에서는 같은 인터페이스로 S3 호환 저장소를 쓴다."""
+    """원문 파일 저장소 (로컬 디렉터리).
 
-    def __init__(self, root: str | Path) -> None:
+    ``master_key``(32바이트)를 주면 저장 시 암호화한다 (AES-256-GCM, 봉투 암호화).
+    프로젝트(namespace)마다 데이터 키를 만들어 마스터 키로 감싸 보관하고, 파일 이름도
+    데이터 키의 HMAC으로 정해 내용 해시가 드러나지 않게 한다. 프로젝트 삭제 시 데이터
+    키를 먼저 지우므로 백업에 남은 사본도 복호화할 수 없다 (crypto-shredding).
+    """
+
+    def __init__(self, root: str | Path, master_key: bytes | None = None) -> None:
         self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if master_key is not None and len(master_key) != 32:
+            raise ValueError("마스터 키는 32바이트여야 합니다")
+        self.master_key = master_key
+
+    @property
+    def encrypted(self) -> bool:
+        return self.master_key is not None
+
+    def _dek(self, namespace: str, *, create: bool) -> bytes | None:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        assert self.master_key is not None
+        path = self.root / namespace / DEK_FILE
+        aad = f"dek:{namespace}".encode()
+        if path.exists():
+            raw = path.read_bytes()
+            return AESGCM(self.master_key).decrypt(raw[:12], raw[12:], aad)
+        if not create:
+            return None
+        dek = AESGCM.generate_key(bit_length=256)
+        nonce = secrets.token_bytes(12)
+        _write_private(path, nonce + AESGCM(self.master_key).encrypt(nonce, dek, aad))
+        return dek
 
     def put(self, data: bytes, *, namespace: str) -> str:
-        digest = hashlib.sha256(data).hexdigest()
-        key = f"{namespace}/{digest}"
+        if "/" in namespace or namespace.startswith("."):
+            raise ValueError("잘못된 namespace")
+        if self.master_key is None:
+            name = hashlib.sha256(data).hexdigest()
+            payload = data
+        else:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+            dek = self._dek(namespace, create=True)
+            assert dek is not None
+            name = hmac.new(dek, data, hashlib.sha256).hexdigest()
+            nonce = secrets.token_bytes(12)
+            aad = f"{namespace}/{name}".encode()
+            payload = BLOB_MAGIC + nonce + AESGCM(dek).encrypt(nonce, data, aad)
+        key = f"{namespace}/{name}"
         path = self.root / key
-        path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
-            path.write_bytes(data)
+            _write_private(path, payload)
         return key
 
     def get(self, key: str) -> bytes:
         path = (self.root / key).resolve()
-        if self.root.resolve() not in path.parents:
+        if self.root.resolve() not in path.parents or path.name == DEK_FILE:
             raise PermissionError("저장소 밖 경로입니다")
-        return path.read_bytes()
+        raw = path.read_bytes()
+        if not raw.startswith(BLOB_MAGIC):
+            return raw  # 암호화 도입 전 파일
+        if self.master_key is None:
+            raise PermissionError("암호화된 파일입니다. TVE_BLOB_KEY가 필요합니다")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        namespace = key.split("/", 1)[0]
+        dek = self._dek(namespace, create=False)
+        if dek is None:
+            raise PermissionError("데이터 키가 삭제된 파일입니다")
+        body = raw[len(BLOB_MAGIC) :]
+        return AESGCM(dek).decrypt(body[:12], body[12:], key.encode())
 
     def delete_namespace(self, namespace: str) -> int:
-        """프로젝트 삭제 시 원본 파일을 지운다 (crypto-shredding은 M7 이후)."""
+        """프로젝트 원본 파일을 지운다. 데이터 키를 먼저 지운다 (crypto-shredding)."""
         removed = 0
         directory = self.root / namespace
         if directory.exists():
+            dek = directory / DEK_FILE
+            if dek.exists():
+                dek.unlink()
             for p in directory.iterdir():
                 p.unlink()
                 removed += 1
