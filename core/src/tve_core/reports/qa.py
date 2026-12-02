@@ -1,0 +1,329 @@
+"""보고서 QA 검사기 (결정론적).
+
+오류(error)가 하나라도 있으면 발행할 수 없다. 경고(warning)는 평가자가 확인하고 넘어갈 수 있다.
+"""
+
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+from tve_engine.models import ValuationInput, ValuationResult, VerificationStatus
+
+from ..evidence.models import Reliability, SourceType
+from .builder import input_hash
+from .models import ReportDraft, Sentence
+from .placeholders import PLACEHOLDER, Resolver, UnresolvedPlaceholderError
+from .spec import ReportSpec
+
+
+class Severity(StrEnum):
+    ERROR = "error"
+    WARNING = "warning"
+    INFO = "info"
+
+
+class Issue(BaseModel):
+    severity: Severity
+    code: str
+    message: str
+    section_id: str | None = None
+    sentence_id: str | None = None
+
+
+class QaReport(BaseModel):
+    issues: list[Issue] = Field(default_factory=list)
+
+    @property
+    def errors(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity == Severity.ERROR]
+
+    @property
+    def warnings(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity == Severity.WARNING]
+
+    @property
+    def passed(self) -> bool:
+        return not self.errors
+
+    def codes(self) -> set[str]:
+        return {i.code for i in self.issues}
+
+    def add(
+        self,
+        severity: Severity,
+        code: str,
+        message: str,
+        section_id: str | None = None,
+        sentence_id: str | None = None,
+    ) -> None:
+        self.issues.append(
+            Issue(
+                severity=severity,
+                code=code,
+                message=message,
+                section_id=section_id,
+                sentence_id=sentence_id,
+            )
+        )
+
+
+_ALLOWED_NUMBER_CONTEXT = re.compile(
+    r"제\s*\d+\s*(?:항|조|기|호|차)|(?<!\d)(?:19|20)\d{2}(?:년|\.)?"
+)
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _digits(text: str) -> set[str]:
+    return {n.replace(",", "") for n in _NUMBER.findall(text)}
+
+
+def check_report(
+    draft: ReportDraft,
+    spec: ReportSpec,
+    inp: ValuationInput,
+    result: ValuationResult,
+    *,
+    for_issue: bool = False,
+) -> QaReport:
+    qa = QaReport()
+    add = qa.add
+
+    resolver = Resolver(inp, result, spec.clauses, spec.validity)
+
+    # 1. 입력·결과가 초안 이후 바뀌었는지
+    if draft.input_hash != input_hash(inp):
+        add(
+            Severity.ERROR,
+            "STALE_INPUT",
+            "보고서 초안 이후 평가 입력이 바뀌었습니다. 초안을 다시 만드세요",
+        )
+    if abs(draft.tech_value - result.tech_value) > 1e-6:
+        add(Severity.ERROR, "STALE_VALUE", "보고서의 기술가치와 현재 엔진 결과가 다릅니다")
+
+    # 2. 필수 섹션·문구
+    present = {s.id: s for s in draft.sections}
+    for sec in spec.sections:
+        if not sec.required:
+            continue
+        s = present.get(sec.id)
+        if s is None:
+            add(Severity.ERROR, "MISSING_SECTION", f"필수 섹션 '{sec.title}'이 없습니다", sec.id)
+            continue
+        content = [x for x in s.sentences if x.origin != "template"]
+        if sec.kind == "narrative" and not content:
+            add(
+                Severity.ERROR,
+                "EMPTY_SECTION",
+                f"'{sec.title}' 섹션이 비어 있습니다 (평가자 작성 필요)",
+                sec.id,
+            )
+        if sec.kind in ("tables", "appendix") and not s.tables:
+            add(Severity.ERROR, "EMPTY_SECTION", f"'{sec.title}' 섹션에 표가 없습니다", sec.id)
+
+    for clause_id, clause_text in spec.clauses.items():
+        holders = [(s, x) for s, x in draft.sentences() if x.clause == clause_id]
+        if not holders:
+            add(Severity.ERROR, "MISSING_CLAUSE", f"필수 문구 '{clause_id}'가 없습니다")
+            continue
+        expected = resolver.resolve(clause_text)
+        for s, x in holders:
+            try:
+                actual = resolver.resolve(x.text)
+            except UnresolvedPlaceholderError:
+                continue  # 아래 자리표시자 검사에서 잡는다
+            if actual.strip() != expected.strip():
+                add(
+                    Severity.ERROR,
+                    "CLAUSE_ALTERED",
+                    f"필수 문구 '{clause_id}'가 바뀌었습니다",
+                    s.id,
+                    x.id,
+                )
+
+    # 3. 문장별 검사
+    for s, x in draft.sentences():
+        missing = resolver.unresolved(x.text)
+        if missing:
+            add(
+                Severity.ERROR,
+                "UNRESOLVED_PLACEHOLDER",
+                f"해석할 수 없는 자리표시자: {missing}",
+                s.id,
+                x.id,
+            )
+        _check_numbers(x, draft, qa, s.id)
+        _check_evidence(x, draft, qa, s.id)
+
+    # 4. 표 정합성
+    for s in draft.sections:
+        for t in s.tables:
+            if t.id == "cashflow":
+                _check_cashflow(t.rows, result, qa, s.id)
+
+    # 5. 근거 신뢰도
+    for sec_id in ("market", "business"):
+        if sec_id not in present:
+            continue
+        cited = {
+            e for x in present[sec_id].sentences for e in x.evidence_ids if e in draft.evidence
+        }
+        if cited and all(draft.evidence[e].reliability == Reliability.C for e in cited):
+            add(
+                Severity.WARNING,
+                "LOW_RELIABILITY",
+                "근거가 모두 C등급(의뢰기업 자료·언론 등)입니다",
+                sec_id,
+            )
+
+    # 6. 산식 검증 상태 공개
+    unverified = [
+        a
+        for a in result.assumptions
+        if a.status in (VerificationStatus.UNVERIFIED, VerificationStatus.EXAMPLE)
+    ]
+    has_table = any(t.id == "assumptions" for s in draft.sections for t in s.tables)
+    if unverified:
+        add(
+            Severity.WARNING,
+            "UNVERIFIED_ASSUMPTIONS",
+            f"원문 확인 전 산식·처리 방식 {len(unverified)}건이 쓰였습니다",
+        )
+        if not has_table:
+            add(Severity.ERROR, "MISSING_DISCLOSURE", "검증 상태 표(부록)가 없습니다")
+    examples = [r for r in result.references if r.status == VerificationStatus.EXAMPLE]
+    if examples:
+        add(
+            Severity.ERROR,
+            "EXAMPLE_REFERENCE",
+            f"예시 기준표를 썼습니다: {[r.id for r in examples]}",
+        )
+
+    # 7. 보수성 점검 (IP 담보: 부실률 상승 → 낙관적 가정 경고)
+    _check_conservatism(spec, inp, result, qa)
+
+    # 8. 평가자 검토
+    for s in draft.sections:
+        if s.requires_evaluator and not s.approved:
+            sev = Severity.ERROR if for_issue else Severity.WARNING
+            add(sev, "EVALUATOR_REVIEW", f"'{s.title}'은 평가자 검토·승인이 필요합니다", s.id)
+
+    if "미확인" in draft.form_status:
+        add(Severity.INFO, "FORM_UNVERIFIED", f"보고서 양식: {draft.form_status}")
+    return qa
+
+
+def _check_numbers(x: Sentence, draft: ReportDraft, qa: QaReport, sec: str) -> None:
+    text = _ALLOWED_NUMBER_CONTEXT.sub("", PLACEHOLDER.sub("", x.text))
+    found = _digits(text)
+    if not found:
+        return
+    quoted: set[str] = set()
+    for eid in x.evidence_ids:
+        ev = draft.evidence.get(eid)
+        if ev is not None:
+            quoted |= _digits(ev.quote or "")
+    stray = sorted(found - quoted)
+    if stray:
+        sev = Severity.WARNING if x.origin == "evaluator" else Severity.ERROR
+        qa.add(
+            sev,
+            "RAW_NUMBER",
+            f"근거 인용에 없는 숫자: {stray} (자리표시자나 원문 숫자만 허용)",
+            sec,
+            x.id,
+        )
+
+
+def _check_evidence(x: Sentence, draft: ReportDraft, qa: QaReport, sec: str) -> None:
+    if x.origin == "template":
+        return
+    if not x.evidence_ids:
+        sev = Severity.INFO if x.origin == "evaluator" else Severity.ERROR
+        qa.add(sev, "MISSING_EVIDENCE", "근거가 없는 문장입니다", sec, x.id)
+        return
+    for eid in x.evidence_ids:
+        ev = draft.evidence.get(eid)
+        if ev is None:
+            qa.add(Severity.ERROR, "UNKNOWN_EVIDENCE", f"알 수 없는 근거 ID: {eid}", sec, x.id)
+        elif ev.source_type in (SourceType.DOCUMENT, SourceType.WEB) and not ev.verified:
+            qa.add(
+                Severity.ERROR,
+                "UNVERIFIED_EVIDENCE",
+                f"인용 검증을 통과하지 못한 근거: {eid}",
+                sec,
+                x.id,
+            )
+
+
+def _num(cell: str) -> float | None:
+    try:
+        return float(cell.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _check_cashflow(rows: list[list[str]], result: ValuationResult, qa: QaReport, sec: str) -> None:
+    pv_row = next((r for r in rows if r and r[0] == "현재가치"), None)
+    if pv_row is None:
+        qa.add(Severity.ERROR, "TABLE_MISMATCH", "현금흐름표에 현재가치 행이 없습니다", sec)
+        return
+    cells = [_num(c) for c in pv_row[1:-1]]
+    total = _num(pv_row[-1])
+    if len(cells) != len(result.table) or any(c is None for c in cells) or total is None:
+        qa.add(
+            Severity.ERROR,
+            "TABLE_MISMATCH",
+            "현금흐름표의 기간 수나 값 형식이 엔진 결과와 다릅니다",
+            sec,
+        )
+        return
+    rounding = 0.05 * (len(cells) + 1)
+    if (
+        abs(sum(c for c in cells if c is not None) - total) > rounding
+        or abs(total - result.tech_value) > 0.05
+    ):
+        qa.add(
+            Severity.ERROR,
+            "TABLE_MISMATCH",
+            "현금흐름표 현재가치 합계가 기술가치와 맞지 않습니다",
+            sec,
+        )
+
+
+def _check_conservatism(
+    spec: ReportSpec, inp: ValuationInput, result: ValuationResult, qa: QaReport
+) -> None:
+    rules = spec.conservatism
+    revenues = [r.revenue for r in result.table if r.period.length == 1]
+    if len(revenues) >= 2 and revenues[0] > 0:
+        cagr = (revenues[-1] / revenues[0]) ** (1 / (len(revenues) - 1)) - 1
+        if cagr > rules.max_revenue_cagr:
+            qa.add(
+                Severity.WARNING,
+                "CONSERVATISM",
+                f"추정 매출 연평균 성장률 {cagr:.1%}가 "
+                f"기준 {rules.max_revenue_cagr:.0%}를 넘습니다",
+                "business",
+            )
+    shares = inp.revenue.market_share
+    if inp.revenue.method == "market_share" and len(shares) >= 2 and shares[0] > 0:
+        multiple = (
+            shares[len(result.table) - 1 if len(shares) >= len(result.table) else -1] / shares[0]
+        )
+        if multiple > rules.max_share_multiple:
+            qa.add(
+                Severity.WARNING,
+                "CONSERVATISM",
+                f"점유율이 추정 기간에 {multiple:.1f}배로 늘어납니다",
+                "market",
+            )
+    if result.contribution.value > rules.max_contribution:
+        qa.add(
+            Severity.WARNING,
+            "CONSERVATISM",
+            f"기술기여도 {result.contribution.value:.1%}가 "
+            f"기준 {rules.max_contribution:.0%}를 넘습니다",
+            "valuation",
+        )
