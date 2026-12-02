@@ -122,6 +122,9 @@ def _print_summary(r: ValuationResult) -> None:
     print(f"  기술기여도        {r.contribution.value:>16.4%}")
     print(f"  할인율            {r.discount_rate.rate:>16.4%}")
     override = " (평가자 합의값)" if life.evaluator_override else ""
+    applied = sum(p.length for p in life.periods)
+    if abs(applied - life.years) > 1e-9:
+        override += f" → 적용 {applied:g}년 ({life.rounding})"
     print(f"  경제적 수명       {life.years:>15.2f}년{override}")
     if r.royalty is not None:
         print(f"  로열티공제법      {_money(r.royalty.value):>16} {unit}")
@@ -130,6 +133,13 @@ def _print_summary(r: ValuationResult) -> None:
         print(
             f"  최종 평가액       {_money(r.conclusion.value):>16} {unit} ({r.conclusion.method})"
         )
+    if r.in_kind is not None:
+        ik = r.in_kind
+        print(f"  출자 가액         {_money(ik.contribution_amount):>16} {unit}")
+        low = _money(ik.conservative_value)
+        print(f"  보수적 하한       {low:>16} {unit} ({ik.conservative_basis})")
+        verdict = f"오류 {len(ik.errors)}건" if ik.errors else "통과"
+        print(f"  현물출자 점검     {verdict:>16}")
     print()
     columns = [("연도", 6), ("기간", 5), ("매출", 12), ("영업이익", 12), ("기간 FCF", 12)]
     columns += [("기술 CF", 12), ("할인계수", 9), ("현재가치", 12)]

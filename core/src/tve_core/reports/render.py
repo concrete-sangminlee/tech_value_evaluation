@@ -31,12 +31,13 @@ def render_docx(
     inp: ValuationInput,
     result: ValuationResult,
     path: str | Path,
+    extra_meta: dict[str, str] | None = None,
 ) -> Path:
     import docx
     from docx.oxml.ns import qn
     from docx.shared import Pt
 
-    resolver = Resolver(inp, result, spec.clauses, spec.validity)
+    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
     numbers = evidence_numbers(draft)
     doc = docx.Document()
 

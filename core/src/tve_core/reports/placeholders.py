@@ -3,9 +3,12 @@
 {{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
                             discount_rate, economic_life, concluded_value,
                             로열티공제법: royalty_value, final_royalty_rate, base_royalty_rate,
-                            royalty_tech_share, adjustment_factor, pioneering_rate)
+                            royalty_tech_share, adjustment_factor, pioneering_rate,
+                            현물출자: contribution_amount, conservative_value, coverage)
 {{p:operating.cogs_ratio}}  평가 입력 값 (ValuationInput 경로)
-{{m:valuation_date}}        메타 (name, valuation_date, purpose_label, validity, currency_unit)
+{{m:valuation_date}}        메타 (name, valuation_date, purpose_label, validity, currency_unit,
+                            기관: institution_name, institution_designation, qualifications,
+                            in_kind_basis)
 {{clause:usage_restriction}} 사양의 필수 문구 (안의 자리표시자도 해석)
 """
 
@@ -61,6 +64,7 @@ class Resolver:
         result: ValuationResult,
         clauses: dict[str, str] | None = None,
         validity: str = "1년",
+        extra_meta: dict[str, str] | None = None,
     ) -> None:
         self.inp, self.result = inp, result
         self.clauses = clauses or {}
@@ -72,6 +76,7 @@ class Resolver:
             "purpose_label": PURPOSE_LABELS.get(inp.meta.purpose.value, inp.meta.purpose.value),
             "validity": validity,
             "currency_unit": self.unit,
+            **(extra_meta or {}),
         }
 
     def value(self, kind: str, key: str) -> str:
@@ -93,6 +98,12 @@ class Resolver:
                     "royalty_tech_share": fmt_percent(r.royalty.tech_share),
                     "adjustment_factor": f"{r.royalty.adjustment_factor:.4f}",
                     "pioneering_rate": fmt_percent(r.royalty.pioneering_rate),
+                }
+            if r.in_kind is not None:
+                values |= {
+                    "contribution_amount": fmt_money(r.in_kind.contribution_amount, self.unit),
+                    "conservative_value": fmt_money(r.in_kind.conservative_value, self.unit),
+                    "coverage": f"{r.in_kind.coverage:.2f}배",
                 }
             if key not in values:
                 raise UnresolvedPlaceholderError(f"v:{key}")

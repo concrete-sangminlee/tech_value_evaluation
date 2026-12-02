@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>평가기관 정보</h1>
+<section class="card" style="max-width:640px">
+  <form method="post" action="/admin/institution">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>기관명<input type="text" name="name" value="{{ institution.name }}" required></label></p>
+    <p>평가 자격 (해당하는 것 모두):</p>
+    {% for q in all_qualifications %}
+    <p><label><input type="checkbox" name="qualifications" value="{{ q.value }}" {% if q in institution.qualifications %}checked{% endif %}> {{ q.label }}</label></p>
+    {% endfor %}
+    <p><label>지정 번호·고시<input type="text" name="designation" value="{{ institution.designation or '' }}"></label></p>
+    <p><label>지정 유효기간 (있으면)<input type="date" name="valid_until" value="{{ institution.valid_until or '' }}"></label></p>
+    <p class="muted">현물출자 평가는 기술이전법 제35조 기술평가기관·기술진흥원이 평가해야 공인된 감정인의 감정으로 봅니다 (제23조①). 벤처기업 출자는 벤처기업법 시행령 제4조 기관도 됩니다. 자격이 없으면 현물출자 보고서는 QA 오류로 승인·발행되지 않습니다.</p>
+    <button>저장</button>
+  </form>
+</section>
+{% endblock %}

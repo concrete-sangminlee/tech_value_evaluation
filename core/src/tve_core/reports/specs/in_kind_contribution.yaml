@@ -1,0 +1,100 @@
+# 현물출자 평가 보고서 사양 (법원 보고용)
+# 상법 제299조의2(설립)·제422조(신주발행)의 감정을 갈음하는 기술평가 보고서 초안이다.
+# 필수 기재사항은 실제 보고서·자문으로 확정해야 한다 (docs/domain/purposes.md §3, R-IK-2 [확인]).
+
+id: in_kind_contribution
+title: 기술가치평가 보고서 (현물출자)
+purpose: in_kind_contribution
+form_status: "법원 보고 양식 미확인: 일반 관행 기준 초안 (필수 기재사항 자문 확인 필요)"
+validity: "평가기준일 현재"   # [확인] 현물출자는 출자 시점 기준 평가
+
+clauses:
+  usage_restriction: >-
+    본 보고서는 「{{m:name}}」의 현물출자 가액 산정을 위한 감정 목적으로 작성되었으며, 다른 목적으로
+    사용하거나 제3자에게 제공할 수 없다.
+  legal_basis: >-
+    본 평가는 {{m:institution_name}}({{m:qualifications}})이 수행하였으며, {{m:in_kind_basis}}에 따라
+    공인된 감정인의 감정으로 본다.
+  conservatism: >-
+    현물출자 가액이 과대평가되지 않도록 복수의 평가 결과, 민감도 분석, 보수적 시나리오 중 가장 낮은
+    값(보수적 하한)과 출자 가액을 비교하였다.
+  ai_notice: >-
+    본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로
+    산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다.
+
+conservatism:
+  # 현물출자는 IP 담보보다 엄격하게 본다 [가설: 기관 기준으로 조정]
+  max_revenue_cagr: 0.25
+  max_share_multiple: 2.5
+  max_contribution: 0.40
+
+sections:
+  - id: overview
+    title: 평가 개요
+    kind: template
+    template:
+      - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 출자 가액은 {{v:contribution_amount}}이다."
+      - text: "평가 결과 대상 기술의 가치는 {{v:concluded_value}}으로, 출자 가액의 {{v:coverage}}에 해당한다."
+      - text: "{{clause:legal_basis}}"
+        clause: legal_basis
+      - text: "{{clause:usage_restriction}}"
+        clause: usage_restriction
+    tables: [in_kind_summary]
+
+  - id: technology
+    title: 출자 목적물(기술)의 표시와 개요
+    kind: narrative
+    topics: [tech.overview, tech.differentiation]
+    instructions: 출자 목적물인 기술(특허 번호, 명칭, 권리자)을 특정하고 구성과 특징을 설명한다.
+
+  - id: rights
+    title: 권리성 분석
+    kind: narrative
+    topics: [patent.rights]
+    instructions: 권리 귀속(출자자 보유 여부), 존속기간, 권리범위, 이전 가능성과 제한(공유·실시권 설정)을 설명한다.
+
+  - id: market
+    title: 시장성 분석
+    kind: narrative
+    topics: [market.overview, market.competition]
+    tables: [market_size]
+    instructions: 시장 규모와 성장 전망을 출처와 함께 보수적으로 설명한다.
+
+  - id: business
+    title: 사업성 분석
+    kind: narrative
+    topics: [business.plan, business.risks]
+    tables: [revenue_costs]
+    instructions: 출자 대상 회사의 사업화 계획, 추정 매출의 근거와 위험 요인을 설명한다.
+
+  - id: valuation
+    title: 가치 산정
+    kind: tables
+    template:
+      - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였으며, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
+    tables: [life, discount, contribution, cashflow]
+
+  - id: conservatism
+    title: 과대평가 방지 점검
+    kind: tables
+    template:
+      - text: "{{clause:conservatism}}"
+        clause: conservatism
+      - text: "보수적 하한은 {{v:conservative_value}}이다."
+    tables: [sensitivity_one_way, scenarios, in_kind_checks]
+
+  - id: opinion
+    title: 감정 의견
+    kind: narrative
+    topics: [tech.differentiation, market.overview, business.risks]
+    requires_evaluator: true
+    instructions: 출자 가액이 평가액을 넘지 않는지, 보수적 하한과의 관계, 유의 사항을 평가자 의견으로 기술한다. 평가자가 직접 작성·확정한다.
+
+  - id: appendix
+    title: 부록
+    kind: appendix
+    template:
+      - text: "{{clause:ai_notice}}"
+        clause: ai_notice
+    tables: [assumptions, evidence]
