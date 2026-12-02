@@ -2,7 +2,7 @@
 
 지정 평가기관의 평가자가 **공식 기술가치평가 보고서**를 빠르고 방어 가능하게 만들도록 돕는 AI 워크벤치입니다. 자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토를 지원합니다.
 
-> 현재 단계: **M1 가치산정 엔진 v1** ([engine/](engine/README.md)), 도메인 트랙 M0 병행
+> 현재 단계: **Phase B 제품 코어 구축** ([계획](docs/PHASE_B.md)), 도메인 트랙 M0 병행
 > 평가 목적 지원 순서: IP 담보 → 기술이전 → 현물출자
 
 ## 구성
@@ -10,6 +10,7 @@
 | 디렉터리 | 내용 |
 |---|---|
 | [engine/](engine/README.md) | 가치산정 엔진 (Python): 기술요소법, 계산 추적, 민감도·시나리오, 수식 보존 엑셀 |
+| [core/](core/README.md) | 워크벤치 코어 (Python): 문서·근거, 이후 LLM 게이트웨이·에이전트·보고서·워크벤치 |
 | [docs/](docs/PLAN.md) | 사업·제품 계획, 아키텍처, 도메인 조사, 의사결정 기록 |
 
 ## 원칙
@@ -25,6 +26,7 @@
 |---|---|
 | [docs/PLAN.md](docs/PLAN.md) | 사업·제품 계획 (v0.2) |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 마일스톤별 완료 정의, 의사결정 체크포인트 |
+| [docs/PHASE_B.md](docs/PHASE_B.md) | Phase B(M2~M9) 실행 계획과 진행 기록 |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
 | [docs/architecture/security.md](docs/architecture/security.md) | 보안 아키텍처 |
 | [docs/domain/purposes.md](docs/domain/purposes.md) | 평가 목적별 요건 (IP 담보, 기술이전, 현물출자) |
@@ -33,4 +35,4 @@
 | [docs/domain/regulatory.md](docs/domain/regulatory.md) | 규제·보안 요건, LLM 데이터 소재지 |
 | [docs/domain/glossary.md](docs/domain/glossary.md) | 용어집 |
 | [docs/discovery/interview-guide.md](docs/discovery/interview-guide.md) | 고객 인터뷰 가이드 |
-| [docs/decisions/](docs/decisions/) | 의사결정 기록 (ADR-0001 ~ 0005) |
+| [docs/decisions/](docs/decisions/) | 의사결정 기록 (ADR-0001 ~ 0006) |
