@@ -1,0 +1,18 @@
+# 보안 프로파일 A (폐쇄망 온프레미스) 예시
+# 외부 호출 없이 고객 전산실의 로컬 추론 서버(OpenAI 호환 API)만 쓴다.
+# 모델은 상업 배포 라이선스를 확인한 오픈 가중치 모델이어야 한다 (docs/domain/regulatory.md §7.2).
+
+backends:
+  - name: local
+    kind: openai_compatible
+    max_data_class: C3
+    region: "고객 전산실 (폐쇄망)"
+    retention: "고객 관리"
+    base_url: http://llm.internal:8000/v1
+    models:
+      light: env:TVE_LOCAL_MODEL
+      standard: env:TVE_LOCAL_MODEL
+      heavy: env:TVE_LOCAL_MODEL
+
+routing:
+  preference: [local]
