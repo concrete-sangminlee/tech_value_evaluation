@@ -9,6 +9,9 @@
 | `evidence` | 근거 모델, 인용 검증기 (원문 대조, 숫자 불일치 거부) | M2 |
 | `search` | 프로젝트 문서 BM25 검색 (한국어 음절 2-gram) | M2 |
 | `financials` | 재무제표 구조화, 엔진 입력(비율·직전 연도 매출) 제안 | M2 |
+| `llm` | LLM 게이트웨이: 데이터 등급 정책, 작업별 모델 등급 라우팅, 예산, 호출 기록, 백엔드(Anthropic·Bedrock·OpenAI 호환 로컬·가짜) | M3 |
+| `audit` | 해시 체인 감사 로그 (위변조·삭제 탐지) | M3 |
+| `evals` | Eval 하네스: 골든 케이스 실행, 채점, 보고서 | M3 |
 
 ## 개발
 
@@ -52,3 +55,27 @@ check.status, check.anchor  # (CitationStatus.EXACT, Anchor(page=2, locator="p.2
 | `fuzzy` | 근소한 차이, 숫자는 모두 일치 | ✅ |
 | `number_mismatch` | 비슷하지만 숫자가 다름 | ❌ |
 | `not_found` | 원문에 없음 | ❌ |
+
+## LLM 게이트웨이
+
+```python
+from tve_core.llm import Gateway, GatewayConfig, LlmRequest, Message
+from tve_core.security import DataClass
+
+gateway = Gateway(GatewayConfig.load("llm.yaml"))  # 또는 GatewayConfig.from_env() (TVE_LLM_CONFIG)
+response = gateway.complete(
+    LlmRequest(
+        purpose="analyze",  # → 모델 등급 standard
+        messages=[Message.user("기술설명서 요약 ...", DataClass.C3)],
+        project_id="prj_1",
+        step="tech_analysis",
+    )
+)
+```
+
+- **데이터 등급 정책**: 요청의 최고 등급을 허용하는 백엔드만 후보가 된다. 없으면 `PolicyViolationError`와 감사 로그 `llm.blocked`.
+- **모델 식별자는 저장소에 두지 않는다**: 설정의 `models`에 `env:변수명`으로 적고 실행 환경에서 넣는다.
+- **설정 예시**: [config/](config/) 의 프로파일 S(국외 처리 허용 클라우드), P(Bedrock 서울 리전 내 처리 + 로컬 대체), A(폐쇄망 로컬).
+- **예산**: 프로젝트·단계별 토큰 상한. 넘으면 `BudgetExceededError`.
+- **기록**: 호출마다 프롬프트 해시·등급·백엔드·모델·토큰·비용을 남기고 원문은 남기지 않는다.
+- 실제 Anthropic·Bedrock 백엔드는 `pip install -e ".[anthropic]"` 후 사용한다.

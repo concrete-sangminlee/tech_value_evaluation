@@ -1,0 +1,26 @@
+# 보안 프로파일 S (전용 클라우드), 국외 처리를 허용한 고객용 예시
+# docs/architecture/security.md §3, docs/domain/regulatory.md §7
+#
+# 실제 설정은 저장소 밖에 두고 TVE_LLM_CONFIG 환경 변수로 경로를 지정한다.
+# 모델 식별자는 'env:변수명'으로 실행 환경에서 넣는다 (저장소에 모델 식별자를 두지 않는다).
+
+backends:
+  - name: cloud-zdr
+    kind: anthropic
+    max_data_class: C3        # 무보존(ZDR) 계약과 고객 동의가 있을 때만 C3 허용
+    region: "global (국외 처리)"
+    retention: "무보존(ZDR) 계약 — 계약 전에는 C2로 낮출 것"
+    api_key_env: ANTHROPIC_API_KEY
+    models:
+      light: env:TVE_MODEL_LIGHT
+      standard: env:TVE_MODEL_STANDARD
+      heavy: env:TVE_MODEL_HEAVY
+
+routing:
+  preference: [cloud-zdr]
+
+budgets:
+  project_tokens: 3000000
+  step_tokens:
+    market_research: 600000
+    report_draft: 800000
