@@ -1,0 +1,45 @@
+name: 성장률 매출, 누진 법인세, 운전자본 증가, 2014판 기여도
+origin: hand
+description: 백만원 단위 환산된 누진세 구간, 지방소득세 배수, 운전자본 증가분
+hand_calculation: |
+  매출 = 1000 × 1.1 = 1100, 1100 × 1.1 = 1210
+  영업이익 = 매출 × 0.3 = 330, 363 (백만원)
+  법인세 = (0.09 × 200 + 0.19 × (영업이익 − 200)) × 1.1 → 46.97, 53.867
+  운전자본 = 매출 × 0.1 → 기준 100, 110, 121 → 증가 10, 11
+  FCF = 330 − 46.97 − 10 = 273.03, 363 − 53.867 − 11 = 298.133
+  기술기여도 = 0.4 × 0.5 = 0.2 (2014판: 산업기술요소 × 개별기술강도)
+  기술가치 = 273.03 × 0.2 / 1.15 + 298.133 × 0.2 / 1.15² = 92.56975425…
+input:
+  meta:
+    name: G3
+    valuation_date: 2026-12-31
+    currency_unit: 백만원
+    methodology: kr-guide-2014
+  economic_life: {method: direct, years: 2}
+  revenue: {method: growth, base_year_revenue: 1000, growth_rates: [0.1, 0.1]}
+  operating:
+    cogs_ratio: 0.5
+    sga_ratio: 0.2
+    depreciation_ratio: 0.05
+    capex_ratio: 0.05
+    nwc_ratio: 0.1
+  tax:
+    method: progressive
+    brackets:
+      - {lower_won: 0, upper_won: 200000000, rate: 0.09}
+      - {lower_won: 200000000, upper_won: 20000000000, rate: 0.19}
+      - {lower_won: 20000000000, upper_won: 300000000000, rate: 0.21}
+      - {lower_won: 300000000000, upper_won: null, rate: 0.24}
+    local_tax_multiplier: 1.1
+  contribution:
+    industry_factor: {value: 0.4}
+    tech_strength: {value: 0.5}
+  discount_rate: {method: direct, rate: 0.15}
+expected:
+  tech_value: 92.56975425330813
+  business_value: 462.84877126654067
+  contribution: 0.2
+  rows:
+    - {year: 2027, revenue: 1100.0, tax: 46.970000000000006, delta_nwc: 10.0, fcf_period: 273.03}
+    - {year: 2028, revenue: 1210.0, tax: 53.867000000000004, delta_nwc: 11.0, fcf_period: 298.133}
+tolerance: 1.0e-12

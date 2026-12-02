@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# 산출물 (평가 결과·엑셀은 저장소에 두지 않는다)
+*.xlsx
+!engine/tests/fixtures/*.xlsx
+result*.json
+
+# 고객 데이터는 절대 커밋하지 않는다
+/data/
+/customer*/
+
+# 편집기·OS
+.DS_Store
+.idea/
+.vscode/

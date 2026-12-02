@@ -1,0 +1,134 @@
+"""엑셀 동치성: 내보낸 수식을 pycel로 재계산한 값이 엔진 결과와 같아야 한다."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import pytest
+from openpyxl import load_workbook
+from pycel import ExcelCompiler
+
+from tve_engine import ValuationInput, evaluate_full, load_input
+from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, export_xlsx
+
+from .conftest import EXAMPLE, GOLDEN_DIR, make_input
+from .test_golden import _load
+
+CASES: list[tuple[str, ValuationInput]] = [("example", load_input(EXAMPLE))]
+CASES += [
+    (p.stem, ValuationInput.model_validate(_load(p)["input"]))
+    for p in sorted(GOLDEN_DIR.glob("*.yaml"))
+]
+CASES += [
+    ("floor_rounding", make_input({"economic_life": {"years": 2.7, "rounding": "floor"}})),
+    (
+        "growth_mid_year",
+        make_input(
+            {
+                "revenue": {"method": "growth", "values": [], "growth_rates": [0.2, -0.1, 0.05]},
+                "discounting": {"convention": "mid_year"},
+            }
+        ),
+    ),
+    ("loss_years", make_input({"operating": {"cogs_ratio": [0.9, 0.7, 0.5]}})),
+]
+
+ROW_FIELDS = [
+    "revenue",
+    "cogs",
+    "sga",
+    "ebit",
+    "tax",
+    "nopat",
+    "depreciation",
+    "capex",
+    "nwc",
+    "delta_nwc",
+    "fcf_annual",
+    "fcf_period",
+    "tech_fcf",
+    "discount_factor",
+    "business_pv",
+    "tech_pv",
+]
+
+
+def _close(a: float, b: float) -> bool:
+    return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+
+
+@pytest.mark.parametrize(("name", "inp"), CASES, ids=[c[0] for c in CASES])
+def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_path: Path) -> None:
+    evaluation = evaluate_full(inp)
+    result = evaluation.result
+    path = export_xlsx(evaluation, tmp_path / f"{name}.xlsx")
+
+    xl = ExcelCompiler(filename=str(path))
+    wb = load_workbook(path)
+    calc = wb[CALC]
+    row_of = {calc.cell(r, 1).value: r for r in range(1, calc.max_row + 1)}
+
+    tech_value = xl.evaluate(f"{CALC}!{_addr(FIRST_PERIOD_COL, row_of['기술가치'])}")
+    assert _close(tech_value, result.tech_value), (tech_value, result.tech_value)
+
+    labels = {
+        "revenue": "매출",
+        "cogs": "매출원가",
+        "sga": "판매비와관리비",
+        "ebit": "영업이익",
+        "tax": "법인세",
+        "nopat": "세후 영업이익",
+        "depreciation": "감가상각비",
+        "capex": "자본적지출",
+        "nwc": "순운전자본",
+        "delta_nwc": "순운전자본 증가",
+        "fcf_annual": "연간 FCF",
+        "fcf_period": "기간 FCF",
+        "tech_fcf": "기술 현금흐름",
+        "discount_factor": "할인계수",
+        "business_pv": "사업 현금흐름 현재가치",
+        "tech_pv": "기술 현금흐름 현재가치",
+    }
+    for i, row in enumerate(result.table):
+        for field in ROW_FIELDS:
+            cell = _addr(FIRST_PERIOD_COL + i, row_of[labels[field]])
+            excel_value = xl.evaluate(f"{CALC}!{cell}")
+            assert _close(excel_value, getattr(row, field)), (name, row.period.year, field)
+
+
+def test_xlsx_summary_difference_is_zero(tmp_path: Path) -> None:
+    evaluation = evaluate_full(load_input(EXAMPLE))
+    path = export_xlsx(evaluation, tmp_path / "example.xlsx")
+    xl = ExcelCompiler(filename=str(path))
+    assert abs(xl.evaluate("요약!B8")) < 1e-9
+
+
+def test_xlsx_inputs_drive_recalculation(tmp_path: Path) -> None:
+    """입력 시트의 할인율을 바꾸면 엑셀 결과가 엔진 재계산 결과와 같게 움직인다."""
+    evaluation = evaluate_full(make_input())
+    path = export_xlsx(evaluation, tmp_path / "base.xlsx")
+    wb = load_workbook(path)
+    ws = wb["입력"]
+    # 섹션 제목도 "할인율"이므로 값이 있는 행을 찾는다
+    rate_row = next(
+        r
+        for r in range(1, ws.max_row + 1)
+        if ws.cell(r, 1).value == "할인율" and ws.cell(r, 2).value is not None
+    )
+    ws.cell(rate_row, 2, 0.25)
+    edited = tmp_path / "edited.xlsx"
+    wb.save(edited)
+
+    xl = ExcelCompiler(filename=str(edited))
+    calc = load_workbook(edited)[CALC]
+    total_row = next(r for r in range(1, calc.max_row + 1) if calc.cell(r, 1).value == "기술가치")
+    recalculated = xl.evaluate(f"{CALC}!{_addr(FIRST_PERIOD_COL, total_row)}")
+    expected = evaluate_full(make_input({"discount_rate": {"rate": 0.25}})).result.tech_value
+    assert _close(recalculated, expected)
+
+
+def _addr(col: int, row: int) -> str:
+    from openpyxl.utils import get_column_letter
+
+    return f"{get_column_letter(col)}{row}"

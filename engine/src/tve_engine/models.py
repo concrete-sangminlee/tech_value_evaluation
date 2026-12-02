@@ -1,0 +1,545 @@
+"""평가 입력·결과 모델.
+
+입력은 평가 1건을 정의하는 YAML/JSON 문서와 1:1로 대응한다. 모든 모델은 알 수 없는 필드를
+거부(extra="forbid")해서 오타가 조용히 무시되지 않게 한다.
+
+금액은 모두 ``meta.currency_unit`` 단위(기본: 백만원)의 실수다. 비율은 0~1 소수다(15% → 0.15).
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from enum import StrEnum
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# ---------------------------------------------------------------------------
+# 공통
+# ---------------------------------------------------------------------------
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+Ratio = Annotated[float, Field(ge=0.0, le=1.0)]
+RatioSeries = float | list[float]
+
+# 기술성·사업성 평가표 항목 수 (2021 실무가이드, 2차 자료로 확인)
+TECH_STRENGTH_ITEMS_PER_GROUP = 10
+SCORE_MIN, SCORE_MAX = 1, 5
+
+
+class VerificationStatus(StrEnum):
+    """산식·기준 데이터의 검증 상태."""
+
+    VERIFIED = "verified"  # 원문과 대조 완료
+    SECONDARY = "secondary"  # 2차 자료로만 확인
+    UNVERIFIED = "unverified"  # 확인 필요 (구현상 가정)
+    EXAMPLE = "example"  # 예시값: 실제 평가에 사용 금지
+
+
+class Methodology(StrEnum):
+    KR_GUIDE_2021 = "kr-guide-2021"
+    KR_GUIDE_2014 = "kr-guide-2014"
+
+
+class Purpose(StrEnum):
+    IP_COLLATERAL = "ip_collateral"
+    TECH_TRANSFER = "tech_transfer"
+    IN_KIND_CONTRIBUTION = "in_kind_contribution"
+
+
+class CurrencyUnit(StrEnum):
+    WON = "원"
+    THOUSAND_WON = "천원"
+    MILLION_WON = "백만원"
+    HUNDRED_MILLION_WON = "억원"
+
+    @property
+    def won_multiplier(self) -> float:
+        """이 단위 1이 몇 원인지."""
+        return {
+            CurrencyUnit.WON: 1.0,
+            CurrencyUnit.THOUSAND_WON: 1e3,
+            CurrencyUnit.MILLION_WON: 1e6,
+            CurrencyUnit.HUNDRED_MILLION_WON: 1e8,
+        }[self]
+
+
+class Meta(StrictModel):
+    name: str
+    valuation_date: date
+    currency_unit: CurrencyUnit = CurrencyUnit.MILLION_WON
+    methodology: Methodology = Methodology.KR_GUIDE_2021
+    purpose: Purpose = Purpose.IP_COLLATERAL
+    first_projection_year: int | None = Field(
+        default=None, description="첫 추정 연도. 없으면 평가기준일 연도 + 1"
+    )
+
+    @property
+    def start_year(self) -> int:
+        return self.first_projection_year or self.valuation_date.year + 1
+
+
+# ---------------------------------------------------------------------------
+# 경제적 수명
+# ---------------------------------------------------------------------------
+
+
+class TctBasis(StrictModel):
+    """특허인용수명(TCT) 기준값. 기술분야(IPC subclass)별 분포의 사분위수."""
+
+    q1: float = Field(gt=0)
+    median: float = Field(gt=0)
+    q3: float = Field(gt=0)
+    ipc: str | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _ordered(self) -> TctBasis:
+        if not self.q1 <= self.median <= self.q3:
+            raise ValueError("TCT 사분위수는 q1 ≤ median ≤ q3 이어야 합니다")
+        return self
+
+
+class FactorScale(StrictModel):
+    min: int = SCORE_MIN
+    max: int = SCORE_MAX
+
+    @model_validator(mode="after")
+    def _range(self) -> FactorScale:
+        if self.min >= self.max:
+            raise ValueError("영향요인 점수 척도는 min < max 이어야 합니다")
+        return self
+
+
+class EconomicLifeInput(StrictModel):
+    method: Literal["direct", "tct_adjusted"]
+    years: float | None = Field(default=None, gt=0, le=50, description="direct 방식의 수명")
+    tct: TctBasis | None = None
+    factor_scores: list[int] = Field(default_factory=list, description="기술수명 영향요인 점수")
+    factor_scale: FactorScale = FactorScale()
+    final_years: float | None = Field(
+        default=None, gt=0, le=50, description="평가자 합의로 확정한 수명. 있으면 계산값보다 우선"
+    )
+    rounding: Literal["prorate", "floor", "round"] = Field(
+        default="prorate", description="소수 수명 처리: 마지막 기간 비례 배분 / 내림 / 반올림"
+    )
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _method_fields(self) -> EconomicLifeInput:
+        if self.method == "direct" and self.years is None:
+            raise ValueError("method=direct 이면 years가 필요합니다")
+        if self.method == "tct_adjusted":
+            if self.tct is None:
+                raise ValueError("method=tct_adjusted 이면 tct가 필요합니다")
+            if not self.factor_scores:
+                raise ValueError("method=tct_adjusted 이면 factor_scores가 필요합니다")
+            lo, hi = self.factor_scale.min, self.factor_scale.max
+            bad = [s for s in self.factor_scores if not lo <= s <= hi]
+            if bad:
+                raise ValueError(f"영향요인 점수는 {lo}~{hi} 범위여야 합니다: {bad}")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# 매출·영업·세금
+# ---------------------------------------------------------------------------
+
+
+class RevenueInput(StrictModel):
+    method: Literal["explicit", "growth", "market_share"]
+    base_year_revenue: float = Field(ge=0, description="직전 연도 실적 매출 (운전자본 기준점)")
+    values: list[float] = Field(default_factory=list, description="explicit: 연도별 매출")
+    growth_rates: list[float] = Field(default_factory=list, description="growth: 연도별 성장률")
+    market_size: list[float] = Field(default_factory=list, description="market_share: 시장 규모")
+    market_share: list[Ratio] = Field(default_factory=list, description="market_share: 점유율")
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _method_fields(self) -> RevenueInput:
+        if self.method == "explicit" and not self.values:
+            raise ValueError("method=explicit 이면 values가 필요합니다")
+        if self.method == "growth" and not self.growth_rates:
+            raise ValueError("method=growth 이면 growth_rates가 필요합니다")
+        if self.method == "growth" and any(g <= -1 for g in self.growth_rates):
+            raise ValueError("성장률은 -100%보다 커야 합니다")
+        if self.method == "market_share":
+            if not self.market_size or not self.market_share:
+                raise ValueError("method=market_share 이면 market_size와 market_share가 필요합니다")
+            if len(self.market_size) != len(self.market_share):
+                raise ValueError("market_size와 market_share의 길이가 같아야 합니다")
+        if any(v < 0 for v in self.values) or any(v < 0 for v in self.market_size):
+            raise ValueError("매출과 시장 규모는 음수일 수 없습니다")
+        return self
+
+
+def _check_series(name: str, series: RatioSeries, upper: float) -> None:
+    values = series if isinstance(series, list) else [series]
+    if not values:
+        raise ValueError(f"{name}: 빈 목록입니다")
+    bad = [v for v in values if not 0.0 <= v <= upper]
+    if bad:
+        raise ValueError(f"{name}: 0~{upper} 범위를 벗어난 값 {bad}")
+
+
+class OperatingInput(StrictModel):
+    """매출 대비 비율로 표현한 비용·투자 가정. 값 하나면 전 기간 동일, 목록이면 연도별."""
+
+    cogs_ratio: RatioSeries = Field(description="매출원가율 (감가상각비 포함)")
+    sga_ratio: RatioSeries = Field(description="판매비와관리비율 (감가상각비 포함)")
+    depreciation_ratio: RatioSeries = Field(default=0.0, description="감가상각비율 (가산용)")
+    capex_ratio: RatioSeries = Field(default=0.0, description="자본적지출 비율")
+    nwc_ratio: RatioSeries = Field(default=0.0, description="순운전자본 비율 (매출 대비 잔액)")
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _ranges(self) -> OperatingInput:
+        _check_series("cogs_ratio", self.cogs_ratio, 1.5)
+        _check_series("sga_ratio", self.sga_ratio, 1.5)
+        _check_series("depreciation_ratio", self.depreciation_ratio, 1.0)
+        _check_series("capex_ratio", self.capex_ratio, 1.0)
+        _check_series("nwc_ratio", self.nwc_ratio, 1.0)
+        return self
+
+
+class TaxBracket(StrictModel):
+    lower_won: float = Field(ge=0, description="과세표준 구간 하한 (원)")
+    upper_won: float | None = Field(default=None, description="구간 상한 (원). 없으면 무한대")
+    rate: Ratio
+
+
+class TaxInput(StrictModel):
+    method: Literal["flat", "progressive"]
+    rate: Ratio | None = Field(default=None, description="flat: 지방소득세 포함 실효세율")
+    table: str | None = Field(default=None, description="progressive: 기준표 ID")
+    brackets: list[TaxBracket] = Field(default_factory=list, description="progressive: 직접 입력")
+    local_tax_multiplier: float = Field(
+        default=1.1, ge=1.0, le=1.5, description="progressive: 지방소득세 배수 (세율 × 1.1)"
+    )
+
+    @model_validator(mode="after")
+    def _method_fields(self) -> TaxInput:
+        if self.method == "flat" and self.rate is None:
+            raise ValueError("method=flat 이면 rate가 필요합니다")
+        if self.method == "progressive" and not (self.table or self.brackets):
+            raise ValueError("method=progressive 이면 table 또는 brackets가 필요합니다")
+        if self.table and self.brackets:
+            raise ValueError("table과 brackets 중 하나만 지정하세요")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# 기술기여도
+# ---------------------------------------------------------------------------
+
+
+class IndustryFactorInput(StrictModel):
+    """산업기술요소 = 최대실현 무형자산가치비율 × 평균기술자산비율."""
+
+    value: Ratio | None = None
+    max_intangible_ratio: Ratio | None = None
+    avg_tech_asset_ratio: Ratio | None = None
+    industry_code: str | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> IndustryFactorInput:
+        components = (self.max_intangible_ratio, self.avg_tech_asset_ratio)
+        has_components = all(c is not None for c in components)
+        if self.value is None and not has_components:
+            raise ValueError(
+                "산업기술요소는 value 또는 "
+                "(max_intangible_ratio, avg_tech_asset_ratio)가 필요합니다"
+            )
+        if self.value is not None and any(c is not None for c in components):
+            raise ValueError("산업기술요소는 value와 구성요소 중 한 가지 방식만 지정하세요")
+        return self
+
+
+class TechStrengthInput(StrictModel):
+    """개별기술강도. 평가표 점수(기술성 10 + 사업성 10, 각 1~5점) 또는 확정값."""
+
+    value: float | None = Field(default=None, ge=0.2, le=1.0)
+    technical_scores: list[int] = Field(default_factory=list)
+    business_scores: list[int] = Field(default_factory=list)
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> TechStrengthInput:
+        has_scores = bool(self.technical_scores or self.business_scores)
+        if self.value is None and not has_scores:
+            raise ValueError("개별기술강도는 value 또는 평가표 점수가 필요합니다")
+        if self.value is not None and has_scores:
+            raise ValueError("개별기술강도는 value와 점수 중 한 가지 방식만 지정하세요")
+        if has_scores:
+            for name, scores in (
+                ("technical_scores", self.technical_scores),
+                ("business_scores", self.business_scores),
+            ):
+                if len(scores) != TECH_STRENGTH_ITEMS_PER_GROUP:
+                    raise ValueError(
+                        f"{name}는 {TECH_STRENGTH_ITEMS_PER_GROUP}개 항목이어야 합니다 "
+                        f"(현재 {len(scores)}개)"
+                    )
+                bad = [s for s in scores if not SCORE_MIN <= s <= SCORE_MAX]
+                if bad:
+                    raise ValueError(
+                        f"{name} 점수는 {SCORE_MIN}~{SCORE_MAX} 범위여야 합니다: {bad}"
+                    )
+        return self
+
+
+class ContributionInput(StrictModel):
+    industry_factor: IndustryFactorInput
+    tech_share: Ratio | None = Field(default=None, description="기술의 비중 (2021판)")
+    tech_share_source: str | None = None
+    tech_strength: TechStrengthInput
+
+
+# ---------------------------------------------------------------------------
+# 할인율
+# ---------------------------------------------------------------------------
+
+CompanySize = Literal["large_unlisted", "medium", "small", "startup"]
+
+
+class WaccBuildupInput(StrictModel):
+    risk_free_rate: float = Field(ge=0, lt=0.5)
+    beta: float = Field(ge=0, le=5)
+    market_risk_premium: float = Field(ge=0, lt=0.5)
+    size_premium: float = Field(default=0.0, ge=0, lt=0.5)
+    tech_risk_premium: float = Field(default=0.0, ge=0, lt=0.5)
+    tech_risk_premium_target: Literal["equity", "wacc"] = Field(
+        default="equity", description="기술사업화 위험프리미엄을 더할 위치"
+    )
+    tech_risk_scores: list[int] = Field(
+        default_factory=list, description="기술사업화 위험 평가 점수 (기록용)"
+    )
+    base_cost_of_debt: float = Field(ge=0, lt=0.5, description="기준 차입금리")
+    debt_spread: float | None = Field(default=None, ge=0, lt=0.5, description="추가위험 스프레드")
+    company_size: CompanySize | None = Field(
+        default=None, description="debt_spread가 없을 때 기준표에서 스프레드를 찾을 기업 규모"
+    )
+    debt_ratio: Ratio = Field(description="타인자본 비중 D/(D+E)")
+    marginal_tax_rate: Ratio = Field(description="이자비용 절세효과에 쓰는 한계세율")
+    spread_table: str = "kr-debt-spread-2021"
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _spread(self) -> WaccBuildupInput:
+        if self.debt_spread is None and self.company_size is None:
+            raise ValueError("debt_spread 또는 company_size 중 하나가 필요합니다")
+        return self
+
+
+class DiscountRateInput(StrictModel):
+    method: Literal["direct", "wacc_buildup"]
+    rate: float | None = Field(default=None, gt=0, lt=1)
+    buildup: WaccBuildupInput | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _method_fields(self) -> DiscountRateInput:
+        if self.method == "direct" and self.rate is None:
+            raise ValueError("method=direct 이면 rate가 필요합니다")
+        if self.method == "wacc_buildup" and self.buildup is None:
+            raise ValueError("method=wacc_buildup 이면 buildup이 필요합니다")
+        return self
+
+
+class DiscountingInput(StrictModel):
+    convention: Literal["end_of_year", "mid_year"] = "end_of_year"
+
+
+# ---------------------------------------------------------------------------
+# 민감도·시나리오
+# ---------------------------------------------------------------------------
+
+
+class SensitivityInput(StrictModel):
+    discount_rate_deltas: list[float] = Field(
+        default_factory=lambda: [-0.02, -0.01, 0.0, 0.01, 0.02]
+    )
+    contribution_multipliers: list[float] = Field(default_factory=lambda: [0.8, 0.9, 1.0, 1.1, 1.2])
+    life_deltas: list[float] = Field(default_factory=lambda: [-1.0, 0.0, 1.0])
+    revenue_multipliers: list[float] = Field(default_factory=lambda: [0.9, 1.0, 1.1])
+    two_way: bool = True
+
+
+class ScenarioInput(StrictModel):
+    name: str
+    description: str | None = None
+    overrides: dict[str, Any] = Field(description="기본 입력에 덮어쓸 값 (중첩 딕셔너리)")
+
+
+# ---------------------------------------------------------------------------
+# 평가 입력 전체
+# ---------------------------------------------------------------------------
+
+
+class ValuationInput(StrictModel):
+    meta: Meta
+    economic_life: EconomicLifeInput
+    revenue: RevenueInput
+    operating: OperatingInput
+    tax: TaxInput
+    contribution: ContributionInput
+    discount_rate: DiscountRateInput
+    discounting: DiscountingInput = DiscountingInput()
+    sensitivity: SensitivityInput | None = None
+    scenarios: list[ScenarioInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _methodology(self) -> ValuationInput:
+        share = self.contribution.tech_share
+        if self.meta.methodology == Methodology.KR_GUIDE_2021 and share is None:
+            raise ValueError("2021판 산식에는 contribution.tech_share(기술의 비중)가 필요합니다")
+        if self.meta.methodology == Methodology.KR_GUIDE_2014 and share is not None:
+            raise ValueError("2014판 산식에는 기술의 비중이 없습니다. tech_share를 빼세요")
+        names = [s.name for s in self.scenarios]
+        if len(names) != len(set(names)):
+            raise ValueError("시나리오 이름이 중복됩니다")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# 결과
+# ---------------------------------------------------------------------------
+
+
+class TraceStep(StrictModel):
+    key: str
+    label: str
+    value: float
+    unit: str
+    formula: str | None = None
+    inputs: tuple[str, ...] = ()
+    note: str | None = None
+    source: str | None = None
+
+
+class AssumptionNote(StrictModel):
+    id: str
+    description: str
+    status: VerificationStatus
+
+
+class ReferenceUsage(StrictModel):
+    id: str
+    title: str
+    version: str
+    status: VerificationStatus
+    source: str
+
+
+class Period(StrictModel):
+    index: int
+    year: int
+    start: float
+    length: float
+    timing: float
+
+
+class YearRow(StrictModel):
+    period: Period
+    revenue: float
+    cogs: float
+    sga: float
+    ebit: float
+    tax: float
+    nopat: float
+    depreciation: float
+    capex: float
+    nwc: float
+    delta_nwc: float
+    fcf_annual: float
+    fcf_period: float
+    tech_fcf: float
+    discount_factor: float
+    business_pv: float
+    tech_pv: float
+
+
+class LifeResult(StrictModel):
+    years: float
+    computed_years: float
+    evaluator_override: bool
+    method: str
+    rounding: str
+    periods: list[Period]
+
+
+class DiscountRateResult(StrictModel):
+    rate: float
+    method: str
+    capm_cost_of_equity: float | None = None
+    cost_of_equity: float | None = None
+    pre_tax_cost_of_debt: float | None = None
+    after_tax_cost_of_debt: float | None = None
+    debt_spread: float | None = None
+    wacc: float | None = None
+
+
+class ContributionResult(StrictModel):
+    value: float
+    industry_factor: float
+    tech_share: float | None
+    tech_strength: float
+    methodology: Methodology
+
+
+class OneWayPoint(StrictModel):
+    shift: float
+    parameter_value: float | None
+    tech_value: float | None
+
+
+class OneWaySensitivity(StrictModel):
+    parameter: str
+    label: str
+    shift_kind: Literal["delta", "multiplier"]
+    points: list[OneWayPoint]
+
+
+class TwoWaySensitivity(StrictModel):
+    row_parameter: str
+    column_parameter: str
+    row_shifts: list[float]
+    column_shifts: list[float]
+    values: list[list[float | None]]
+
+
+class SensitivityResult(StrictModel):
+    one_way: list[OneWaySensitivity]
+    two_way: TwoWaySensitivity | None
+
+
+class ScenarioResult(StrictModel):
+    name: str
+    description: str | None
+    tech_value: float
+    economic_life: float
+    discount_rate: float
+    contribution: float
+
+
+class ValuationResult(StrictModel):
+    engine_version: str
+    meta: Meta
+    tech_value: float
+    business_value: float
+    economic_life: LifeResult
+    discount_rate: DiscountRateResult
+    contribution: ContributionResult
+    tax_method: str
+    table: list[YearRow]
+    trace: list[TraceStep]
+    assumptions: list[AssumptionNote]
+    references: list[ReferenceUsage]
+    warnings: list[str]
+    sensitivity: SensitivityResult | None = None
+    scenarios: list[ScenarioResult] = Field(default_factory=list)

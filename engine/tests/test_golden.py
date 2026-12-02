@@ -1,0 +1,61 @@
+"""골든 케이스: 엔진과 독립적으로 구한 기대값과 비교한다 (tests/golden/README.md)."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tve_engine import ValuationInput, evaluate
+
+from .conftest import GOLDEN_DIR
+
+CASES = sorted(GOLDEN_DIR.glob("*.yaml"))
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _close(actual: float, expected: float, tol: float) -> bool:
+    return math.isclose(actual, expected, rel_tol=tol, abs_tol=tol)
+
+
+def test_golden_cases_exist() -> None:
+    assert CASES, "골든 케이스가 없습니다"
+
+
+@pytest.mark.parametrize("path", CASES, ids=lambda p: p.stem)
+def test_golden_case(path: Path) -> None:
+    case = _load(path)
+    assert case["origin"] in {"hand", "guide-example", "report"}
+    tol = float(case.get("tolerance", 1e-9))
+    result = evaluate(ValuationInput.model_validate(case["input"]))
+    expected = case["expected"]
+
+    assert _close(result.tech_value, expected["tech_value"], tol)
+    scalar_checks = {
+        "business_value": result.business_value,
+        "contribution": result.contribution.value,
+        "discount_rate": result.discount_rate.rate,
+        "economic_life": result.economic_life.years,
+    }
+    for key, actual in scalar_checks.items():
+        if key in expected:
+            assert _close(actual, float(expected[key]), tol), f"{key}: {actual} != {expected[key]}"
+
+    by_year = {row.period.year: row for row in result.table}
+    for row_expected in expected.get("rows", []):
+        row = by_year[row_expected["year"]]
+        for field, value in row_expected.items():
+            if field == "year":
+                continue
+            actual = getattr(row, field)
+            assert _close(actual, float(value), tol), (
+                f"{row_expected['year']} {field}: {actual} != {value}"
+            )
