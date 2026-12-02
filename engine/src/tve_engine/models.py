@@ -121,11 +121,26 @@ class EconomicLifeInput(StrictModel):
     tct: TctBasis | None = None
     factor_scores: list[int] = Field(default_factory=list, description="기술수명 영향요인 점수")
     factor_scale: FactorScale = FactorScale()
+    factor_weights: list[float] = Field(
+        default_factory=list, description="영향요인 가중치 (가이드 표 17, 비우면 동일 가중)"
+    )
+    base_pct: float = Field(
+        default=60.0,
+        gt=20,
+        lt=100,
+        description="기준값(%). 기본 60%, 기관 평가 평균으로 바꿀 수 있음",
+    )
+    legal_remaining_years: float | None = Field(
+        default=None,
+        gt=0,
+        description="권리의 법적 잔존기간. 경제적 수명은 이를 넘을 수 없다 (p.72)",
+    )
     final_years: float | None = Field(
         default=None, gt=0, le=50, description="평가자 합의로 확정한 수명. 있으면 계산값보다 우선"
     )
     rounding: Literal["prorate", "floor", "round"] = Field(
-        default="prorate", description="소수 수명 처리: 마지막 기간 비례 배분 / 내림 / 반올림"
+        default="round",
+        description="소수 수명 처리: 반올림(가이드 p.72) / 내림 / 마지막 기간 비례 배분(가이드 외)",
     )
     source: str | None = None
 
@@ -142,6 +157,10 @@ class EconomicLifeInput(StrictModel):
             bad = [s for s in self.factor_scores if not lo <= s <= hi]
             if bad:
                 raise ValueError(f"영향요인 점수는 {lo}~{hi} 범위여야 합니다: {bad}")
+            if self.factor_weights and len(self.factor_weights) != len(self.factor_scores):
+                raise ValueError("factor_weights와 factor_scores의 개수가 같아야 합니다")
+            if any(w <= 0 for w in self.factor_weights):
+                raise ValueError("영향요인 가중치는 양수여야 합니다")
         return self
 
 
@@ -194,6 +213,11 @@ class OperatingInput(StrictModel):
     depreciation_ratio: RatioSeries = Field(default=0.0, description="감가상각비율 (가산용)")
     capex_ratio: RatioSeries = Field(default=0.0, description="자본적지출 비율")
     nwc_ratio: RatioSeries = Field(default=0.0, description="순운전자본 비율 (매출 대비 잔액)")
+    investment_recovery: bool = Field(
+        default=True,
+        description="마지막 기간에 투자액 회수(자본적지출 누계 − 감가상각 누계 "
+        "+ 운전자본 증가 누계)를 더한다 (가이드 p.96)",
+    )
     source: str | None = None
 
     @model_validator(mode="after")
@@ -600,6 +624,7 @@ class YearRow(StrictModel):
     nwc: float
     delta_nwc: float
     fcf_annual: float
+    investment_recovery: float = 0.0
     fcf_period: float
     tech_fcf: float
     discount_factor: float

@@ -15,57 +15,64 @@ S = VerificationStatus
 
 _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
     "method.tech_factor": (
-        "기술요소법: 기술가치 = Σ (기간 FCF × 기술기여도) × 할인계수",
-        S.SECONDARY,
+        "기술요소법: 기술가치 = Σ (기간 FCF × 기술기여도) × 할인계수 (2021 실무가이드 pp.78, 107)",
+        S.VERIFIED,
     ),
     "contribution.formula_2021": (
-        "기술기여도 = 산업기술요소 × 기술의 비중 × 개별기술강도 (2021 실무가이드)",
-        S.SECONDARY,
+        "기술기여도 = 산업기술요소 × 기술의 비중 × 개별기술강도 (2021 실무가이드 p.107)",
+        S.VERIFIED,
     ),
     "contribution.formula_2014": (
         "기술기여도 = 산업기술요소 × 개별기술강도 (2014 실무가이드)",
         S.SECONDARY,
     ),
     "contribution.industry_factor_components": (
-        "산업기술요소 = 최대실현 무형자산가치비율 × 평균기술자산비율",
-        S.SECONDARY,
+        "산업기술요소 = 최대실현 무형자산가치비율 × 평균기술자산비율 (2021 실무가이드 p.107)",
+        S.VERIFIED,
     ),
     "contribution.strength_sum": (
-        "개별기술강도 = 20개 항목(기술성 10, 사업성 10) 1~5점 합계 ÷ 100 → 20~100%",
-        S.UNVERIFIED,
+        "개별기술강도 = 20개 항목(기술성 10, 사업성 10) 1~5점 합계 ÷ 100 → 20~100% "
+        "(2021 실무가이드 pp.111~112, 표 29)",
+        S.VERIFIED,
     ),
     "life.tct_linear": (
-        "경제적 수명 = TCT 중앙값에서 영향요인 점수(정규화 −1~+1)에 비례해 "
-        "Q1 또는 Q3 쪽으로 선형 조정",
-        S.UNVERIFIED,
+        "경제적 수명 = 획득값이 기준값 이상이면 Q2~Q3, 미만이면 Q1~Q2 사이 선형 보간 "
+        "(최대 100%, 최소 20%, 기준 60%; 2021 실무가이드 p.72 모델 Ⅱ)",
+        S.VERIFIED,
     ),
     "life.prorate": (
-        "수명의 소수 부분은 마지막 기간의 연간 현금흐름을 기간 길이만큼 비례 배분",
+        "수명의 소수 부분은 마지막 기간의 연간 현금흐름을 기간 길이만큼 비례 배분 "
+        "(가이드 외 방식: 가이드는 반올림)",
         S.UNVERIFIED,
     ),
     "fcf.definition": (
-        "FCF = 영업이익 − 법인세 + 감가상각비 − 자본적지출 − 순운전자본 증가",
-        S.UNVERIFIED,
+        "FCF = 영업이익 − 법인세 + 감가상각비 − 자본적지출 − 순운전자본 증가 "
+        "(2021 실무가이드 p.79)",
+        S.VERIFIED,
     ),
     "nwc.base_year": (
-        "기준연도 순운전자본 = 직전 연도 매출 × 1차 연도 운전자본 비율",
-        S.UNVERIFIED,
+        "기준연도 순운전자본 = 직전 연도 매출 × 1차 연도 운전자본 비율 "
+        "(가이드 p.96: 순운전자본 증가 = 매출 증가 × 소요율, 비율이 일정하면 동일)",
+        S.VERIFIED,
     ),
     "tax.flat_floor": (
         "법인세 = max(0, 영업이익) × 실효세율 (이월결손금 미반영)",
         S.UNVERIFIED,
     ),
     "tax.progressive_on_ebit": (
-        "법인세 = 영업이익에 누진세율 구간을 적용한 세액 × 지방소득세 배수 (이월결손금 미반영)",
-        S.UNVERIFIED,
+        "법인세 = 영업이익에 누진세율 구간을 적용한 세액 × 지방소득세 배수 "
+        "(2021 실무가이드 p.92, 이월결손금 미반영)",
+        S.VERIFIED,
     ),
     "discount.wacc_buildup": (
         "자기자본비용 = CAPM + 규모 프리미엄 (+ 기술사업화 위험프리미엄), "
-        "타인자본비용 = (기준금리 + 추가위험 스프레드) × (1 − 세율), WACC = 가중평균",
-        S.SECONDARY,
+        "타인자본비용 = (기준금리 + 추가위험 스프레드) × (1 − 세율), WACC = 가중평균 "
+        "(2021 실무가이드 pp.99~105)",
+        S.VERIFIED,
     ),
     "discount.tech_premium_on_wacc": (
-        "기술사업화 위험프리미엄을 자기자본비용이 아니라 WACC에 가산",
+        "기술사업화 위험프리미엄을 자기자본비용이 아니라 WACC에 가산 "
+        "(가이드 외 방식: 가이드는 자기자본비용에 가산, p.101)",
         S.UNVERIFIED,
     ),
     "royalty.model_1": (
@@ -91,8 +98,18 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "로열티 수입에 누진세율 구간을 적용 (가이드 예시는 기간 평균 실효세율 적용)",
         S.UNVERIFIED,
     ),
-    "discount.end_of_year": ("기말 할인: 할인 시점 = 기간 종료 시점", S.UNVERIFIED),
-    "discount.mid_year": ("기중 할인: 할인 시점 = 기간 중간 시점", S.UNVERIFIED),
+    "discount.end_of_year": (
+        "기말 할인: 할인 시점 = 기간 종료 시점 (2021 실무가이드 pp.78, 117)",
+        S.VERIFIED,
+    ),
+    "discount.mid_year": ("기중 할인: 할인 시점 = 기간 중간 시점 (가이드 외 방식)", S.UNVERIFIED),
+    "fcf.investment_recovery": (
+        "마지막 기간에 투자액 회수 = (자본적지출 누계 − 감가상각비 누계) + 순운전자본 증가 누계 "
+        "(2021 실무가이드 p.96, 표 23). 자산 부분이 음수이면 0 (구현상 가정)",
+        S.VERIFIED,
+    ),
+    "life.round": ("소수 수명은 반올림 (2021 실무가이드 p.72)", S.VERIFIED),
+    "life.floor": ("소수 수명은 내림 (가이드 외 방식: 가이드는 반올림)", S.UNVERIFIED),
 }
 
 

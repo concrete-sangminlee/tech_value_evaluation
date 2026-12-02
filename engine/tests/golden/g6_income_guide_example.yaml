@@ -1,0 +1,91 @@
+name: 기술요소법, 2021 실무가이드 예시 (비굴착식 천공장치)
+origin: guide-example
+description: 2021 「기술가치평가 실무가이드」 pp.115~117 예시. 가이드 표의 값(백만 원 반올림)에서 입력을 복원했다. 매출원가 = 매출 × 38.06% + 감가상각비 118, 자본적지출 2,412(1차년도),
+  운전자본 소요율 21.61%, 직전 연도 매출 2,501.3(1차년도 운전자본 증가 151에서 역산), 2021 법인세 구간(지방소득세 포함 11/22/24.2/27.5%), WACC 9.86%, 기술기여도 29.03%.
+  마지막 해 투자액 회수 3,437 포함. 연도별 법인세·운전자본 증가·현금흐름·현재가치도 가이드 표와 반올림 단위에서 일치한다.
+hand_calculation: '가이드 결과: 사업가치(현금흐름 현재가치 합) 22,801, 기술가치 = 22,801 × 29.03% = 6,619'
+input:
+  meta:
+    name: G6
+    valuation_date: '2020-12-31'
+    currency_unit: 백만원
+  economic_life:
+    method: direct
+    years: 9
+    legal_remaining_years: 14.5
+  revenue:
+    method: explicit
+    base_year_revenue: 2501.3
+    values:
+    - 3200
+    - 4480
+    - 7040
+    - 11520
+    - 17920
+    - 27520
+    - 43520
+    - 12160
+    - 12160
+  operating:
+    cogs_ratio:
+    - 0.417475
+    - 0.4069392857
+    - 0.3973613636
+    - 0.3908430556
+    - 0.3871848214
+    - 0.3848877907
+    - 0.3833113971
+    - 0.3903039474
+    - 0.3903039474
+    sga_ratio: 0.2143
+    depreciation_ratio:
+    - 0.036875
+    - 0.0263392857
+    - 0.0167613636
+    - 0.0102430556
+    - 0.0065848214
+    - 0.0042877907
+    - 0.0027113971
+    - 0.0097039474
+    - 0.0097039474
+    capex_ratio:
+    - 0.75375
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    nwc_ratio: 0.2161
+  tax:
+    method: progressive
+    brackets:
+    - lower_won: 0
+      upper_won: 200000000
+      rate: 0.1
+    - lower_won: 200000000
+      upper_won: 20000000000
+      rate: 0.2
+    - lower_won: 20000000000
+      upper_won: 300000000000
+      rate: 0.22
+    - lower_won: 300000000000
+      upper_won: null
+      rate: 0.25
+    local_tax_multiplier: 1.1
+  contribution:
+    industry_factor:
+      value: 0.2903
+    tech_share: 1.0
+    tech_strength:
+      value: 1.0
+  discount_rate:
+    method: direct
+    rate: 0.0986
+expected:
+  tech_value: 6619
+  business_value: 22801
+  economic_life: 9
+tolerance: 5.0e-05

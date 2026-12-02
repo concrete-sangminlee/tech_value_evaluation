@@ -366,6 +366,7 @@ def _write_calc(
         ("nwc", "순운전자본", unit, FMT_MONEY),
         ("delta_nwc", "순운전자본 증가", unit, FMT_MONEY),
         ("fcf_annual", "연간 FCF", unit, FMT_MONEY),
+        ("recovery", "투자액 회수", unit, FMT_MONEY),
         ("fcf_period", "기간 FCF", unit, FMT_MONEY),
         ("contribution", "기술기여도", "비율", FMT_FACTOR),
         ("tech_fcf", "기술 현금흐름", unit, FMT_MONEY),
@@ -411,7 +412,20 @@ def _write_calc(
         formulas["fcf_annual"] = (
             f"={c('nopat', i)}+{c('depreciation', i)}-{c('capex', i)}-{c('delta_nwc', i)}"
         )
-        formulas["fcf_period"] = f"={c('fcf_annual', i)}*{c('length', i)}"
+        if i == n - 1 and inp.operating.investment_recovery:
+            first, last_c = get_column_letter(cols[0]), get_column_letter(cols[i])
+
+            def span(key: str, first: str = first, last_c: str = last_c) -> str:
+                return f"{first}{rows[key]}:{last_c}{rows[key]}"
+
+            lengths = span("length")
+            formulas["recovery"] = (
+                f"=MAX(0,SUMPRODUCT({span('capex')},{lengths})-SUMPRODUCT({span('depreciation')},"
+                f"{lengths}))+SUMPRODUCT({span('delta_nwc')},{lengths})"
+            )
+        else:
+            formulas["recovery"] = 0.0
+        formulas["fcf_period"] = f"={c('fcf_annual', i)}*{c('length', i)}+{c('recovery', i)}"
         formulas["contribution"] = f"={contribution}"
         formulas["tech_fcf"] = f"={c('fcf_period', i)}*{c('contribution', i)}"
         formulas["discount_factor"] = f"=1/(1+{rate})^{c('timing', i)}"

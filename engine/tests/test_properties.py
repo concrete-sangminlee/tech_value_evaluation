@@ -94,6 +94,9 @@ def test_mid_year_value_exceeds_end_of_year(rate: float, life: float, revenue: f
 def test_rows_sum_to_value(rate: float, life: float, revenue: float) -> None:
     result = evaluate(make_input(_positive_input(rate, life, revenue)))
     assert math.isclose(sum(r.tech_pv for r in result.table), result.tech_value, rel_tol=1e-12)
-    assert math.isclose(
-        sum(r.period.length for r in result.table), result.economic_life.years, rel_tol=1e-9
+    expected_years = (
+        result.economic_life.years
+        if result.economic_life.rounding == "prorate"
+        else math.floor(result.economic_life.years + 0.5)
     )
+    assert math.isclose(sum(r.period.length for r in result.table), expected_years, rel_tol=1e-9)

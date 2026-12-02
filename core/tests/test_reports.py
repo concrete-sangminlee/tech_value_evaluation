@@ -175,7 +175,9 @@ def test_clean_draft_has_no_errors(setup: dict[str, Any]) -> None:
     draft = _build(setup)
     qa = check_report(draft, SPEC, setup["inp"], setup["result"])
     assert qa.passed, [i.model_dump() for i in qa.errors]
-    assert {"UNVERIFIED_ASSUMPTIONS", "EVALUATOR_REVIEW", "FORM_UNVERIFIED"} <= qa.codes()
+    # 예시 입력은 실무가이드 원문으로 확인된 산식만 쓴다 (가이드 외 방식이 없으면 경고도 없다)
+    assert {"EVALUATOR_REVIEW", "FORM_UNVERIFIED"} <= qa.codes()
+    assert "UNVERIFIED_ASSUMPTIONS" not in qa.codes()
     # 발행 시점에는 종합 의견 승인이 필요하다
     assert not check_report(draft, SPEC, setup["inp"], setup["result"], for_issue=True).passed
     draft.section("opinion").approved = True
@@ -292,7 +294,10 @@ def empty_section(d: ReportDraft, s: dict[str, Any]) -> Any:
 def missing_disclosure(d: ReportDraft, s: dict[str, Any]) -> Any:
     ap = _sec(d, "appendix")
     ap.tables = [t for t in ap.tables if t.id != "assumptions"]
-    return d, s["inp"]
+    # 가이드 외 방식(기중 할인)을 써서 원문 확인 전 산식이 생기게 한다
+    data = s["inp"].model_dump(mode="json")
+    data["discounting"]["convention"] = "mid_year"
+    return d, ValuationInput.model_validate(data)
 
 
 def low_reliability(d: ReportDraft, s: dict[str, Any]) -> Any:
@@ -392,6 +397,6 @@ def test_placeholder_formatting(setup: dict[str, Any]) -> None:
     assert r.resolve("{{p:operating.cogs_ratio}}") == "62.00%"
     assert r.resolve("{{p:revenue.base_year_revenue}}") == "1,200"
     assert r.resolve("{{m:purpose_label}}") == "지식재산(IP) 담보대출"
-    assert r.resolve("{{v:economic_life}}") == "8.45년"
+    assert r.resolve("{{v:economic_life}}") == "8년(산정 8.45년)"
     assert r.unresolved("{{p:missing.path}} {{v:x}}") == ["{{p:missing.path}}", "{{v:x}}"]
     assert r.unresolved("{{p:한글.경로}}") == ["형식이 잘못된 자리표시자"]  # 키는 영문 경로만
