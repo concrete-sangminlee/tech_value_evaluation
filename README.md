@@ -1,15 +1,29 @@
 # 기술가치평가 AI 에이전트
 
-기술가치평가 기관의 평가 업무(자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토)를 보조하는 AI 에이전트 프로젝트입니다.
+지정 평가기관의 평가자가 **공식 기술가치평가 보고서**를 빠르고 방어 가능하게 만들도록 돕는 AI 워크벤치입니다. 자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토를 지원합니다.
 
 > 현재 단계: **기획 (Phase 0)**. 아직 코드는 없습니다.
-
-## 문서
-
-- [사업·제품 계획 (초안)](docs/PLAN.md)
+> 평가 목적 지원 순서: IP 담보 → 기술이전 → 현물출자
 
 ## 원칙
 
 - AI는 초안과 근거를 만들고, 판단과 서명은 평가자가 합니다.
 - 숫자는 LLM이 아니라 테스트된 계산 엔진이 계산합니다.
-- 모든 수치와 주장에는 출처가 있어야 합니다.
+- 모든 수치와 주장에는 원문 대조로 검증된 출처가 있어야 합니다.
+- 의뢰기업 자료는 고객이 승인한 경계 밖으로 나가지 않습니다 (국내 처리·폐쇄망 지원).
+
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | 사업·제품 계획 (v0.2) |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 마일스톤별 완료 정의, 의사결정 체크포인트 |
+| [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
+| [docs/architecture/security.md](docs/architecture/security.md) | 보안 아키텍처 |
+| [docs/domain/purposes.md](docs/domain/purposes.md) | 평가 목적별 요건 (IP 담보, 기술이전, 현물출자) |
+| [docs/domain/methodology.md](docs/domain/methodology.md) | 평가 방법론과 엔진 구현 범위 |
+| [docs/domain/market.md](docs/domain/market.md) | 경쟁 환경, 시장 규모 |
+| [docs/domain/regulatory.md](docs/domain/regulatory.md) | 규제·보안 요건, LLM 데이터 소재지 |
+| [docs/domain/glossary.md](docs/domain/glossary.md) | 용어집 |
+| [docs/discovery/interview-guide.md](docs/discovery/interview-guide.md) | 고객 인터뷰 가이드 |
+| [docs/decisions/](docs/decisions/) | 의사결정 기록 (ADR-0001 ~ 0005) |
