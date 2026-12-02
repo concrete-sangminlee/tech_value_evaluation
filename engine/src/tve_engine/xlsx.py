@@ -20,6 +20,7 @@ from .models import Methodology, ValuationInput, ValuationResult
 from .valuation import Evaluation, Resolved
 
 SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
+ROYALTY = "로열티공제법"
 FIRST_PERIOD_COL = 3  # C열부터 추정 기간
 
 INPUT_FILL = PatternFill("solid", fgColor="FFF4CC")
@@ -89,11 +90,16 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
 
     refs = _write_inputs(ws_in, inp, resolved, result)
     totals = _write_calc(ws_calc, inp, resolved, refs)
+    sheets = [summary, ws_in, ws_calc, ws_sens, ws_notes]
+    if result.royalty is not None:
+        ws_roy = wb.create_sheet(ROYALTY, 3)
+        totals["royalty_value"] = _write_royalty(ws_roy, inp, result, refs, totals)
+        sheets.append(ws_roy)
     _write_summary(summary, inp, result, refs, totals)
     _write_sensitivity(ws_sens, result)
     _write_notes(ws_notes, result)
 
-    for ws in (summary, ws_in, ws_calc, ws_sens, ws_notes):
+    for ws in sheets:
         ws.column_dimensions["A"].width = 34
         ws.column_dimensions["B"].width = 16
         ws.column_dimensions["D"].width = 16
@@ -442,6 +448,84 @@ def _write_calc(
     return totals
 
 
+def _write_royalty(
+    ws: Worksheet,
+    inp: ValuationInput,
+    result: ValuationResult,
+    refs: dict[str, object],
+    totals: dict[str, str],
+) -> str:
+    """로열티공제법 시트. 매출·기간 길이·할인계수는 계산 시트를 참조한다."""
+    royalty = result.royalty
+    assert royalty is not None
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, "로열티공제법 모델 Ⅰ — 노란 칸은 입력, 나머지는 수식").font = TITLE_FONT
+    labels = [
+        ("기준 로열티율", royalty.base_rate, FMT_RATIO, True),
+        ("기술의 비중", royalty.tech_share, FMT_RATIO, True),
+        ("조정계수1", royalty.adjustment_factor, FMT_FACTOR, True),
+        ("개척률", royalty.pioneering_rate, FMT_RATIO, True),
+        ("최종 로열티율", "=B3*B4*B5*B6", FMT_FACTOR, False),
+    ]
+    for r, (label, value, fmt, is_input) in enumerate(labels, start=3):
+        ws.cell(r, 1, label)
+        cell = ws.cell(r, 2, value)
+        cell.number_format = fmt
+        if is_input:
+            cell.fill = INPUT_FILL
+    final = "$B$7"
+
+    header = 9
+    ws.cell(header, 1, "항목").font = HEADER_FONT
+    ws.cell(header, 2, "단위").font = HEADER_FONT
+    order = [
+        ("revenue", "매출", unit),
+        ("royalty", "로열티 수입", unit),
+        ("tax", "법인세", unit),
+        ("after_tax", "세후 로열티 수입", unit),
+        ("discount_factor", "할인계수", "배"),
+        ("pv", "세후 로열티 수입 현재가치", unit),
+    ]
+    rows = {key: header + i for i, (key, _, _) in enumerate(order, start=1)}
+    for key, label, u in order:
+        ws.cell(rows[key], 1, label)
+        ws.cell(rows[key], 2, u)
+    tax_spec = refs["tax"]
+    assert isinstance(tax_spec, tuple)
+    n = len(royalty.table)
+    for i, row in enumerate(royalty.table):
+        col = FIRST_PERIOD_COL + i
+        ws.cell(header, col, row.period.year).font = HEADER_FONT
+
+        def calc_ref(key: str, col: int = col) -> str:
+            return f"'{CALC}'!{local(col, int(totals[f'row:{key}']))}"
+
+        def here(key: str, col: int = col) -> str:
+            return local(col, rows[key])
+
+        formulas = {
+            "revenue": f"={calc_ref('revenue')}",
+            "royalty": f"={here('revenue')}*{final}*{calc_ref('length')}",
+            "tax": _tax_formula(tax_spec, here("royalty")),
+            "after_tax": f"={here('royalty')}-{here('tax')}",
+            "discount_factor": f"={calc_ref('discount_factor')}",
+            "pv": f"={here('after_tax')}*{here('discount_factor')}",
+        }
+        for key, _, _ in order:
+            cell = ws.cell(rows[key], col, formulas[key])
+            cell.number_format = FMT_FACTOR if key == "discount_factor" else FMT_MONEY
+    total_row = rows["pv"] + 2
+    first_col = get_column_letter(FIRST_PERIOD_COL)
+    last_col = get_column_letter(FIRST_PERIOD_COL + n - 1)
+    ws.cell(total_row, 1, "기술가치 (로열티공제법)").font = HEADER_FONT
+    ws.cell(total_row, 2, unit)
+    total = ws.cell(
+        total_row, FIRST_PERIOD_COL, f"=SUM({first_col}{rows['pv']}:{last_col}{rows['pv']})"
+    )
+    total.number_format, total.font = FMT_MONEY, HEADER_FONT
+    return ref(ROYALTY, FIRST_PERIOD_COL, total_row)
+
+
 def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
     if spec[0] == "flat":
         return f"=MAX(0,{ebit})*{spec[1]}"
@@ -483,6 +567,20 @@ def _write_summary(
         ("경제적 수명", f"={refs['life']}", "년", FMT_YEARS),
         ("엔진 버전", result.engine_version, "", None),
     ]
+    if "royalty_value" in totals:
+        rows.append(
+            (
+                "기술가치 — 로열티공제법 (엑셀 재계산)",
+                f"={totals['royalty_value']}",
+                unit,
+                FMT_MONEY,
+            )
+        )
+    if result.conclusion is not None:
+        rows.append(
+            ("최종 평가액 (복수 방법 결론, 엔진값)", result.conclusion.value, unit, FMT_MONEY)
+        )
+        rows.append(("결론 방식", result.conclusion.method, "", None))
     for i, (label, value, u, fmt) in enumerate(rows, start=first):
         ws.cell(i, 1, label)
         cell = ws.cell(i, 2, value)

@@ -23,7 +23,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from ..agents.proposals import FINDING_TOPICS, PARAMETERS
 from ..auth import AuthorizationError, Role, User
 from ..graph import GraphLockedError, GraphOrderError
-from ..service import NotFoundError, ProjectService, Settings, StateError
+from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
 
 HERE = Path(__file__).parent
 EMPTY_FORM = Form("")
@@ -81,7 +81,10 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
 
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.globals.update(
-        PARAMETERS=PARAMETERS, FINDING_TOPICS=FINDING_TOPICS, AGENT_LABELS=AGENT_LABELS
+        PARAMETERS=PARAMETERS,
+        FINDING_TOPICS=FINDING_TOPICS,
+        AGENT_LABELS=AGENT_LABELS,
+        PURPOSES=PURPOSES,
     )
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
@@ -251,10 +254,13 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
 
     @app.post("/projects")
     async def create_project(
-        request: Request, name: str = Form(), valuation_date: date = Form()
+        request: Request,
+        name: str = Form(),
+        valuation_date: date = Form(),
+        purpose: str = Form("ip_collateral"),
     ) -> Response:
         await check_csrf(request)
-        pid = service.create_project(user_of(request), name, valuation_date)
+        pid = service.create_project(user_of(request), name, valuation_date, purpose)
         return back(pid)
 
     @app.get("/projects/{pid}", response_class=HTMLResponse)

@@ -38,4 +38,6 @@ jobs:
       - name: Test
         run: .venv/bin/pytest
       - name: Run example
-        run: .venv/bin/tve-engine run examples/ip_collateral_example.yaml --xlsx "$RUNNER_TEMP/model.xlsx"
+        run: |
+          .venv/bin/tve-engine run examples/ip_collateral_example.yaml --xlsx "$RUNNER_TEMP/model.xlsx"
+          .venv/bin/tve-engine run examples/tech_transfer_example.yaml --xlsx "$RUNNER_TEMP/transfer.xlsx"

@@ -3,7 +3,7 @@
 {% block content %}
 {% set locked = project.locked %}
 <h1>{{ project.name }}</h1>
-<p class="muted">평가기준일 {{ project.valuation_date }} · IP 담보 · 작성자 {{ project.created_by }}{% if locked %} · <span class="chip s-done">발행됨 (잠김)</span>{% endif %}</p>
+<p class="muted">평가기준일 {{ project.valuation_date }} · {{ PURPOSES.get(project.purpose, project.purpose) }} · 작성자 {{ project.created_by }}{% if locked %} · <span class="chip s-done">발행됨 (잠김)</span>{% endif %}</p>
 
 <section class="card" id="graph">
   <h2>평가 단계</h2>

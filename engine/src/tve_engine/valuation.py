@@ -38,7 +38,9 @@ from .models import (
     YearRow,
 )
 from .reference import ReferenceStore
+from .royalty import evaluate_royalty
 from .trace import NullRecorder, Recorder
+from .transfer import conclude, conclusion_warnings
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,42 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
     sensitivity = _sensitivity(inp, store, resolved, inp.sensitivity) if inp.sensitivity else None
     scenarios = [_scenario(inp, store, s.name, s.description, s.overrides) for s in inp.scenarios]
 
+    royalty = None
+    if inp.royalty is not None:
+        deltas = (inp.sensitivity or SensitivityInput()).discount_rate_deltas
+        royalty = evaluate_royalty(
+            inp.royalty,
+            periods=resolved.periods,
+            revenue=resolved.revenue,
+            tax=resolved.tax,
+            discount_rate=resolved.discount_rate,
+            discount_rate_deltas=deltas,
+            contribution_tech_share=contribution.tech_share,
+            rec=rec,
+        )
+    conclusion = None
+    if inp.conclusion is not None:
+        engine_values = {"기술요소법": tech_value}
+        if royalty is not None:
+            engine_values["로열티공제법"] = royalty.value
+        conclusion = conclude(inp.conclusion, engine_values)
+        rec.step(
+            "value.concluded",
+            "최종 평가액 (복수 방법 결론)",
+            conclusion.value,
+            "금액",
+            formula={
+                "weighted": "방법별 결과의 가중평균",
+                "selected": "채택 방법의 결과",
+                "manual": "평가자 결정",
+            }[conclusion.method],
+            note=conclusion.rationale,
+        )
+        for w in conclusion_warnings(conclusion):
+            rec.warn(w)
+    elif royalty is not None:
+        rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
+
     result = ValuationResult(
         engine_version=__version__,
         meta=inp.meta,
@@ -130,6 +168,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         warnings=rec.warnings,
         sensitivity=sensitivity,
         scenarios=scenarios,
+        royalty=royalty,
+        conclusion=conclusion,
     )
     return Evaluation(input=inp, resolved=resolved, result=result)
 

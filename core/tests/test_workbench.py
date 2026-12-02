@@ -389,3 +389,41 @@ def test_security_headers_health_lockout_and_delete(service: ProjectService) -> 
     deleted = [e for e in service.audit.events if e.action == "project.delete"]
     assert deleted and "삭제테스트" not in json.dumps(deleted[0].data, ensure_ascii=False)
     assert service.audit.verify().ok
+
+
+def test_tech_transfer_project_report(service: ProjectService, tmp_path: Path) -> None:
+    from datetime import date
+
+    from tve_engine.io import read_document
+
+    kim = service.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR])
+    with pytest.raises(ValueError, match="지원하지 않는"):
+        service.create_project(kim, "x", date(2026, 12, 31), "unknown")
+    pid = service.create_project(kim, "기술이전 시험", date(2026, 12, 31), "tech_transfer")
+    draft, errors = service.input_draft(kim, pid)
+    assert "royalty" in draft and "conclusion" in draft and errors  # 빈 값이 남아 있다
+
+    example = Path(__file__).parents[2] / "engine" / "examples" / "tech_transfer_example.yaml"
+    service.set_input(kim, pid, read_document(example))
+    service.confirm_parameters(kim, pid)
+    result = service.run_valuation(kim, pid)
+    assert result.royalty is not None and result.conclusion is not None
+    assert result.concluded_value == result.royalty.value
+
+    report, qa = service.build_report(kim, pid)
+    assert [s.id for s in report.sections][:2] == ["overview", "technology"]
+    tables = {t.id for sec in report.sections for t in sec.tables}
+    assert {"royalty_rate", "royalty_cashflow", "conclusion", "royalty_sensitivity"} <= tables
+    assert not [i for i in qa.errors if i.code.startswith("placeholder")], qa.errors
+
+    import io
+
+    import docx
+
+    document = docx.Document(io.BytesIO(service.report_docx(kim, pid)))
+    body = "\n".join(p.text for p in document.paragraphs)
+    cells = " ".join(c.text for t in document.tables for row in t.rows for c in row.cells)
+    assert "기술이전 목적으로" in body and "{{" not in body
+    assert f"{result.royalty.value:,.1f}" in body
+    assert f"{result.royalty.final_rate * 100:.2f}%" in body
+    assert "최종 평가액 (채택)" in cells

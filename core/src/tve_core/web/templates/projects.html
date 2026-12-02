@@ -8,6 +8,7 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>평가명<input type="text" name="name" required placeholder="예: ○○ 기술 IP 담보 평가"></label>
     <label>평가기준일<input type="date" name="valuation_date" value="{{ today }}" required></label>
+    <label>평가 목적<select name="purpose">{% for key, label in PURPOSES.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
     <div><button>만들기 (IP 담보)</button></div>
   </form>
 </section>

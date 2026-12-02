@@ -38,6 +38,10 @@ def test_golden_case(path: Path) -> None:
     result = evaluate(ValuationInput.model_validate(case["input"]))
     expected = case["expected"]
 
+    if "royalty" in expected:
+        _check_royalty(result, expected["royalty"], tol)
+    if "tech_value" not in expected:
+        return
     assert _close(result.tech_value, expected["tech_value"], tol)
     scalar_checks = {
         "business_value": result.business_value,
@@ -59,3 +63,16 @@ def test_golden_case(path: Path) -> None:
             assert _close(actual, float(value), tol), (
                 f"{row_expected['year']} {field}: {actual} != {value}"
             )
+
+
+def _check_royalty(result: Any, expected: dict[str, Any], tol: float) -> None:
+    royalty = result.royalty
+    assert royalty is not None
+    assert _close(royalty.final_rate, expected["final_rate"], tol)
+    assert _close(royalty.value, expected["value"], tol)
+    if "guide_value" in expected:  # 가이드 표의 반올림 결과와는 반올림 단위 안에서 일치
+        assert abs(royalty.value - expected["guide_value"]) < 0.5
+    by_year = {row.period.year: row for row in royalty.table}
+    for row in expected.get("rows", []):
+        # 가이드 현가계수는 소수 넷째 자리 반올림
+        assert abs(by_year[row["year"]].discount_factor - row["discount_factor"]) < 5e-5

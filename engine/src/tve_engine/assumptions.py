@@ -68,6 +68,29 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "기술사업화 위험프리미엄을 자기자본비용이 아니라 WACC에 가산",
         S.UNVERIFIED,
     ),
+    "royalty.model_1": (
+        "로열티공제법 모델 Ⅰ: 기술가치 = Σ 매출액 × 기준로열티율 × 기술의 비중 × 조정계수1 × "
+        "개척률 × (1 − 세율) ÷ (1+r)^t (2021 실무가이드 p.122)",
+        S.VERIFIED,
+    ),
+    "royalty.base_rate_order": (
+        "기준 로열티율 결정 순서: 유사 거래사례 → 업종별 통계(중앙값 원칙) → 상관행법 "
+        "(2021 실무가이드 pp.124~126)",
+        S.VERIFIED,
+    ),
+    "royalty.rule_of_thumb": (
+        "상관행법: 기준 로열티율 = 영업이익률 × 25% (2021 실무가이드 p.126)",
+        S.VERIFIED,
+    ),
+    "royalty.adjustment_scores": (
+        "조정계수1 = 1 + (15개 항목 −2~+2점 총점) ÷ 30 (2021 실무가이드 표 31 예시, "
+        "기관별 자체 산정표 허용)",
+        S.VERIFIED,
+    ),
+    "royalty.tax_on_royalty": (
+        "로열티 수입에 누진세율 구간을 적용 (가이드 예시는 기간 평균 실효세율 적용)",
+        S.UNVERIFIED,
+    ),
     "discount.end_of_year": ("기말 할인: 할인 시점 = 기간 종료 시점", S.UNVERIFIED),
     "discount.mid_year": ("기중 할인: 할인 시점 = 기간 중간 시점", S.UNVERIFIED),
 }

@@ -1,7 +1,9 @@
 """보고서 자리표시자 해석.
 
 {{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
-                            discount_rate, economic_life)
+                            discount_rate, economic_life, concluded_value,
+                            로열티공제법: royalty_value, final_royalty_rate, base_royalty_rate,
+                            royalty_tech_share, adjustment_factor, pioneering_rate)
 {{p:operating.cogs_ratio}}  평가 입력 값 (ValuationInput 경로)
 {{m:valuation_date}}        메타 (name, valuation_date, purpose_label, validity, currency_unit)
 {{clause:usage_restriction}} 사양의 필수 문구 (안의 자리표시자도 해석)
@@ -70,7 +72,17 @@ class Resolver:
                 "contribution": fmt_percent(r.contribution.value),
                 "discount_rate": fmt_percent(r.discount_rate.rate),
                 "economic_life": f"{r.economic_life.years:.2f}년",
+                "concluded_value": fmt_money(r.concluded_value, self.unit),
             }
+            if r.royalty is not None:
+                values |= {
+                    "royalty_value": fmt_money(r.royalty.value, self.unit),
+                    "final_royalty_rate": fmt_percent(r.royalty.final_rate),
+                    "base_royalty_rate": fmt_percent(r.royalty.base_rate),
+                    "royalty_tech_share": fmt_percent(r.royalty.tech_share),
+                    "adjustment_factor": f"{r.royalty.adjustment_factor:.4f}",
+                    "pioneering_rate": fmt_percent(r.royalty.pioneering_rate),
+                }
             if key not in values:
                 raise UnresolvedPlaceholderError(f"v:{key}")
             return values[key]

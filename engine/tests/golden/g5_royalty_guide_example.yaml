@@ -1,0 +1,43 @@
+name: 로열티공제법 모델 Ⅰ, 2021 실무가이드 예시 (동물용 백신)
+origin: guide-example
+description: >-
+  2021 「기술가치평가 실무가이드」 pp.133~134 예시. 매출액은 가이드 표의 반올림 값(백만 원)이라
+  가이드 결과(88)와 반올림 차이만큼 다르다. 기술요소법 입력은 엔진 형식을 맞추기 위한 값이며
+  가이드 예시에 없다.
+hand_calculation: |
+  최종 로열티율 = 5.0%(업종 통계 Q1) × 70% × 120% × 100% = 4.20%
+  세후 로열티 = 매출 × 4.20% × (1 − 11%)
+  할인계수 = 1 ÷ 1.1479^t (가이드 현가계수 0.8712, 0.7589, …, 0.3808)
+  Σ = 87.9599… (가이드: 88)
+input:
+  meta:
+    name: G5
+    valuation_date: 2020-12-31
+    purpose: tech_transfer
+  economic_life: {method: direct, years: 7}
+  revenue: {method: explicit, base_year_revenue: 0, values: [166, 341, 523, 713, 912, 934, 860]}
+  operating: {cogs_ratio: 0.5, sga_ratio: 0.2}
+  tax: {method: flat, rate: 0.11}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.7
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.1479}
+  royalty:
+    base_rate:
+      method: industry_stats
+      industry: {industry_code: C21230, q1: 0.05, median: 0.06, q3: 0.08}
+      point: q1
+      rationale: 목표시장이 국내로 한정되고 개량신약이므로 Q1
+      skipped_steps_reason: 비교 가능한 거래사례 없음
+    adjustment: {value: 1.2}
+    pioneering_rate: 1.0
+expected:
+  royalty:
+    final_rate: 0.042
+    value: 87.95991434275874
+    guide_value: 88
+    rows:
+      - {year: 2021, discount_factor: 0.8712}
+      - {year: 2027, discount_factor: 0.3808}
+tolerance: 1.0e-9

@@ -55,7 +55,8 @@ AGENT_NODES = {
     "market": "market_research",
     "finance": "business_analysis",
 }
-REPORT_SPECS = {"ip_collateral": "ip_collateral"}
+REPORT_SPECS = {"ip_collateral": "ip_collateral", "tech_transfer": "tech_transfer"}
+PURPOSES = {"ip_collateral": "IP 담보", "tech_transfer": "기술이전"}
 
 
 class Settings(BaseModel):
@@ -178,7 +179,24 @@ def input_template(name: str, valuation_date: date, purpose: str, unit: str) -> 
         },
         "discounting": {"convention": "end_of_year"},
         "sensitivity": {},
+        **(_TRANSFER_TEMPLATE if purpose == "tech_transfer" else {}),
     }
+
+
+# 기술이전: 로열티공제법과 결론 방식 초안 (2021 실무가이드 Ⅳ장)
+_TRANSFER_TEMPLATE: dict[str, Any] = {
+    "royalty": {
+        "base_rate": {
+            "method": "industry_stats",
+            "industry": {"industry_code": None, "q1": None, "median": None, "q3": None},
+            "point": "median",
+            "skipped_steps_reason": None,
+        },
+        "adjustment": {"scores": []},
+        "pioneering_rate": 1.0,
+    },
+    "conclusion": {"method": "selected", "selected": "로열티공제법", "rationale": None},
+}
 
 
 def jsonable(data: dict[str, Any]) -> dict[str, Any]:
@@ -335,6 +353,8 @@ class ProjectService:
         currency_unit: str = "백만원",
     ) -> str:
         require(user, Role.EVALUATOR)
+        if purpose not in PURPOSES:
+            raise ValueError(f"지원하지 않는 평가 목적입니다: {purpose}")
         pid = "prj_" + secrets.token_hex(6)
         graph = ValuationGraph.for_purpose(purpose)
         with self.db.session() as s, s.begin():
