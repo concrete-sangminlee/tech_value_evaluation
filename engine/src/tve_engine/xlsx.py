@@ -1,0 +1,559 @@
+"""수식을 보존한 엑셀 내보내기.
+
+값이 아니라 수식으로 내보내서, 평가자가 엑셀에서 입력값을 바꾸면 결과가 다시 계산되게 한다.
+추정 기간의 개수(열 개수)만 구조로 고정되고, 나머지 계산은 모두 수식이다.
+엔진 결과와 엑셀 재계산 결과가 같은지는 테스트(tests/test_xlsx.py)로 확인한다.
+
+시트 구성: 요약 / 입력 / 계산 / 민감도 / 가정·경고
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
+
+from .models import Methodology, ValuationInput, ValuationResult
+from .valuation import Evaluation, Resolved
+
+SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
+FIRST_PERIOD_COL = 3  # C열부터 추정 기간
+
+INPUT_FILL = PatternFill("solid", fgColor="FFF4CC")
+HEADER_FONT = Font(bold=True)
+TITLE_FONT = Font(bold=True, size=13)
+
+FMT_RATIO = "0.00%"
+FMT_FACTOR = "0.000000"
+FMT_MONEY = "#,##0.00"
+FMT_YEARS = "0.00"
+
+
+def ref(sheet: str, col: int, row: int) -> str:
+    return f"'{sheet}'!${get_column_letter(col)}${row}"
+
+
+def local(col: int, row: int) -> str:
+    return f"{get_column_letter(col)}{row}"
+
+
+class _KeyValues:
+    """입력 시트의 라벨-값 영역 (A: 라벨, B: 값, C: 단위, D: 비고)."""
+
+    def __init__(self, ws: Worksheet, row: int) -> None:
+        self.ws = ws
+        self.row = row
+
+    def section(self, title: str) -> None:
+        self.row += 1
+        self.ws.cell(self.row, 1, title).font = HEADER_FONT
+        self.row += 1
+
+    def put(
+        self,
+        label: str,
+        value: float | int | str,
+        *,
+        unit: str = "",
+        fmt: str | None = None,
+        note: str | None = None,
+        is_input: bool = True,
+    ) -> str:
+        ws, r = self.ws, self.row
+        ws.cell(r, 1, label)
+        cell = ws.cell(r, 2, value)
+        if fmt:
+            cell.number_format = fmt
+        if is_input and not (isinstance(value, str) and value.startswith("=")):
+            cell.fill = INPUT_FILL
+        ws.cell(r, 3, unit)
+        if note:
+            ws.cell(r, 4, note)
+        self.row += 1
+        return ref(INPUT, 2, r)
+
+
+def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
+    inp, resolved, result = evaluation.input, evaluation.resolved, evaluation.result
+    wb = Workbook()
+    summary = wb.active
+    assert summary is not None
+    summary.title = SUMMARY
+    ws_in = wb.create_sheet(INPUT)
+    ws_calc = wb.create_sheet(CALC)
+    ws_sens = wb.create_sheet(SENSITIVITY)
+    ws_notes = wb.create_sheet(NOTES)
+
+    refs = _write_inputs(ws_in, inp, resolved, result)
+    totals = _write_calc(ws_calc, inp, resolved, refs)
+    _write_summary(summary, inp, result, refs, totals)
+    _write_sensitivity(ws_sens, result)
+    _write_notes(ws_notes, result)
+
+    for ws in (summary, ws_in, ws_calc, ws_sens, ws_notes):
+        ws.column_dimensions["A"].width = 34
+        ws.column_dimensions["B"].width = 16
+        ws.column_dimensions["D"].width = 16
+
+    out = Path(path)
+    wb.save(out)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 입력 시트
+# ---------------------------------------------------------------------------
+
+
+def _write_inputs(
+    ws: Worksheet, inp: ValuationInput, resolved: Resolved, result: ValuationResult
+) -> dict[str, object]:
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, "입력값 — 노란 칸은 입력, 흰 칸은 수식").font = TITLE_FONT
+    kv = _KeyValues(ws, 1)
+    refs: dict[str, object] = {}
+
+    kv.section("평가 정보")
+    kv.put("평가명", inp.meta.name, is_input=False)
+    kv.put("평가기준일", inp.meta.valuation_date.isoformat(), is_input=False)
+    kv.put("금액 단위", unit, is_input=False)
+    kv.put("방법론", inp.meta.methodology.value, is_input=False)
+
+    kv.section("경제적 수명·할인 시점")
+    life = result.economic_life
+    refs["life"] = kv.put(
+        "경제적 수명 (확정)",
+        life.years,
+        unit="년",
+        fmt=FMT_YEARS,
+        note=(
+            f"계산값 {life.computed_years:.4f}년"
+            + (", 평가자 합의값" if life.evaluator_override else "")
+            + f", 처리 방식 {life.rounding}"
+        ),
+    )
+    refs["mid_year"] = kv.put(
+        "기중 할인 여부 (1=기중, 0=기말)", 1 if inp.discounting.convention == "mid_year" else 0
+    )
+
+    kv.section("기술기여도")
+    industry = inp.contribution.industry_factor
+    if industry.value is not None:
+        industry_ref = kv.put("산업기술요소", industry.value, unit="비율", fmt=FMT_FACTOR)
+    else:
+        mi = kv.put(
+            "최대실현 무형자산가치비율", industry.max_intangible_ratio or 0.0, fmt=FMT_FACTOR
+        )
+        at = kv.put("평균기술자산비율", industry.avg_tech_asset_ratio or 0.0, fmt=FMT_FACTOR)
+        industry_ref = kv.put("산업기술요소", f"={mi}*{at}", unit="비율", fmt=FMT_FACTOR)
+
+    strength_input = inp.contribution.tech_strength
+    if strength_input.value is not None:
+        strength_ref = kv.put("개별기술강도", strength_input.value, unit="비율", fmt=FMT_FACTOR)
+    else:
+        score_ranges = []
+        for label, scores in (
+            ("기술성 점수 (1~5점)", strength_input.technical_scores),
+            ("사업성 점수 (1~5점)", strength_input.business_scores),
+        ):
+            r = kv.row
+            ws.cell(r, 1, label)
+            for i, s in enumerate(scores):
+                c = ws.cell(r, 2 + i, s)
+                c.fill = INPUT_FILL
+            score_ranges.append(f"'{INPUT}'!$B${r}:${get_column_letter(1 + len(scores))}${r}")
+            kv.row += 1
+        total = "+".join(f"SUM({rng})" for rng in score_ranges)
+        strength_ref = kv.put(
+            "개별기술강도", f"=({total})/100", unit="비율", fmt=FMT_FACTOR, is_input=False
+        )
+
+    if inp.meta.methodology == Methodology.KR_GUIDE_2021:
+        share_ref = kv.put(
+            "기술의 비중", inp.contribution.tech_share or 0.0, unit="비율", fmt=FMT_FACTOR
+        )
+        refs["contribution"] = kv.put(
+            "기술기여도",
+            f"={industry_ref}*{share_ref}*{strength_ref}",
+            unit="비율",
+            fmt=FMT_FACTOR,
+            note="산업기술요소 × 기술의 비중 × 개별기술강도",
+        )
+    else:
+        refs["contribution"] = kv.put(
+            "기술기여도",
+            f"={industry_ref}*{strength_ref}",
+            unit="비율",
+            fmt=FMT_FACTOR,
+            note="산업기술요소 × 개별기술강도",
+        )
+
+    kv.section("할인율")
+    dr = inp.discount_rate
+    if dr.method == "direct":
+        refs["rate"] = kv.put("할인율", dr.rate or 0.0, unit="비율", fmt=FMT_RATIO)
+    else:
+        b = dr.buildup
+        assert b is not None
+        disc = result.discount_rate
+        rf = kv.put("무위험이자율", b.risk_free_rate, fmt=FMT_RATIO)
+        beta = kv.put("베타", b.beta, fmt="0.000")
+        mrp = kv.put("시장위험프리미엄", b.market_risk_premium, fmt=FMT_RATIO)
+        capm = kv.put("CAPM 자기자본비용", f"={rf}+{beta}*{mrp}", fmt=FMT_RATIO)
+        size = kv.put("규모 프리미엄", b.size_premium, fmt=FMT_RATIO)
+        tech = kv.put("기술사업화 위험프리미엄", b.tech_risk_premium, fmt=FMT_RATIO)
+        on_equity = kv.put(
+            "위험프리미엄 위치 (1=자기자본, 0=WACC)",
+            1 if b.tech_risk_premium_target == "equity" else 0,
+        )
+        ke = kv.put("자기자본비용", f"={capm}+{size}+{tech}*{on_equity}", fmt=FMT_RATIO)
+        base_kd = kv.put("기준 차입금리", b.base_cost_of_debt, fmt=FMT_RATIO)
+        spread = kv.put(
+            "추가위험 스프레드",
+            disc.debt_spread or 0.0,
+            fmt=FMT_RATIO,
+            note=None
+            if b.debt_spread is not None
+            else f"기준표 {b.spread_table} ({b.company_size})",
+        )
+        tax_rate = kv.put("한계세율", b.marginal_tax_rate, fmt=FMT_RATIO)
+        kd = kv.put("세후 타인자본비용", f"=({base_kd}+{spread})*(1-{tax_rate})", fmt=FMT_RATIO)
+        debt = kv.put("타인자본 비중", b.debt_ratio, fmt=FMT_RATIO)
+        wacc = kv.put("WACC", f"=(1-{debt})*{ke}+{debt}*{kd}", fmt=FMT_RATIO)
+        refs["rate"] = kv.put("할인율", f"={wacc}+{tech}*(1-{on_equity})", fmt=FMT_RATIO)
+
+    kv.section("법인세")
+    tax = resolved.tax
+    if tax.method == "flat":
+        refs["tax"] = (
+            "flat",
+            kv.put("실효세율 (지방소득세 포함)", tax.flat_rate or 0.0, fmt=FMT_RATIO),
+        )
+    else:
+        ws.cell(kv.row, 1, f"과세표준 구간 ({unit})").font = HEADER_FONT
+        ws.cell(kv.row, 2, "하한")
+        ws.cell(kv.row, 3, "상한")
+        ws.cell(kv.row, 4, "세율")
+        kv.row += 1
+        brackets = []
+        for lower, upper, rate in tax.brackets:
+            r = kv.row
+            for col, value in ((2, lower), (3, upper), (4, rate)):
+                if value is not None:
+                    c = ws.cell(r, col, value)
+                    c.fill = INPUT_FILL
+            ws.cell(r, 4).number_format = FMT_RATIO
+            brackets.append(
+                (ref(INPUT, 2, r), None if upper is None else ref(INPUT, 3, r), ref(INPUT, 4, r))
+            )
+            kv.row += 1
+        multiplier = kv.put("지방소득세 배수", tax.local_multiplier, fmt="0.00")
+        refs["tax"] = ("progressive", brackets, multiplier)
+
+    kv.section("매출·영업 가정")
+    refs["base_revenue"] = kv.put(
+        "직전 연도 매출", inp.revenue.base_year_revenue, unit=unit, fmt=FMT_MONEY
+    )
+    refs["per_year"] = _write_year_inputs(ws, kv.row + 1, inp, resolved, refs)
+    return refs
+
+
+def _write_year_inputs(
+    ws: Worksheet, row: int, inp: ValuationInput, resolved: Resolved, refs: dict[str, object]
+) -> dict[str, list[str]]:
+    periods = resolved.periods
+    ws.cell(row, 1, "연도별 가정").font = HEADER_FONT
+    for i, p in enumerate(periods):
+        ws.cell(row, FIRST_PERIOD_COL + i, p.year).font = HEADER_FONT
+    row += 1
+    out: dict[str, list[str]] = {}
+
+    def series_row(key: str, label: str, values: list[float], fmt: str) -> list[str]:
+        nonlocal row
+        ws.cell(row, 1, label)
+        cells = []
+        for i, v in enumerate(values):
+            c = ws.cell(row, FIRST_PERIOD_COL + i, v)
+            c.number_format = fmt
+            c.fill = INPUT_FILL
+            cells.append(ref(INPUT, FIRST_PERIOD_COL + i, row))
+        out[key] = cells
+        row += 1
+        return cells
+
+    def formula_row(key: str, label: str, formulas: list[str], fmt: str) -> None:
+        nonlocal row
+        ws.cell(row, 1, label)
+        cells = []
+        for i, f in enumerate(formulas):
+            c = ws.cell(row, FIRST_PERIOD_COL + i, f)
+            c.number_format = fmt
+            cells.append(ref(INPUT, FIRST_PERIOD_COL + i, row))
+        out[key] = cells
+        row += 1
+
+    n = len(periods)
+    rev = inp.revenue
+    if rev.method == "explicit":
+        series_row("revenue", "매출", list(resolved.revenue), FMT_MONEY)
+    elif rev.method == "growth":
+        growth = series_row("growth", "매출 성장률", rev.growth_rates[:n], FMT_RATIO)
+        base = str(refs["base_revenue"])
+        formulas = []
+        for i in range(n):
+            prev = base if i == 0 else local(FIRST_PERIOD_COL + i - 1, row)
+            formulas.append(f"={prev}*(1+{growth[i]})")
+        formula_row("revenue", "매출", formulas, FMT_MONEY)
+    else:
+        size = series_row("market_size", "시장 규모", rev.market_size[:n], FMT_MONEY)
+        share = series_row("market_share", "점유율", rev.market_share[:n], FMT_RATIO)
+        formula_row("revenue", "매출", [f"={size[i]}*{share[i]}" for i in range(n)], FMT_MONEY)
+
+    r = resolved.ratios
+    series_row("cogs", "매출원가율", list(r.cogs), FMT_RATIO)
+    series_row("sga", "판관비율", list(r.sga), FMT_RATIO)
+    series_row("depreciation", "감가상각비율", list(r.depreciation), FMT_RATIO)
+    series_row("capex", "자본적지출 비율", list(r.capex), FMT_RATIO)
+    series_row("nwc", "순운전자본 비율", list(r.nwc), FMT_RATIO)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 계산 시트
+# ---------------------------------------------------------------------------
+
+
+def _write_calc(
+    ws: Worksheet, inp: ValuationInput, resolved: Resolved, refs: dict[str, object]
+) -> dict[str, str]:
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, "계산 — 모든 칸이 수식입니다 (입력 시트를 바꾸면 다시 계산됨)").font = TITLE_FONT
+    per_year = refs["per_year"]
+    assert isinstance(per_year, dict)
+    periods = resolved.periods
+    n = len(periods)
+    cols = [FIRST_PERIOD_COL + i for i in range(n)]
+    prorate = inp.economic_life.rounding == "prorate"
+
+    header = 3
+    ws.cell(header, 1, "항목").font = HEADER_FONT
+    ws.cell(header, 2, "단위").font = HEADER_FONT
+    for i, p in enumerate(periods):
+        ws.cell(header, cols[i], p.year).font = HEADER_FONT
+
+    rows: dict[str, int] = {}
+    order = [
+        ("start", "기간 시작 (년)", "년", FMT_YEARS),
+        ("length", "기간 길이 (년)", "년", FMT_YEARS),
+        ("timing", "할인 시점 (년)", "년", FMT_YEARS),
+        ("revenue", "매출", unit, FMT_MONEY),
+        ("cogs", "매출원가", unit, FMT_MONEY),
+        ("sga", "판매비와관리비", unit, FMT_MONEY),
+        ("ebit", "영업이익", unit, FMT_MONEY),
+        ("tax", "법인세", unit, FMT_MONEY),
+        ("nopat", "세후 영업이익", unit, FMT_MONEY),
+        ("depreciation", "감가상각비", unit, FMT_MONEY),
+        ("capex", "자본적지출", unit, FMT_MONEY),
+        ("nwc", "순운전자본", unit, FMT_MONEY),
+        ("delta_nwc", "순운전자본 증가", unit, FMT_MONEY),
+        ("fcf_annual", "연간 FCF", unit, FMT_MONEY),
+        ("fcf_period", "기간 FCF", unit, FMT_MONEY),
+        ("contribution", "기술기여도", "비율", FMT_FACTOR),
+        ("tech_fcf", "기술 현금흐름", unit, FMT_MONEY),
+        ("discount_factor", "할인계수", "배", FMT_FACTOR),
+        ("business_pv", "사업 현금흐름 현재가치", unit, FMT_MONEY),
+        ("tech_pv", "기술 현금흐름 현재가치", unit, FMT_MONEY),
+    ]
+    for offset, (key, label, u, _) in enumerate(order, start=1):
+        rows[key] = header + offset
+        ws.cell(rows[key], 1, label)
+        ws.cell(rows[key], 2, u)
+
+    def c(key: str, i: int) -> str:
+        return local(cols[i], rows[key])
+
+    life, mid, rate, contribution = (
+        refs["life"],
+        refs["mid_year"],
+        refs["rate"],
+        refs["contribution"],
+    )
+    tax_spec = refs["tax"]
+    assert isinstance(tax_spec, tuple)
+
+    for i, p in enumerate(periods):
+        formulas: dict[str, str | float] = {}
+        formulas["start"] = p.start
+        formulas["length"] = f"=MAX(0,MIN(1,{life}-{c('start', i)}))" if prorate else 1.0
+        formulas["timing"] = f"={c('start', i)}+{c('length', i)}*IF({mid}=1,0.5,1)"
+        formulas["revenue"] = f"={per_year['revenue'][i]}"
+        formulas["cogs"] = f"={c('revenue', i)}*{per_year['cogs'][i]}"
+        formulas["sga"] = f"={c('revenue', i)}*{per_year['sga'][i]}"
+        formulas["ebit"] = f"={c('revenue', i)}-{c('cogs', i)}-{c('sga', i)}"
+        formulas["tax"] = _tax_formula(tax_spec, c("ebit", i))
+        formulas["nopat"] = f"={c('ebit', i)}-{c('tax', i)}"
+        formulas["depreciation"] = f"={c('revenue', i)}*{per_year['depreciation'][i]}"
+        formulas["capex"] = f"={c('revenue', i)}*{per_year['capex'][i]}"
+        formulas["nwc"] = f"={c('revenue', i)}*{per_year['nwc'][i]}"
+        if i == 0:
+            formulas["delta_nwc"] = f"={c('nwc', 0)}-{refs['base_revenue']}*{per_year['nwc'][0]}"
+        else:
+            formulas["delta_nwc"] = f"={c('nwc', i)}-{c('nwc', i - 1)}"
+        formulas["fcf_annual"] = (
+            f"={c('nopat', i)}+{c('depreciation', i)}-{c('capex', i)}-{c('delta_nwc', i)}"
+        )
+        formulas["fcf_period"] = f"={c('fcf_annual', i)}*{c('length', i)}"
+        formulas["contribution"] = f"={contribution}"
+        formulas["tech_fcf"] = f"={c('fcf_period', i)}*{c('contribution', i)}"
+        formulas["discount_factor"] = f"=1/(1+{rate})^{c('timing', i)}"
+        formulas["business_pv"] = f"={c('fcf_period', i)}*{c('discount_factor', i)}"
+        formulas["tech_pv"] = f"={c('tech_fcf', i)}*{c('discount_factor', i)}"
+        for key, _, _, fmt in order:
+            cell = ws.cell(rows[key], cols[i], formulas[key])
+            cell.number_format = fmt
+
+    last = len(order) + header + 2
+    first_col, last_col = get_column_letter(cols[0]), get_column_letter(cols[-1])
+    ws.cell(last, 1, "기술가치").font = HEADER_FONT
+    ws.cell(last, 2, unit)
+    tv = ws.cell(
+        last, FIRST_PERIOD_COL, f"=SUM({first_col}{rows['tech_pv']}:{last_col}{rows['tech_pv']})"
+    )
+    tv.number_format, tv.font = FMT_MONEY, HEADER_FONT
+    ws.cell(last + 1, 1, "사업가치 (참고: 기술기여도 적용 전)")
+    ws.cell(last + 1, 2, unit)
+    bv = ws.cell(
+        last + 1,
+        FIRST_PERIOD_COL,
+        f"=SUM({first_col}{rows['business_pv']}:{last_col}{rows['business_pv']})",
+    )
+    bv.number_format = FMT_MONEY
+    ws.cell(last + 3, 1, "주의: 추정 기간 수(열 개수)는 엔진이 확정한 경제적 수명으로 고정됩니다.")
+
+    totals = {
+        "tech_value": ref(CALC, FIRST_PERIOD_COL, last),
+        "business_value": ref(CALC, FIRST_PERIOD_COL, last + 1),
+    }
+    for key, r in rows.items():
+        totals[f"row:{key}"] = str(r)
+    return totals
+
+
+def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
+    if spec[0] == "flat":
+        return f"=MAX(0,{ebit})*{spec[1]}"
+    _, brackets, multiplier = spec
+    assert isinstance(brackets, list)
+    parts = []
+    for lower, upper, rate in brackets:
+        top = ebit if upper is None else f"MIN({ebit},{upper})"
+        parts.append(f"{rate}*MAX(0,{top}-{lower})")
+    return f"=({'+'.join(parts)})*{multiplier}"
+
+
+# ---------------------------------------------------------------------------
+# 요약·민감도·가정
+# ---------------------------------------------------------------------------
+
+
+def _write_summary(
+    ws: Worksheet,
+    inp: ValuationInput,
+    result: ValuationResult,
+    refs: dict[str, object],
+    totals: dict[str, str],
+) -> None:
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, f"기술가치평가 요약 — {inp.meta.name}").font = TITLE_FONT
+    first = 3
+    recalculated_row, engine_row = first + 3, first + 4
+    rows: list[tuple[str, object, str, str | None]] = [
+        ("평가기준일", inp.meta.valuation_date.isoformat(), "", None),
+        ("평가 목적", inp.meta.purpose.value, "", None),
+        ("방법론", inp.meta.methodology.value, "", None),
+        ("기술가치 (엑셀 재계산)", f"={totals['tech_value']}", unit, FMT_MONEY),
+        ("기술가치 (엔진 계산값)", result.tech_value, unit, FMT_MONEY),
+        ("차이 (재계산 − 엔진)", f"=B{recalculated_row}-B{engine_row}", unit, "0.000000"),
+        ("사업가치 (참고)", f"={totals['business_value']}", unit, FMT_MONEY),
+        ("기술기여도", f"={refs['contribution']}", "비율", FMT_FACTOR),
+        ("할인율", f"={refs['rate']}", "비율", FMT_RATIO),
+        ("경제적 수명", f"={refs['life']}", "년", FMT_YEARS),
+        ("엔진 버전", result.engine_version, "", None),
+    ]
+    for i, (label, value, u, fmt) in enumerate(rows, start=first):
+        ws.cell(i, 1, label)
+        cell = ws.cell(i, 2, value)
+        if fmt:
+            cell.number_format = fmt
+        ws.cell(i, 3, u)
+    ws.cell(recalculated_row, 1).font = HEADER_FONT
+    ws.cell(recalculated_row, 2).font = HEADER_FONT
+    if result.warnings:
+        r = first + len(rows) + 2
+        ws.cell(r, 1, "경고").font = HEADER_FONT
+        for j, w in enumerate(result.warnings, start=1):
+            ws.cell(r + j, 1, w).alignment = Alignment(wrap_text=False)
+
+
+def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
+    ws.cell(1, 1, "민감도 분석 (엔진 계산값)").font = TITLE_FONT
+    if result.sensitivity is None:
+        ws.cell(3, 1, "민감도 분석을 요청하지 않았습니다 (입력의 sensitivity 항목)")
+        return
+    r = 3
+    for table in result.sensitivity.one_way:
+        ws.cell(
+            r, 1, f"{table.label} ({'변화폭' if table.shift_kind == 'delta' else '배수'})"
+        ).font = HEADER_FONT
+        r += 1
+        ws.cell(r, 1, "변화")
+        ws.cell(r, 2, "파라미터 값")
+        ws.cell(r, 3, "기술가치")
+        r += 1
+        for point in table.points:
+            ws.cell(r, 1, point.shift)
+            ws.cell(r, 2, point.parameter_value)
+            v = ws.cell(r, 3, point.tech_value if point.tech_value is not None else "계산 불가")
+            v.number_format = FMT_MONEY
+            r += 1
+        r += 1
+    two = result.sensitivity.two_way
+    if two:
+        ws.cell(r, 1, "할인율 변화(행) × 기술기여도 배수(열)").font = HEADER_FONT
+        r += 1
+        for j, m in enumerate(two.column_shifts):
+            ws.cell(r, 2 + j, m).font = HEADER_FONT
+        for i, d in enumerate(two.row_shifts):
+            ws.cell(r + 1 + i, 1, d).font = HEADER_FONT
+            for j, value in enumerate(two.values[i]):
+                cell = ws.cell(r + 1 + i, 2 + j, value if value is not None else "계산 불가")
+                cell.number_format = FMT_MONEY
+
+
+def _write_notes(ws: Worksheet, result: ValuationResult) -> None:
+    ws.cell(1, 1, "가정·기준표·경고").font = TITLE_FONT
+    r = 3
+    ws.cell(r, 1, "사용한 산식·처리 방식").font = HEADER_FONT
+    ws.cell(r, 2, "검증 상태").font = HEADER_FONT
+    ws.cell(r, 3, "ID").font = HEADER_FONT
+    for a in result.assumptions:
+        r += 1
+        ws.cell(r, 1, a.description)
+        ws.cell(r, 2, a.status.value)
+        ws.cell(r, 3, a.id)
+    r += 2
+    ws.cell(r, 1, "사용한 기준표").font = HEADER_FONT
+    for ref_usage in result.references:
+        r += 1
+        ws.cell(r, 1, f"{ref_usage.title} ({ref_usage.id} v{ref_usage.version})")
+        ws.cell(r, 2, ref_usage.status.value)
+        ws.cell(r, 3, ref_usage.source)
+    r += 2
+    ws.cell(r, 1, "경고").font = HEADER_FONT
+    for w in result.warnings:
+        r += 1
+        ws.cell(r, 1, w)
+    ws.column_dimensions["A"].width = 90

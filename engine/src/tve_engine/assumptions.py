@@ -1,0 +1,82 @@
+"""엔진이 사용하는 산식·처리 방식의 목록과 검증 상태.
+
+계산에 쓰인 항목은 결과의 ``assumptions``에 기록된다. 평가자와 검토자는 어떤 산식이 원문으로
+확인됐고 어떤 것이 구현상 가정인지 결과만 보고 알 수 있어야 한다.
+
+상태를 바꿀 때는 근거(가이드 쪽수, 자문 검토 기록)를 커밋 메시지나 docs/domain/methodology.md에
+남긴다.
+"""
+
+from __future__ import annotations
+
+from .models import AssumptionNote, VerificationStatus
+
+S = VerificationStatus
+
+_CATALOG: dict[str, tuple[str, VerificationStatus]] = {
+    "method.tech_factor": (
+        "기술요소법: 기술가치 = Σ (기간 FCF × 기술기여도) × 할인계수",
+        S.SECONDARY,
+    ),
+    "contribution.formula_2021": (
+        "기술기여도 = 산업기술요소 × 기술의 비중 × 개별기술강도 (2021 실무가이드)",
+        S.SECONDARY,
+    ),
+    "contribution.formula_2014": (
+        "기술기여도 = 산업기술요소 × 개별기술강도 (2014 실무가이드)",
+        S.SECONDARY,
+    ),
+    "contribution.industry_factor_components": (
+        "산업기술요소 = 최대실현 무형자산가치비율 × 평균기술자산비율",
+        S.SECONDARY,
+    ),
+    "contribution.strength_sum": (
+        "개별기술강도 = 20개 항목(기술성 10, 사업성 10) 1~5점 합계 ÷ 100 → 20~100%",
+        S.UNVERIFIED,
+    ),
+    "life.tct_linear": (
+        "경제적 수명 = TCT 중앙값에서 영향요인 점수(정규화 −1~+1)에 비례해 "
+        "Q1 또는 Q3 쪽으로 선형 조정",
+        S.UNVERIFIED,
+    ),
+    "life.prorate": (
+        "수명의 소수 부분은 마지막 기간의 연간 현금흐름을 기간 길이만큼 비례 배분",
+        S.UNVERIFIED,
+    ),
+    "fcf.definition": (
+        "FCF = 영업이익 − 법인세 + 감가상각비 − 자본적지출 − 순운전자본 증가",
+        S.UNVERIFIED,
+    ),
+    "nwc.base_year": (
+        "기준연도 순운전자본 = 직전 연도 매출 × 1차 연도 운전자본 비율",
+        S.UNVERIFIED,
+    ),
+    "tax.flat_floor": (
+        "법인세 = max(0, 영업이익) × 실효세율 (이월결손금 미반영)",
+        S.UNVERIFIED,
+    ),
+    "tax.progressive_on_ebit": (
+        "법인세 = 영업이익에 누진세율 구간을 적용한 세액 × 지방소득세 배수 (이월결손금 미반영)",
+        S.UNVERIFIED,
+    ),
+    "discount.wacc_buildup": (
+        "자기자본비용 = CAPM + 규모 프리미엄 (+ 기술사업화 위험프리미엄), "
+        "타인자본비용 = (기준금리 + 추가위험 스프레드) × (1 − 세율), WACC = 가중평균",
+        S.SECONDARY,
+    ),
+    "discount.tech_premium_on_wacc": (
+        "기술사업화 위험프리미엄을 자기자본비용이 아니라 WACC에 가산",
+        S.UNVERIFIED,
+    ),
+    "discount.end_of_year": ("기말 할인: 할인 시점 = 기간 종료 시점", S.UNVERIFIED),
+    "discount.mid_year": ("기중 할인: 할인 시점 = 기간 중간 시점", S.UNVERIFIED),
+}
+
+
+def note(assumption_id: str) -> AssumptionNote:
+    description, status = _CATALOG[assumption_id]
+    return AssumptionNote(id=assumption_id, description=description, status=status)
+
+
+def catalog() -> list[AssumptionNote]:
+    return [note(key) for key in _CATALOG]

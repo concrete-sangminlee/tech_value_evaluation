@@ -1,0 +1,40 @@
+name: 단순 3년, 기말 할인, 2021판 기여도
+origin: hand
+description: 매출·비율이 일정해 연간 FCF가 같은 가장 단순한 경우
+hand_calculation: |
+  영업이익 = 1000 × (1 − 0.5 − 0.2) = 300, 법인세 = 300 × 0.2 = 60
+  감가상각 50, 자본적지출 50, 운전자본 증가 0 → FCF = 240
+  기술기여도 = 0.5 × 0.8 × (60 ÷ 100) = 0.24 → 기술 현금흐름 = 57.6
+  기술가치 = 57.6/1.2 + 57.6/1.2² + 57.6/1.2³ = 48 + 40 + 33.333… = 121.333…
+  사업가치 = 240/1.2 + 240/1.2² + 240/1.2³ = 505.555…
+input:
+  meta:
+    name: G1
+    valuation_date: 2026-12-31
+  economic_life: {method: direct, years: 3}
+  revenue: {method: explicit, base_year_revenue: 1000, values: [1000, 1000, 1000]}
+  operating:
+    cogs_ratio: 0.5
+    sga_ratio: 0.2
+    depreciation_ratio: 0.05
+    capex_ratio: 0.05
+    nwc_ratio: 0.1
+  tax: {method: flat, rate: 0.2}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.8
+    tech_strength:
+      technical_scores: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+      business_scores: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+  discount_rate: {method: direct, rate: 0.2}
+expected:
+  tech_value: 121.33333333333334
+  business_value: 505.5555555555556
+  contribution: 0.24
+  discount_rate: 0.2
+  economic_life: 3
+  rows:
+    - {year: 2027, fcf_period: 240.0, tech_fcf: 57.6, tech_pv: 48.0}
+    - {year: 2028, fcf_period: 240.0, tech_fcf: 57.6, tech_pv: 40.0}
+    - {year: 2029, fcf_period: 240.0, tech_fcf: 57.6, tech_pv: 33.333333333333336}
+tolerance: 1.0e-12

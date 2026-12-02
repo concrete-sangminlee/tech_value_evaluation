@@ -1,0 +1,16 @@
+id: kr-debt-spread-2021
+title: 비상장 기업 규모별 타인자본 추가위험 스프레드
+version: "2021"
+status: secondary
+source: >-
+  「기술평가 실무가이드」(2021, 한국산업기술진흥원) 할인율 산정 기준.
+  2차 자료로 확인: https://ipclinic.cbnu.ac.kr/post/20
+notes: >-
+  원문 대조 전이다. 가이드 원문 확보 후 값과 적용 방법(기준 차입금리 정의)을 확인하고
+  status를 verified로 바꾼다.
+data:
+  spreads:
+    large_unlisted: 0.00926
+    medium: 0.01996
+    small: 0.03234
+    startup: 0.04666

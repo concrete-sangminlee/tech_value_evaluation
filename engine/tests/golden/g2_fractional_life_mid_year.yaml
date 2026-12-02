@@ -1,0 +1,36 @@
+name: 소수 수명 2.5년, 기중 할인
+origin: hand
+description: 마지막 기간 비례 배분(0.5년)과 기중 할인 시점(0.5, 1.5, 2.25)
+hand_calculation: |
+  FCF 240, 기술기여도 0.24 (G1과 같음)
+  기간: [0,1] 시점 0.5 / [1,2] 시점 1.5 / [2,2.5] 길이 0.5, 시점 2.25
+  기술가치 = 57.6/1.2^0.5 + 57.6/1.2^1.5 + (57.6 × 0.5)/1.2^2.25 = 115.50802596…
+  사업가치 = 240/1.2^0.5 + 240/1.2^1.5 + 120/1.2^2.25 = 481.28344152…
+input:
+  meta:
+    name: G2
+    valuation_date: 2026-12-31
+  economic_life: {method: direct, years: 2.5, rounding: prorate}
+  revenue: {method: explicit, base_year_revenue: 1000, values: [1000, 1000, 1000]}
+  operating:
+    cogs_ratio: 0.5
+    sga_ratio: 0.2
+    depreciation_ratio: 0.05
+    capex_ratio: 0.05
+    nwc_ratio: 0.1
+  tax: {method: flat, rate: 0.2}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.8
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.2}
+  discounting: {convention: mid_year}
+expected:
+  tech_value: 115.50802596499656
+  business_value: 481.28344152081905
+  economic_life: 2.5
+  rows:
+    - {year: 2027, fcf_period: 240.0}
+    - {year: 2028, fcf_period: 240.0}
+    - {year: 2029, fcf_period: 120.0, tech_fcf: 28.8}
+tolerance: 1.0e-12
