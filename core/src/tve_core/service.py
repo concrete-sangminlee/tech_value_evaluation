@@ -1,0 +1,971 @@
+"""평가 서비스: 프로젝트 생성부터 발행까지의 모든 동작.
+
+모든 동작은 권한 확인 → 평가 그래프 갱신 → 감사 로그 순서로 처리한다. API와 화면은
+이 서비스만 호출한다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
+from tve_engine import ValuationInput, evaluate_full
+from tve_engine.models import ValuationResult
+from tve_engine.xlsx import export_xlsx
+
+from .agents.context import AgentContext
+from .agents.proposals import Finding, Proposal, apply_proposals
+from .agents.registry import ANALYSIS_ORDER, run_analysis
+from .auth import AuthorizationError, Role, User, hash_password, require, verify_password
+from .confidential import ConfidentialTerms
+from .connectors.base import EgressPolicy
+from .connectors.public_data import PUBLIC_DATA_HOSTS
+from .documents import Document, ingest
+from .evidence.models import Evidence
+from .graph import NodeStatus, ValuationGraph
+from .llm.gateway import Gateway, GatewayConfig
+from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
+from .reports.qa import QaReport, Severity
+from .security import DataClass
+from .storage import (
+    BlobStore,
+    Database,
+    DbAuditLog,
+    DocumentRow,
+    JobRow,
+    ProjectRow,
+    RecordRow,
+    ReportRow,
+    UserRow,
+    ValuationRow,
+    now,
+)
+
+T = TypeVar("T")
+
+AGENT_NODES = {
+    "extraction": "extraction",
+    "patent": "tech_analysis",
+    "market": "market_research",
+    "finance": "business_analysis",
+}
+REPORT_SPECS = {"ip_collateral": "ip_collateral"}
+
+
+class Settings(BaseModel):
+    database_url: str = "sqlite:///./tve-data/tve.db"
+    blob_dir: str = "./tve-data/blobs"
+    secret_key: str = Field(default_factory=lambda: secrets.token_hex(32))
+    llm_config: str | None = None
+    profile: Literal["S", "P", "A"] = "S"
+    allowed_hosts: list[str] = Field(default_factory=lambda: list(PUBLIC_DATA_HOSTS))
+    inline_jobs: bool = True
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        env = os.environ
+        values: dict[str, Any] = {}
+        mapping = {
+            "TVE_DATABASE_URL": "database_url",
+            "TVE_BLOB_DIR": "blob_dir",
+            "TVE_SECRET_KEY": "secret_key",
+            "TVE_LLM_CONFIG": "llm_config",
+            "TVE_PROFILE": "profile",
+        }
+        for var, field in mapping.items():
+            if env.get(var):
+                values[field] = env[var]
+        if env.get("TVE_ALLOWED_HOSTS"):
+            values["allowed_hosts"] = [
+                h.strip() for h in env["TVE_ALLOWED_HOSTS"].split(",") if h.strip()
+            ]
+        if env.get("TVE_INLINE_JOBS"):
+            values["inline_jobs"] = env["TVE_INLINE_JOBS"] not in ("0", "false", "False")
+        return cls(**values)
+
+    def egress_policy(self) -> EgressPolicy:
+        return EgressPolicy(enabled=self.profile != "A", allowed_hosts=self.allowed_hosts)
+
+
+class NotFoundError(LookupError):
+    pass
+
+
+class StateError(RuntimeError):
+    """현재 평가 단계에서 할 수 없는 동작."""
+
+
+def input_template(name: str, valuation_date: date, purpose: str, unit: str) -> dict[str, Any]:
+    """새 프로젝트의 엔진 입력 초안. 빈 값은 에이전트 제안이나 평가자 입력으로 채운다."""
+    return {
+        "meta": {
+            "name": name,
+            "valuation_date": valuation_date.isoformat(),
+            "currency_unit": unit,
+            "methodology": "kr-guide-2021",
+            "purpose": purpose,
+        },
+        "economic_life": {"method": "direct", "years": None},
+        "revenue": {"method": "explicit", "base_year_revenue": None, "values": []},
+        "operating": {
+            "cogs_ratio": None,
+            "sga_ratio": None,
+            "depreciation_ratio": 0.0,
+            "capex_ratio": 0.0,
+            "nwc_ratio": 0.0,
+        },
+        "tax": {"method": "progressive", "table": "kr-corporate-tax-2023"},
+        "contribution": {
+            "industry_factor": {"value": None},
+            "tech_share": None,
+            "tech_strength": {"technical_scores": [], "business_scores": []},
+        },
+        "discount_rate": {
+            "method": "wacc_buildup",
+            "buildup": {
+                "risk_free_rate": None,
+                "beta": None,
+                "market_risk_premium": None,
+                "size_premium": 0.0,
+                "tech_risk_premium": 0.0,
+                "base_cost_of_debt": None,
+                "company_size": "small",
+                "debt_ratio": None,
+                "marginal_tax_rate": None,
+            },
+        },
+        "discounting": {"convention": "end_of_year"},
+        "sensitivity": {},
+    }
+
+
+def jsonable(data: dict[str, Any]) -> dict[str, Any]:
+    """YAML에서 읽은 날짜 등을 JSON 열에 저장할 수 있는 형태로 바꾼다."""
+    result: dict[str, Any] = json.loads(json.dumps(data, default=str, ensure_ascii=False))
+    return result
+
+
+def validation_errors(data: dict[str, Any]) -> tuple[ValuationInput | None, list[str]]:
+    try:
+        return ValuationInput.model_validate(data), []
+    except ValidationError as exc:
+        return None, [_error_line(e) for e in exc.errors()]
+
+
+def _must(obj: T | None, what: str) -> T:
+    if obj is None:
+        raise NotFoundError(f"{what}을(를) 찾을 수 없습니다")
+    return obj
+
+
+def _error_line(e: Any) -> str:
+    where = ".".join(str(p) for p in e["loc"]) or "(전체)"
+    return f"{where}: {str(e['msg']).removeprefix('Value error, ')}"
+
+
+class ProjectView(BaseModel):
+    id: str
+    name: str
+    purpose: str
+    valuation_date: date
+    created_by: str
+    graph: list[dict[str, Any]]
+    locked: bool
+    documents: int
+    proposals: int
+    findings: int
+
+
+class ProjectService:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        gateway: Gateway | None = None,
+        transport: Any | None = None,
+    ) -> None:
+        self.settings = settings
+        if settings.database_url.startswith("sqlite:///"):
+            Path(settings.database_url.removeprefix("sqlite:///")).parent.mkdir(
+                parents=True, exist_ok=True
+            )
+        self.db = Database(settings.database_url)
+        self.blobs = BlobStore(settings.blob_dir)
+        self.audit = DbAuditLog(self.db)
+        if gateway is None and settings.llm_config:
+            gateway = Gateway(GatewayConfig.load(settings.llm_config), audit=self.audit)
+        if gateway is not None:
+            gateway.audit = self.audit  # LLM 호출도 같은 감사 체인에 남긴다
+        self.gateway = gateway
+        self.transport = transport
+
+    # ------------------------------------------------------------------ 사용자
+
+    def create_user(
+        self,
+        username: str,
+        display_name: str,
+        password: str,
+        roles: list[Role],
+        *,
+        by: User | None = None,
+    ) -> User:
+        with self.db.session() as s, s.begin():
+            has_users = s.scalars(select(UserRow).limit(1)).first() is not None
+            if has_users:
+                if by is None:
+                    raise AuthorizationError("관리자만 사용자를 만들 수 있습니다")
+                require(by, Role.ADMIN)
+            if s.scalars(select(UserRow).where(UserRow.username == username)).first():
+                raise ValueError(f"이미 있는 사용자입니다: {username}")
+            s.add(
+                UserRow(
+                    username=username,
+                    display_name=display_name,
+                    password_hash=hash_password(password),
+                    roles=[r.value for r in roles],
+                )
+            )
+        self.audit.append(
+            by.actor if by else "system:bootstrap",
+            "user.create",
+            None,
+            {"username": username, "roles": [r.value for r in roles]},
+        )
+        return User(username=username, display_name=display_name, roles=roles)
+
+    def authenticate(self, username: str, password: str) -> User | None:
+        with self.db.session() as s:
+            row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+        ok = row is not None and row.active and verify_password(password, row.password_hash)
+        self.audit.append(f"user:{username}", "auth.login" if ok else "auth.failed", None, {})
+        return self.get_user(username) if ok else None
+
+    def get_user(self, username: str) -> User:
+        with self.db.session() as s:
+            row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            if row is None or not row.active:
+                raise NotFoundError(f"사용자를 찾을 수 없습니다: {username}")
+            return User(
+                username=row.username,
+                display_name=row.display_name,
+                roles=[Role(r) for r in row.roles],
+            )
+
+    def has_users(self) -> bool:
+        with self.db.session() as s:
+            return s.scalars(select(UserRow).limit(1)).first() is not None
+
+    # ------------------------------------------------------------------ 프로젝트
+
+    def create_project(
+        self,
+        user: User,
+        name: str,
+        valuation_date: date,
+        purpose: str = "ip_collateral",
+        currency_unit: str = "백만원",
+    ) -> str:
+        require(user, Role.EVALUATOR)
+        pid = "prj_" + secrets.token_hex(6)
+        graph = ValuationGraph.for_purpose(purpose)
+        with self.db.session() as s, s.begin():
+            s.add(
+                ProjectRow(
+                    id=pid,
+                    name=name,
+                    purpose=purpose,
+                    valuation_date=valuation_date,
+                    created_by=user.username,
+                    graph=graph.dump(),
+                    input_draft=input_template(name, valuation_date, purpose, currency_unit),
+                    members=[user.username],
+                )
+            )
+        self.audit.append(user.actor, "project.create", pid, {"purpose": purpose})
+        return pid
+
+    def _row(self, s: Any, user: User, pid: str) -> ProjectRow:
+        row = s.get(ProjectRow, pid)
+        if row is None:
+            raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+        reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
+        if user.username not in row.members and not reviewers & set(user.roles):
+            raise AuthorizationError("이 프로젝트에 접근할 권한이 없습니다")
+        return row  # type: ignore[no-any-return]
+
+    def list_projects(self, user: User) -> list[ProjectView]:
+        with self.db.session() as s:
+            rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())))
+        views = []
+        for row in rows:
+            try:
+                views.append(self.project(user, row.id))
+            except AuthorizationError:
+                continue
+        return views
+
+    def project(self, user: User, pid: str) -> ProjectView:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            counts = {
+                kind: len(
+                    list(
+                        s.scalars(
+                            select(RecordRow.id).where(
+                                RecordRow.project_id == pid, RecordRow.kind == kind
+                            )
+                        )
+                    )
+                )
+                for kind in ("proposal", "finding")
+            }
+            docs = len(list(s.scalars(select(DocumentRow.id).where(DocumentRow.project_id == pid))))
+            graph = ValuationGraph.for_purpose(row.purpose, row.graph)
+            return ProjectView(
+                id=row.id,
+                name=row.name,
+                purpose=row.purpose,
+                valuation_date=row.valuation_date,
+                created_by=row.created_by,
+                graph=graph.summary(),
+                locked=graph.locked,
+                documents=docs,
+                proposals=counts["proposal"],
+                findings=counts["finding"],
+            )
+
+    def _graph_update(
+        self,
+        s: Any,
+        row: ProjectRow,
+        node: str,
+        status: NodeStatus,
+        user: User,
+        note: str | None = None,
+    ) -> None:
+        graph = ValuationGraph.for_purpose(row.purpose, row.graph)
+        stale = graph.mark(node, status, by=user.username, note=note)
+        row.graph = graph.dump()
+        self.audit.append(
+            user.actor,
+            "graph.update",
+            row.id,
+            {"node": node, "status": status.value, "stale": stale},
+        )
+
+    def _graph(self, row: ProjectRow) -> ValuationGraph:
+        return ValuationGraph.for_purpose(row.purpose, row.graph)
+
+    # ------------------------------------------------------------------ 문서
+
+    def upload(
+        self, user: User, pid: str, filename: str, data: bytes, data_class: DataClass = DataClass.C3
+    ) -> Document:
+        require(user, Role.EVALUATOR)
+        doc = ingest(data, filename, data_class=data_class)
+        key = self.blobs.put(data, namespace=pid)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가에는 문서를 추가할 수 없습니다")
+            s.add(
+                DocumentRow(
+                    project_id=pid,
+                    doc_id=doc.id,
+                    filename=filename,
+                    blob_key=key,
+                    parsed=doc.model_dump(mode="json"),
+                    uploaded_by=user.username,
+                )
+            )
+            terms = ConfidentialTerms(row.confidential_terms)
+            terms.add(*ConfidentialTerms.from_documents([doc]).terms)
+            row.confidential_terms = terms.terms
+            self._graph_update(s, row, "documents", NodeStatus.DONE, user, filename)
+        self.audit.append(
+            user.actor,
+            "document.upload",
+            pid,
+            {
+                "document_id": doc.id,
+                "sha256": doc.sha256,
+                "type": doc.doc_type.value,
+                "data_class": doc.data_class.value,
+                "warnings": len(doc.warnings),
+            },
+        )
+        return doc
+
+    def documents(self, user: User, pid: str) -> list[Document]:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            rows = s.scalars(
+                select(DocumentRow).where(DocumentRow.project_id == pid).order_by(DocumentRow.id)
+            )
+            return [Document.model_validate(r.parsed) for r in rows]
+
+    def terms(self, user: User, pid: str) -> list[str]:
+        with self.db.session() as s:
+            return list(self._row(s, user, pid).confidential_terms)
+
+    def set_terms(self, user: User, pid: str, terms: list[str]) -> list[str]:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            row.confidential_terms = ConfidentialTerms(terms).terms
+            result = row.confidential_terms
+        self.audit.append(user.actor, "terms.update", pid, {"count": len(result)})
+        return result
+
+    # ------------------------------------------------------------------ 분석
+
+    def _records(self, s: Any, pid: str, kind: str) -> list[dict[str, Any]]:
+        rows = s.scalars(
+            select(RecordRow)
+            .where(RecordRow.project_id == pid, RecordRow.kind == kind)
+            .order_by(RecordRow.id)
+        )
+        return [r.data for r in rows]
+
+    def proposals(self, user: User, pid: str) -> list[Proposal]:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            return [Proposal.model_validate(d) for d in self._records(s, pid, "proposal")]
+
+    def findings(self, user: User, pid: str) -> list[Finding]:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            return [Finding.model_validate(d) for d in self._records(s, pid, "finding")]
+
+    def evidence(self, user: User, pid: str) -> dict[str, Evidence]:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            items = [Evidence.model_validate(d) for d in self._records(s, pid, "evidence")]
+        return {e.id: e for e in items}
+
+    def _context(self, user: User, pid: str) -> AgentContext:
+        docs = self.documents(user, pid)
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            terms = ConfidentialTerms(row.confidential_terms)
+        ctx = AgentContext.create(
+            pid,
+            docs,
+            policy=self.settings.egress_policy(),
+            terms=terms,
+            audit=self.audit,
+            transport=self.transport,
+        )
+        ctx.evidence = self.evidence(user, pid)
+        ctx.proposals = self.proposals(user, pid)
+        ctx.findings = self.findings(user, pid)
+        return ctx
+
+    def run_analysis(self, user: User, pid: str, agents: list[str] | None = None) -> int:
+        require(user, Role.EVALUATOR)
+        agents = agents or list(ANALYSIS_ORDER)
+        unknown = [a for a in agents if a not in AGENT_NODES]
+        if unknown:
+            raise ValueError(f"알 수 없는 에이전트: {unknown}")
+        return self.enqueue(user, pid, "analysis", {"agents": agents})
+
+    def _do_analysis(self, user: User, pid: str, agents: list[str]) -> dict[str, Any]:
+        if self.gateway is None:
+            raise StateError("LLM 게이트웨이가 설정되지 않았습니다 (TVE_LLM_CONFIG)")
+        ctx = self._context(user, pid)
+        before = {
+            "evidence": set(ctx.evidence),
+            "proposal": {p.id for p in ctx.proposals},
+            "finding": {f.id for f in ctx.findings},
+        }
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            for a in agents:
+                self._graph_update(s, row, AGENT_NODES[a], NodeStatus.RUNNING, user)
+        runs = run_analysis(self.gateway, ctx, agents)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            for e in ctx.evidence.values():
+                if e.id not in before["evidence"]:
+                    s.add(
+                        RecordRow(
+                            project_id=pid,
+                            kind="evidence",
+                            record_id=e.id,
+                            data=e.model_dump(mode="json"),
+                        )
+                    )
+            for p in ctx.proposals:
+                if p.id not in before["proposal"]:
+                    s.add(
+                        RecordRow(
+                            project_id=pid,
+                            kind="proposal",
+                            record_id=p.id,
+                            data=p.model_dump(mode="json"),
+                        )
+                    )
+                else:
+                    self._save_record(
+                        s, pid, "proposal", p.id, p.model_dump(mode="json")
+                    )  # superseded 등
+            for f in ctx.findings:
+                if f.id not in before["finding"]:
+                    s.add(
+                        RecordRow(
+                            project_id=pid,
+                            kind="finding",
+                            record_id=f.id,
+                            data=f.model_dump(mode="json"),
+                        )
+                    )
+            for run in runs:
+                status = (
+                    NodeStatus.DONE
+                    if run.stop_reason in ("end_turn", "max_turns")
+                    else NodeStatus.FAILED
+                )
+                self._graph_update(
+                    s, row, AGENT_NODES[run.agent], status, user, f"제안 {len(run.proposal_ids)}건"
+                )
+        return {"runs": [r.model_dump(mode="json") for r in runs]}
+
+    def _save_record(
+        self, s: Any, pid: str, kind: str, record_id: str, data: dict[str, Any]
+    ) -> None:
+        row = s.scalars(
+            select(RecordRow).where(
+                RecordRow.project_id == pid,
+                RecordRow.kind == kind,
+                RecordRow.record_id == record_id,
+            )
+        ).first()
+        if row is None:
+            raise NotFoundError(f"{kind} {record_id}")
+        row.data = data
+        row.updated_at = now()
+
+    # ------------------------------------------------------------------ 제안·입력
+
+    def decide(
+        self, user: User, pid: str, proposal_id: str, accept: bool, note: str | None = None
+    ) -> Proposal:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            data = next(
+                (d for d in self._records(s, pid, "proposal") if d["id"] == proposal_id), None
+            )
+            if data is None:
+                raise NotFoundError(f"제안을 찾을 수 없습니다: {proposal_id}")
+            proposal = Proposal.model_validate(data)
+            if proposal.status not in ("proposed", "accepted", "rejected"):
+                raise StateError(f"'{proposal.status}' 상태의 제안은 결정할 수 없습니다")
+            proposal.status = "accepted" if accept else "rejected"
+            self._save_record(s, pid, "proposal", proposal_id, proposal.model_dump(mode="json"))
+            if accept:
+                row.input_draft = apply_proposals(row.input_draft, [proposal])
+                self._unconfirm(s, row, user, "제안 수용")
+        self.audit.append(
+            user.actor,
+            "proposal.accept" if accept else "proposal.reject",
+            pid,
+            {"proposal_id": proposal_id, "key": proposal.key, "note": note},
+        )
+        return proposal
+
+    def _unconfirm(self, s: Any, row: ProjectRow, user: User, reason: str) -> None:
+        graph = self._graph(row)
+        if graph.status("parameters") == NodeStatus.CONFIRMED:
+            graph.state["parameters"].status = NodeStatus.STALE
+            graph.state["parameters"].note = reason
+            graph.invalidate_downstream("parameters")
+            row.graph = graph.dump()
+            row.confirmed_input = None
+            self.audit.append(
+                user.actor,
+                "graph.update",
+                row.id,
+                {"node": "parameters", "status": "stale", "reason": reason},
+            )
+
+    def input_draft(self, user: User, pid: str) -> tuple[dict[str, Any], list[str]]:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            draft = dict(row.input_draft)
+        _, errors = validation_errors(draft)
+        return draft, errors
+
+    def set_input(self, user: User, pid: str, data: dict[str, Any]) -> list[str]:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            data = jsonable(data)
+            row.input_draft = data
+            self._unconfirm(s, row, user, "입력 수정")
+        _, errors = validation_errors(data)
+        self.audit.append(user.actor, "input.update", pid, {"valid": not errors})
+        return errors
+
+    def confirm_parameters(self, user: User, pid: str) -> ValuationInput:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            inp, errors = validation_errors(row.input_draft)
+            if inp is None:
+                raise StateError("입력이 완성되지 않았습니다: " + "; ".join(errors[:5]))
+            row.confirmed_input = inp.model_dump(mode="json")
+            self._graph_update(s, row, "parameters", NodeStatus.CONFIRMED, user)
+        return inp
+
+    # ------------------------------------------------------------------ 가치 산정
+
+    def run_valuation(self, user: User, pid: str) -> ValuationResult:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if (
+                row.confirmed_input is None
+                or self._graph(row).status("parameters") != NodeStatus.CONFIRMED
+            ):
+                raise StateError("파라미터를 먼저 확정하세요")
+            inp = ValuationInput.model_validate(row.confirmed_input)
+            evaluation = evaluate_full(inp)
+            s.add(
+                ValuationRow(
+                    project_id=pid,
+                    input=row.confirmed_input,
+                    result=evaluation.result.model_dump(mode="json"),
+                    created_by=user.username,
+                )
+            )
+            self._graph_update(
+                s,
+                row,
+                "valuation",
+                NodeStatus.DONE,
+                user,
+                f"기술가치 {evaluation.result.tech_value:,.1f}",
+            )
+        return evaluation.result
+
+    def latest_valuation(
+        self, user: User, pid: str
+    ) -> tuple[int, ValuationInput, ValuationResult] | None:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            v = s.scalars(
+                select(ValuationRow)
+                .where(ValuationRow.project_id == pid)
+                .order_by(ValuationRow.id.desc())
+            ).first()
+            if v is None:
+                return None
+            return (
+                v.id,
+                ValuationInput.model_validate(v.input),
+                ValuationResult.model_validate(v.result),
+            )
+
+    # ------------------------------------------------------------------ 보고서
+
+    def _spec(self, purpose: str) -> ReportSpec:
+        return ReportSpec.builtin(REPORT_SPECS.get(purpose, "ip_collateral"))
+
+    def build_report(self, user: User, pid: str) -> tuple[ReportDraft, QaReport]:
+        require(user, Role.EVALUATOR)
+        latest = self.latest_valuation(user, pid)
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            graph = self._graph(row)
+            purpose = row.purpose
+        if latest is None or graph.status("valuation") != NodeStatus.DONE:
+            raise StateError("가치 산정을 먼저 실행하세요")
+        vid, inp, result = latest
+        spec = self._spec(purpose)
+        draft = build_report(
+            spec,
+            inp,
+            result,
+            findings=self.findings(user, pid),
+            evidence=self.evidence(user, pid).values(),
+            gateway=self.gateway,
+            project_id=pid,
+            report_id=f"rpt_{secrets.token_hex(4)}",
+        )
+        qa = check_report(draft, spec, inp, result)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            s.add(
+                ReportRow(
+                    project_id=pid,
+                    valuation_id=vid,
+                    draft=draft.model_dump(mode="json"),
+                    qa=qa.model_dump(mode="json"),
+                )
+            )
+            self._graph_update(s, row, "report", NodeStatus.DONE, user)
+            self._graph_update(
+                s,
+                row,
+                "qa",
+                NodeStatus.DONE if qa.passed else NodeStatus.FAILED,
+                user,
+                f"오류 {len(qa.errors)} · 경고 {len(qa.warnings)}",
+            )
+        return draft, qa
+
+    def latest_report(self, user: User, pid: str) -> tuple[int, ReportDraft, QaReport] | None:
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            r = s.scalars(
+                select(ReportRow).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
+            ).first()
+            if r is None:
+                return None
+            return r.id, ReportDraft.model_validate(r.draft), QaReport.model_validate(r.qa)
+
+    def _save_report(self, user: User, pid: str, report_id: int, draft: ReportDraft) -> QaReport:
+        latest = self.latest_valuation(user, pid)
+        assert latest is not None
+        _, inp, result = latest
+        with self.db.session() as s:
+            purpose = self._row(s, user, pid).purpose
+        qa = check_report(draft, self._spec(purpose), inp, result)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            rep = _must(s.get(ReportRow, report_id), "보고서")
+            rep.draft = draft.model_dump(mode="json")
+            rep.qa = qa.model_dump(mode="json")
+            self._graph_update(
+                s,
+                row,
+                "qa",
+                NodeStatus.DONE if qa.passed else NodeStatus.FAILED,
+                user,
+                f"오류 {len(qa.errors)} · 경고 {len(qa.warnings)}",
+            )
+        return qa
+
+    def edit_sentence(self, user: User, pid: str, sentence_id: str, text: str) -> QaReport:
+        require(user, Role.EVALUATOR)
+        rid, draft, _ = self._require_report(user, pid)
+        for section, sentence in draft.sentences():
+            if sentence.id == sentence_id:
+                if sentence.clause:
+                    raise StateError("필수 문구는 수정할 수 없습니다")
+                sentence.text = text
+                sentence.origin = "evaluator"
+                section.approved = False
+                break
+        else:
+            raise NotFoundError(f"문장을 찾을 수 없습니다: {sentence_id}")
+        self.audit.append(user.actor, "report.edit", pid, {"sentence_id": sentence_id})
+        return self._save_report(user, pid, rid, draft)
+
+    def add_sentence(
+        self,
+        user: User,
+        pid: str,
+        section_id: str,
+        text: str,
+        evidence_ids: list[str] | None = None,
+    ) -> QaReport:
+        require(user, Role.EVALUATOR)
+        rid, draft, _ = self._require_report(user, pid)
+        section = draft.section(section_id)
+        known = self.evidence(user, pid)
+        cited = [e for e in (evidence_ids or []) if e in known]
+        for e in cited:
+            draft.evidence[e] = known[e]
+        section.sentences.append(
+            Sentence(
+                id=f"e{secrets.token_hex(3)}", text=text, evidence_ids=cited, origin="evaluator"
+            )
+        )
+        section.approved = False
+        self.audit.append(user.actor, "report.add_sentence", pid, {"section": section_id})
+        return self._save_report(user, pid, rid, draft)
+
+    def approve_section(self, user: User, pid: str, section_id: str) -> QaReport:
+        require(user, Role.EVALUATOR)
+        rid, draft, _ = self._require_report(user, pid)
+        draft.section(section_id).approved = True
+        self.audit.append(user.actor, "report.approve_section", pid, {"section": section_id})
+        return self._save_report(user, pid, rid, draft)
+
+    def _require_report(self, user: User, pid: str) -> tuple[int, ReportDraft, QaReport]:
+        rep = self.latest_report(user, pid)
+        if rep is None:
+            raise StateError("보고서 초안이 없습니다")
+        with self.db.session() as s:
+            if self._graph(self._row(s, user, pid)).locked:
+                raise StateError("발행된 보고서는 바꿀 수 없습니다")
+        return rep
+
+    # ------------------------------------------------------------------ 게이트·발행
+
+    def pass_gate(self, user: User, pid: str, gate: Literal["review", "approval"]) -> None:
+        role = Role.REVIEWER if gate == "review" else Role.APPROVER
+        require(user, role)
+        rep = self._require_report(user, pid)
+        _, draft, _ = rep
+        latest = self.latest_valuation(user, pid)
+        assert latest is not None
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            if user.username == row.created_by:
+                raise AuthorizationError("평가를 작성한 사람은 검토·승인할 수 없습니다 (직무 분리)")
+            purpose = row.purpose
+        qa = check_report(
+            draft, self._spec(purpose), latest[1], latest[2], for_issue=gate == "approval"
+        )
+        if not qa.passed:
+            raise StateError(
+                f"QA 오류 {len(qa.errors)}건이 남아 있습니다: "
+                + "; ".join(i.code for i in qa.errors)
+            )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            self._graph_update(s, row, gate, NodeStatus.CONFIRMED, user)
+
+    def issue(self, user: User, pid: str) -> ReportDraft:
+        require(user, Role.APPROVER)
+        rid, draft, _ = self._require_report(user, pid)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            draft.status = "issued"
+            rep = _must(s.get(ReportRow, rid), "보고서")
+            rep.draft = draft.model_dump(mode="json")
+            self._graph_update(s, row, "issued", NodeStatus.DONE, user, draft.id)
+        self.audit.append(
+            user.actor, "report.issue", pid, {"report_id": draft.id, "tech_value": draft.tech_value}
+        )
+        return draft
+
+    # ------------------------------------------------------------------ 내보내기
+
+    def report_docx(self, user: User, pid: str) -> bytes:
+        rep = self.latest_report(user, pid)
+        latest = self.latest_valuation(user, pid)
+        if rep is None or latest is None:
+            raise StateError("보고서 초안이 없습니다")
+        _, draft, _ = rep
+        _, inp, result = latest
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = render_docx(
+                draft, self._spec(inp.meta.purpose.value), inp, result, Path(tmp) / "r.docx"
+            )
+            data = path.read_bytes()
+        self.audit.append(
+            user.actor, "export.report", pid, {"report_id": draft.id, "status": draft.status}
+        )
+        return data
+
+    def model_xlsx(self, user: User, pid: str) -> bytes:
+        latest = self.latest_valuation(user, pid)
+        if latest is None:
+            raise StateError("가치 산정 결과가 없습니다")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = export_xlsx(evaluate_full(latest[1]), Path(tmp) / "m.xlsx")
+            data = path.read_bytes()
+        self.audit.append(user.actor, "export.model", pid, {})
+        return data
+
+    def audit_events(self, user: User, pid: str | None = None) -> list[dict[str, Any]]:
+        if pid is None:
+            require(user, Role.AUDITOR)
+        else:
+            with self.db.session() as s:
+                self._row(s, user, pid)
+        return [e.model_dump(mode="json") for e in self.audit.query(pid)]
+
+    # ------------------------------------------------------------------ 작업 큐
+
+    def enqueue(self, user: User, pid: str, kind: str, payload: dict[str, Any]) -> int:
+        with self.db.session() as s, s.begin():
+            self._row(s, user, pid)
+            job = JobRow(project_id=pid, kind=kind, payload=payload, requested_by=user.username)
+            s.add(job)
+            s.flush()
+            job_id = job.id
+        self.audit.append(user.actor, "job.enqueue", pid, {"job_id": job_id, "kind": kind})
+        if self.settings.inline_jobs:
+            self.process(job_id)
+        return job_id
+
+    def process_next(self) -> int | None:
+        with self.db.session() as s:
+            job = s.scalars(
+                select(JobRow).where(JobRow.status == "queued").order_by(JobRow.id).limit(1)
+            ).first()
+            job_id = job.id if job else None
+        if job_id is not None:
+            self.process(job_id)
+        return job_id
+
+    def process(self, job_id: int) -> None:
+        with self.db.session() as s, s.begin():
+            job = s.get(JobRow, job_id)
+            if job is None or job.status != "queued":
+                return
+            job.status = "running"
+            kind, pid, payload, username = (
+                job.kind,
+                job.project_id,
+                dict(job.payload),
+                job.requested_by,
+            )
+        user = self.get_user(username)
+        try:
+            if kind != "analysis":
+                raise ValueError(f"알 수 없는 작업: {kind}")
+            result = self._do_analysis(user, pid, payload["agents"])
+            status, error = "done", None
+        except Exception as exc:  # 작업 실패는 기록하고 그래프에 반영한다
+            result, status, error = None, "failed", f"{type(exc).__name__}: {exc}"
+            with self.db.session() as s, s.begin():
+                row = _must(s.get(ProjectRow, pid), "프로젝트")
+                graph = self._graph(row)
+                for agent in payload.get("agents", []):
+                    node = AGENT_NODES.get(agent)
+                    if node and graph.status(node) not in (NodeStatus.DONE, NodeStatus.CONFIRMED):
+                        graph.state[node].status = NodeStatus.FAILED
+                        graph.state[node].note = error[:200]
+                row.graph = graph.dump()
+        with self.db.session() as s, s.begin():
+            job = _must(s.get(JobRow, job_id), "작업")
+            job.status, job.error, job.result, job.finished_at = status, error, result, now()
+        self.audit.append("system:worker", f"job.{status}", pid, {"job_id": job_id, "kind": kind})
+
+    def job(self, user: User, job_id: int) -> dict[str, Any]:
+        with self.db.session() as s:
+            job = s.get(JobRow, job_id)
+            if job is None:
+                raise NotFoundError(f"작업을 찾을 수 없습니다: {job_id}")
+            self._row(s, user, job.project_id)
+            return {
+                "id": job.id,
+                "kind": job.kind,
+                "status": job.status,
+                "error": job.error,
+                "result": json.loads(json.dumps(job.result)) if job.result else None,
+            }
+
+    def qa_blockers(self, qa: QaReport) -> list[str]:
+        return [i.code for i in qa.issues if i.severity == Severity.ERROR]

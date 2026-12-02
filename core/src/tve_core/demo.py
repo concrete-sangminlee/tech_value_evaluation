@@ -1,0 +1,119 @@
+"""로컬 시연용 데이터: 계정 4개와 예시 평가 1건 (LLM 없이 가치 산정·보고서까지).
+
+    export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs
+    python -m tve_core.demo
+    uvicorn tve_core.web.app:create_app --factory
+
+시연 계정의 비밀번호는 고정값이므로 시연 환경에서만 쓴다.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import date
+from importlib import resources
+from typing import Any
+
+import yaml
+
+from .auth import Role
+from .service import ProjectService, Settings
+
+DEMO_PASSWORD = "demo-password-1"
+USERS = [
+    ("admin", "관리자", [Role.ADMIN, Role.AUDITOR]),
+    ("evaluator", "김평가", [Role.EVALUATOR]),
+    ("reviewer", "이검토", [Role.REVIEWER]),
+    ("approver", "박승인", [Role.APPROVER]),
+]
+
+
+def _docx(title: str, paragraphs: list[str]) -> bytes:
+    import docx
+
+    d = docx.Document()
+    d.add_heading(title, level=1)
+    for p in paragraphs:
+        d.add_paragraph(p)
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+def _xlsx(rows: list[list[Any]]) -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "손익계산서"
+    for r in rows:
+        ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def example_input() -> dict[str, Any]:
+    text = (resources.files("tve_core") / "demo_input.yaml").read_text(encoding="utf-8")
+    data: dict[str, Any] = yaml.safe_load(text)
+    return data
+
+
+def seed(service: ProjectService) -> str:
+    admin = None
+    for username, name, roles in USERS:
+        user = service.create_user(username, name, DEMO_PASSWORD, roles, by=admin)
+        admin = admin or user
+    evaluator = service.get_user("evaluator")
+    pid = service.create_project(evaluator, "예시: 가상 소재 기술 IP 담보 평가", date(2026, 12, 31))
+    service.upload(
+        evaluator,
+        pid,
+        "재무제표.xlsx",
+        _xlsx(
+            [
+                ["손익계산서"],
+                ["(단위: 백만원)"],
+                ["과목", "2026", "2025"],
+                ["매출액", 1200, 950],
+                ["매출원가", 744, 600],
+                ["판매비와관리비", 240, 200],
+                ["감가상각비", 48, 40],
+                ["영업이익", 216, 150],
+            ]
+        ),
+    )
+    service.upload(
+        evaluator,
+        pid,
+        "기술설명서.docx",
+        _docx(
+            "기술설명서",
+            [
+                "회사명: 가상소재",
+                "본 기술은 황화물계 고체전해질을 400도 이하 저온에서 합성하는 공정이다.",
+                "기존 고온 공정 대비 에너지 사용량을 30% 줄인다.",
+            ],
+        ),
+    )
+    service.set_input(evaluator, pid, example_input())
+    service.confirm_parameters(evaluator, pid)
+    service.run_valuation(evaluator, pid)
+    service.build_report(evaluator, pid)
+    return pid
+
+
+def main() -> int:
+    service = ProjectService(Settings.from_env())
+    if service.has_users():
+        print("이미 데이터가 있습니다. 빈 데이터베이스에서 실행하세요")
+        return 1
+    pid = seed(service)
+    print(f"시연 프로젝트: {pid}")
+    print(f"계정: {', '.join(u for u, _, _ in USERS)} / 비밀번호 {DEMO_PASSWORD}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

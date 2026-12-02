@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>평가 프로젝트</h1>
+{% if user.has('evaluator') %}
+<section class="card">
+  <h2>새 평가</h2>
+  <form method="post" action="/projects" class="grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>평가명<input type="text" name="name" required placeholder="예: ○○ 기술 IP 담보 평가"></label>
+    <label>평가기준일<input type="date" name="valuation_date" value="{{ today }}" required></label>
+    <div><button>만들기 (IP 담보)</button></div>
+  </form>
+</section>
+{% endif %}
+<section class="card">
+  <table>
+    <tr><th>평가명</th><th>기준일</th><th>작성자</th><th>진행</th><th>문서·제안</th></tr>
+    {% for p in projects %}
+    {% set done = p.graph | selectattr('status', 'in', ['done', 'confirmed']) | list | length %}
+    <tr>
+      <td><a href="/projects/{{ p.id }}">{{ p.name }}</a>{% if p.locked %} <span class="chip s-done">발행</span>{% endif %}</td>
+      <td>{{ p.valuation_date }}</td><td>{{ p.created_by }}</td>
+      <td>{{ done }} / {{ p.graph | length }}</td>
+      <td>{{ p.documents }} · {{ p.proposals }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">평가가 없습니다</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endblock %}

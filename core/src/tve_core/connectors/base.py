@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
-from ..audit import AuditLog, canonical_json
+from ..audit import AuditLog, AuditSink, canonical_json
 from ..confidential import ConfidentialTerms
 
 ACTOR = "system:egress"
@@ -65,13 +65,13 @@ class EgressProxy:
         policy: EgressPolicy,
         terms: ConfidentialTerms | None = None,
         *,
-        audit: AuditLog | None = None,
+        audit: AuditSink | None = None,
         transport: Any | None = None,
         project_id: str | None = None,
     ) -> None:
         self.policy = policy
         self.terms = terms or ConfidentialTerms()
-        self.audit = audit or AuditLog()
+        self.audit: AuditSink = audit or AuditLog()
         self.transport = transport
         self.project_id = project_id
         self.snapshots: dict[str, ExternalSnapshot] = {}

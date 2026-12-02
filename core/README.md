@@ -16,6 +16,11 @@
 | `connectors` | 외부 연동 프록시(허용 목록·기밀어 차단·키 가림·스냅샷·폐쇄망 차단), 웹 조회, OpenDART·KIPRIS Plus·KOSIS·ECOS 커넥터 | M4 |
 | `agents` | 에이전트 실행 루프, 도구, 제안·발견 모델, 에이전트 4종(자료 추출·특허·시장·재무), 에이전트 eval | M4 |
 | `reports` | 보고서 사양(YAML), 문장·표 초안(LLM 또는 분석 문장), 자리표시자, DOCX 렌더링, QA 검사기 | M5 |
+| `graph` | 평가 그래프: 단계 상태, 순서 강제, 하위 단계 무효화, 게이트, 발행 후 잠금 | M6 |
+| `storage` | SQLAlchemy 저장소(운영 PostgreSQL, 개발 SQLite), DB 감사 로그(해시 체인), 원문 파일 저장소 | M6 |
+| `auth` | 로컬 계정(scrypt), 역할 5종, 직무 분리 | M6 |
+| `service` | 프로젝트 생성 → 문서 → 분석 → 제안 결정 → 입력 확정 → 가치 산정 → 보고서·QA → 검토·승인 → 발행, 작업 큐 | M6 |
+| `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션 | M6 |
 
 ## 개발
 
@@ -123,3 +128,24 @@ render_docx(draft, spec, inp, result, "report.docx")
 - **QA 오류**: 자리표시자 미해결, 근거 없는 숫자, 근거 누락·미확인·미검증, 필수 섹션·문구 누락, 현금흐름표 합계 불일치, 초안 이후 입력 변경, 검증 상태 표 누락, 예시 기준표 사용
 - **QA 경고**: 근거가 모두 C등급, 원문 확인 전 산식, 낙관적 가정(매출 성장률·점유율 배수·기여도), 평가자 검토 전 섹션(발행 시에는 오류)
 - 보고서 양식은 기관 양식을 확인하기 전의 일반 관행 기준 초안이다. 기관 양식은 같은 형식의 사양 YAML로 바꿔 끼운다.
+
+## 워크벤치 실행
+
+```bash
+cd core
+export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs TVE_SECRET_KEY=change-me
+.venv/bin/python -m tve_core.demo          # 시연 계정 4개와 예시 평가 1건 (LLM 없이)
+.venv/bin/uvicorn tve_core.web.app:create_app --factory --port 8000
+```
+
+| 환경 변수 | 설명 | 기본값 |
+|---|---|---|
+| `TVE_DATABASE_URL` | SQLAlchemy URL (운영: `postgresql+psycopg://…`) | `sqlite:///./tve-data/tve.db` |
+| `TVE_BLOB_DIR` | 원문 파일 저장 경로 | `./tve-data/blobs` |
+| `TVE_SECRET_KEY` | 세션 서명 키 (운영에서는 반드시 지정) | 실행마다 무작위 |
+| `TVE_LLM_CONFIG` | LLM 게이트웨이 설정 파일 ([config/](config/)). 없으면 AI 분석 비활성 | 없음 |
+| `TVE_PROFILE` | 보안 프로파일 S·P·A. A는 외부 조회를 끈다 | `S` |
+| `TVE_ALLOWED_HOSTS` | 외부 조회 허용 호스트 (쉼표 구분) | 공공 데이터 API 4종 |
+| `TVE_INLINE_JOBS` | `0`이면 분석 작업을 큐에 넣고 `python -m tve_core.worker`가 처리 | `1` |
+
+처음 접속하면 관리자 계정을 만드는 화면이 나온다. 관리자가 평가자·검토자·승인자를 만든다. 평가를 작성한 사람은 그 평가를 검토·승인할 수 없다.
