@@ -1,0 +1,91 @@
+# 예시 입력: 가상의 소재 기술에 대한 IP 담보 목적 평가
+#
+# 모든 숫자는 엔진 사용법을 보여 주기 위한 예시값이다. 실제 기준표(산업기술요소, TCT 지수,
+# 업종별 할인율)나 실제 기업 자료가 아니다.
+#
+#   tve-engine run examples/ip_collateral_example.yaml --xlsx out.xlsx
+
+meta:
+  name: "예시: 가상 소재 기술 IP 담보 평가"
+  valuation_date: 2026-12-31
+  currency_unit: 백만원
+  methodology: kr-guide-2021
+  purpose: ip_collateral
+
+economic_life:
+  method: tct_adjusted
+  tct:
+    q1: 6.0
+    median: 8.0
+    q3: 11.0
+    ipc: H01M
+    source: "예시값 (KISTI TCT 지수 아님)"
+  # 기술수명 영향요인 10개, 1~5점 (3점 = 중립)
+  factor_scores: [4, 3, 4, 3, 2, 4, 3, 3, 4, 3]
+  rounding: prorate
+
+revenue:
+  method: market_share
+  base_year_revenue: 1200
+  market_size: [40000, 46000, 52000, 58000, 63000, 67000, 70000, 72000, 73000]
+  market_share: [0.035, 0.040, 0.045, 0.050, 0.052, 0.054, 0.055, 0.055, 0.055]
+  source: "예시값"
+
+operating:
+  cogs_ratio: 0.62
+  sga_ratio: [0.20, 0.18, 0.16, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15]
+  depreciation_ratio: 0.04
+  capex_ratio: 0.045
+  nwc_ratio: 0.18
+  source: "예시값"
+
+tax:
+  method: progressive
+  table: kr-corporate-tax-2023
+
+contribution:
+  industry_factor:
+    max_intangible_ratio: 0.62
+    avg_tech_asset_ratio: 0.71
+    industry_code: "C28 (예시)"
+    source: "예시값 (실무가이드 기준표 아님)"
+  tech_share: 0.85
+  tech_share_source: "예시값"
+  tech_strength:
+    technical_scores: [4, 4, 3, 4, 3, 4, 3, 3, 4, 3]
+    business_scores: [3, 3, 4, 3, 3, 3, 4, 3, 3, 3]
+
+discount_rate:
+  method: wacc_buildup
+  buildup:
+    risk_free_rate: 0.029
+    beta: 1.15
+    market_risk_premium: 0.07
+    size_premium: 0.035
+    tech_risk_premium: 0.045
+    tech_risk_scores: [3, 4, 3, 3, 4, 3, 3, 4, 3, 3]
+    base_cost_of_debt: 0.042
+    company_size: small
+    debt_ratio: 0.3
+    marginal_tax_rate: 0.209
+    source: "예시값"
+
+discounting:
+  convention: end_of_year
+
+sensitivity: {}
+
+scenarios:
+  - name: 보수
+    description: 점유율 정체, 기술사업화 위험프리미엄 상향
+    overrides:
+      revenue:
+        market_share: [0.035, 0.038, 0.040, 0.042, 0.043, 0.044, 0.044, 0.044, 0.044]
+      discount_rate:
+        buildup:
+          tech_risk_premium: 0.06
+  - name: 낙관
+    description: 점유율 확대
+    overrides:
+      revenue:
+        market_share: [0.035, 0.042, 0.050, 0.057, 0.060, 0.062, 0.063, 0.063, 0.063]

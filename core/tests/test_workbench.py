@@ -1,0 +1,331 @@
+"""워크벤치 통합 테스트: 웹 화면으로 평가 1건을 처음부터 발행까지 진행한다."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from tve_engine.io import read_document
+
+from tve_core.agents.proposals import apply_proposals
+from tve_core.auth import Role
+from tve_core.llm import (
+    BackendConfig,
+    FakeBackend,
+    Gateway,
+    GatewayConfig,
+    LlmRequest,
+    LlmResponse,
+    RoutingConfig,
+    Tier,
+    ToolResult,
+)
+from tve_core.security import DataClass
+from tve_core.service import ProjectService, Settings
+from tve_core.web.app import create_app
+
+from .builders import INCOME_STATEMENT_ROWS, make_docx, make_pdf, make_xlsx
+from .conftest_engine import EXAMPLE
+
+PASSWORD = "correct-horse-1"
+
+
+def _fake_gateway() -> tuple[Gateway, FakeBackend]:
+    cfg = BackendConfig(
+        name="fake",
+        kind="fake",
+        max_data_class=DataClass.C3,
+        models={Tier.LIGHT: "l", Tier.STANDARD: "s", Tier.HEAVY: "h"},
+    )
+    fake = FakeBackend(cfg)
+
+    def propose(key: str) -> Any:
+        def responder(request: LlmRequest) -> LlmResponse:
+            for message in reversed(request.messages):
+                for part in message.parts:
+                    if isinstance(part, ToolResult) and "suggestions" in part.content:
+                        result = json.loads(part.content)
+                        s = next(x for x in result["suggestions"] if x["key"] == key)
+                        return fake.tool(
+                            "propose_parameter",
+                            {
+                                "key": key,
+                                "value": s["value"],
+                                "rationale": s["formula"],
+                                "citations": s["citations"],
+                                "confidence": "high",
+                            },
+                        )
+            raise AssertionError("extract_financials 결과가 없습니다")
+
+        return responder
+
+    fake.push(
+        fake.tool("extract_financials", {"target_unit": "백만원"}),
+        propose("operating.cogs_ratio"),
+        propose("revenue.base_year_revenue"),
+        "재무제표에서 두 항목을 제안했습니다.",
+    )
+    gateway = Gateway(
+        GatewayConfig(backends=[cfg], routing=RoutingConfig(preference=["fake"])),
+        backends={"fake": fake},
+    )
+    return gateway, fake
+
+
+@pytest.fixture
+def service(tmp_path: Path) -> ProjectService:
+    gateway, _ = _fake_gateway()
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path}/tve.db",
+        blob_dir=str(tmp_path / "blobs"),
+        secret_key="test-secret",
+        profile="A",
+    )
+    svc = ProjectService(settings, gateway=gateway)
+    return svc
+
+
+def _csrf(client: TestClient, path: str = "/login") -> str:
+    html = client.get(path).text
+    match = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert match, html[:300]
+    return match.group(1)
+
+
+def _login(client: TestClient, username: str) -> str:
+    client.post(
+        "/logout", data={"csrf": _csrf(client, "/login")}
+    ) if "tve_session" in client.cookies else None
+    token = _csrf(client, "/login")
+    r = client.post("/login", data={"csrf": token, "username": username, "password": PASSWORD})
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    return _csrf(client, "/")
+
+
+def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
+    client = TestClient(create_app(service), follow_redirects=False)
+
+    # 처음 설정 → 관리자 → 사용자 생성
+    assert client.get("/login").headers["location"] == "/setup"
+    token = _csrf(client, "/setup")
+    assert (
+        client.post(
+            "/setup",
+            data={
+                "csrf": token,
+                "username": "admin",
+                "display_name": "관리자",
+                "password": PASSWORD,
+            },
+        ).status_code
+        == 303
+    )
+    token = _login(client, "admin")
+    for name, role in [
+        ("kim", "evaluator"),
+        ("lee", "reviewer"),
+        ("park", "approver"),
+        ("choi", "evaluator"),
+    ]:
+        r = client.post(
+            "/admin/users",
+            data={
+                "csrf": token,
+                "username": name,
+                "display_name": name,
+                "password": PASSWORD,
+                "roles": [role],
+            },
+        )
+        assert r.status_code == 303
+
+    # 평가자: 프로젝트 생성, 문서 업로드
+    token = _login(client, "kim")
+    r = client.post(
+        "/projects",
+        data={"csrf": token, "name": "고체전해질 IP 담보", "valuation_date": "2026-12-31"},
+    )
+    pid = r.headers["location"].rsplit("/", 1)[-1]
+    for filename, data in [
+        ("재무제표.xlsx", make_xlsx({"손익계산서": INCOME_STATEMENT_ROWS})),
+        (
+            "시장자료.pdf",
+            make_pdf([["국내 고체전해질 시장 규모는 2025년 1,250억 원으로 추정된다."]]),
+        ),
+        (
+            "사업계획서.docx",
+            make_docx("사업계획서", ["회사명: 한빛소재", "2027년 매출 140억 원을 목표로 한다."]),
+        ),
+    ]:
+        assert (
+            client.post(
+                f"/projects/{pid}/documents", data={"csrf": token}, files={"file": (filename, data)}
+            ).status_code
+            == 303
+        )
+    page = client.get(f"/projects/{pid}").text
+    assert "재무제표.xlsx" in page and "한빛소재" in page  # 기밀어 자동 추출
+
+    # 다른 평가자는 접근할 수 없다
+    other = TestClient(create_app(service), follow_redirects=False)
+    _login(other, "choi")
+    assert other.get(f"/api/projects/{pid}").status_code == 403
+
+    # AI 분석 (자료 추출) → 제안 2건
+    assert (
+        client.post(
+            f"/projects/{pid}/analysis", data={"csrf": token, "agents": ["extraction"]}
+        ).status_code
+        == 303
+    )
+    proposals = client.get(f"/api/projects/{pid}/proposals").json()
+    assert {p["key"] for p in proposals} == {"operating.cogs_ratio", "revenue.base_year_revenue"}
+    assert all(
+        e["check"]["status"] in ("exact", "normalized") for p in proposals for e in p["evidence"]
+    )
+    for p in proposals:
+        assert (
+            client.post(
+                f"/projects/{pid}/proposals/{p['id']}/accept", data={"csrf": token}
+            ).status_code
+            == 303
+        )
+    draft = client.get(f"/api/projects/{pid}/input").json()
+    assert draft["input"]["operating"]["cogs_ratio"] == pytest.approx(0.6)
+    assert draft["errors"]  # 아직 미완성
+
+    # 나머지 입력은 평가자가 채운다 (예시 입력 + 수용된 제안)
+    example = read_document(EXAMPLE)
+    example["meta"]["name"] = "고체전해질 IP 담보"
+    accepted = [
+        p for p in service.proposals(service.get_user("kim"), pid) if p.status == "accepted"
+    ]
+    full = apply_proposals(example, accepted)
+    r = client.post(
+        f"/projects/{pid}/input",
+        data={"csrf": token, "input_yaml": yaml.safe_dump(full, allow_unicode=True)},
+    )
+    assert r.status_code == 303
+    assert client.get(f"/api/projects/{pid}/input").json()["errors"] == []
+    assert client.post(f"/projects/{pid}/confirm", data={"csrf": token}).status_code == 303
+    assert client.post(f"/projects/{pid}/valuation", data={"csrf": token}).status_code == 303
+    value = client.get(f"/api/projects/{pid}/valuation").json()["tech_value"]
+    assert value > 0
+
+    # 보고서 초안 → 분석이 없는 서술 섹션은 비어 있어 QA 오류 → 평가자가 채운다
+    assert client.post(f"/projects/{pid}/report", data={"csrf": token}).status_code == 303
+    rep = client.get(f"/api/projects/{pid}/report").json()
+    empty = {i["section_id"] for i in rep["qa"]["issues"] if i["code"] == "EMPTY_SECTION"}
+    assert empty
+    for section in empty:
+        client.post(
+            f"/projects/{pid}/report/sections/{section}/sentences",
+            data={"csrf": token, "text": "평가자가 확인한 내용을 기술한다."},
+        )
+    client.post(f"/projects/{pid}/report/sections/opinion/approve", data={"csrf": token})
+    rep = client.get(f"/api/projects/{pid}/report").json()
+    assert not [i for i in rep["qa"]["issues"] if i["severity"] == "error"], rep["qa"]["issues"]
+    assert "기술가치" in client.get(f"/projects/{pid}/report").text
+
+    # 직무 분리: 작성자는 검토할 수 없다 (역할도 없음 → 403)
+    r = client.post(f"/projects/{pid}/gates/review", data={"csrf": token})
+    assert r.status_code == 303 and "flash" not in r.headers.get("location", "")
+    # 검토자·승인자
+    reviewer = TestClient(create_app(service), follow_redirects=False)
+    t2 = _login(reviewer, "lee")
+    assert reviewer.post(f"/projects/{pid}/gates/review", data={"csrf": t2}).status_code == 303
+    approver = TestClient(create_app(service), follow_redirects=False)
+    t3 = _login(approver, "park")
+    assert approver.post(f"/projects/{pid}/gates/approval", data={"csrf": t3}).status_code == 303
+    assert approver.post(f"/projects/{pid}/issue", data={"csrf": t3}).status_code == 303
+    graph = {n["id"]: n["status"] for n in client.get(f"/api/projects/{pid}").json()["graph"]}
+    assert graph["review"] == "confirmed" and graph["issued"] == "done"
+
+    # 발행 후에는 잠긴다
+    r = client.post(
+        f"/projects/{pid}/documents",
+        data={"csrf": token},
+        files={"file": ("x.txt", "추가".encode())},
+    )
+    assert r.status_code == 303
+    assert len(service.documents(service.get_user("kim"), pid)) == 3
+
+    # 내려받기, 감사 로그
+    docx_resp = client.get(f"/projects/{pid}/report.docx")
+    assert docx_resp.status_code == 200 and docx_resp.content[:2] == b"PK"
+    assert client.get(f"/projects/{pid}/model.xlsx").content[:2] == b"PK"
+    actions = [e["action"] for e in client.get(f"/api/projects/{pid}/audit").json()]
+    for expected in [
+        "project.create",
+        "document.upload",
+        "proposal.accept",
+        "llm.call",
+        "agent.start",
+        "report.issue",
+    ]:
+        assert expected in actions, expected
+    assert "llm.blocked" not in actions
+    assert service.audit.verify().ok
+
+
+def test_csrf_and_login_required(service: ProjectService) -> None:
+    service.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    client = TestClient(create_app(service), follow_redirects=False)
+    assert client.get("/").headers["location"] == "/login"
+    assert client.get("/api/projects").status_code == 401
+    _csrf(client)
+    assert (
+        client.post("/login", data={"username": "admin", "password": PASSWORD}).status_code == 403
+    )
+    bad = client.post(
+        "/login", data={"csrf": _csrf(client), "username": "admin", "password": "wrong-password"}
+    )
+    assert bad.headers["location"] == "/login"
+    assert any(e.action == "auth.failed" for e in service.audit.events)
+
+
+def test_separation_of_duties_and_gate_order(service: ProjectService) -> None:
+    admin = service.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    both = service.create_user(
+        "dual", "평가·검토 겸임", PASSWORD, [Role.EVALUATOR, Role.REVIEWER], by=admin
+    )
+    from datetime import date
+
+    from tve_core.auth import AuthorizationError
+    from tve_core.service import StateError
+
+    pid = service.create_project(both, "겸임 테스트", date(2026, 12, 31))
+    with pytest.raises(StateError, match="보고서"):
+        service.pass_gate(both, pid, "review")
+    with pytest.raises(StateError, match="파라미터"):
+        service.run_valuation(both, pid)
+    data = read_document(EXAMPLE)
+    assert service.set_input(both, pid, data) == []
+    service.confirm_parameters(both, pid)
+    service.run_valuation(both, pid)
+    service.build_report(both, pid)
+    with pytest.raises(AuthorizationError, match="직무 분리"):
+        service.pass_gate(both, pid, "review")
+
+
+def test_analysis_failure_is_recorded(tmp_path: Path) -> None:
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path}/t.db", blob_dir=str(tmp_path / "b"), profile="A"
+    )
+    svc = ProjectService(settings)  # 게이트웨이 없음
+    user = svc.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR])
+    from datetime import date
+
+    pid = svc.create_project(user, "x", date(2026, 12, 31))
+    svc.upload(user, pid, "a.txt", "회사명: 테스트\n내용".encode())
+    job_id = svc.run_analysis(user, pid, ["extraction"])
+    job = svc.job(user, job_id)
+    assert job["status"] == "failed" and "게이트웨이" in job["error"]
+    graph = {n["id"]: n["status"] for n in svc.project(user, pid).graph}
+    assert graph["extraction"] == "failed"

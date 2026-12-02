@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>사용자 관리</h1>
+<section class="card" style="max-width:560px">
+  <h2>사용자 추가</h2>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>아이디<input type="text" name="username" required></label></p>
+    <p><label>이름<input type="text" name="display_name" required></label></p>
+    <p><label>비밀번호 (10자 이상)<input type="password" name="password" required minlength="10"></label></p>
+    <p>역할:
+      {% for r in roles %}<label style="margin-right:10px"><input type="checkbox" name="roles" value="{{ r.value }}"> {{ r.label }}</label>{% endfor %}
+    </p>
+    <p class="muted">직무 분리: 평가를 작성한 사람은 그 평가의 검토·승인을 할 수 없습니다.</p>
+    <button>추가</button>
+  </form>
+</section>
+{% endblock %}

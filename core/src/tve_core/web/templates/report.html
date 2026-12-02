@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}보고서 · {{ project.name }}{% endblock %}
+{% block content %}
+{% set locked = project.locked %}
+<p><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
+<h1>{{ draft.title }}</h1>
+<p class="muted">{{ draft.form_status }} · 상태 {{ draft.status }} · 엔진 {{ draft.engine_version }}</p>
+
+<section class="card">
+  <h2>QA 결과: 오류 {{ qa.errors | length }} · 경고 {{ qa.warnings | length }}</h2>
+  <ul>
+    {% for i in qa.issues %}
+    <li class="issue-{{ i.severity }}">[{{ i.severity }}] {{ i.code }}: {{ i.message }}{% if i.section_id %} ({{ i.section_id }}{% if i.sentence_id %}/<a href="#{{ i.sentence_id }}">{{ i.sentence_id }}</a>{% endif %}){% endif %}</li>
+    {% else %}<li class="muted">문제 없음</li>{% endfor %}
+  </ul>
+</section>
+
+{% for s in draft.sections %}
+<section class="card" id="{{ s.id }}">
+  <h2>{{ s.title }}
+    {% if s.requires_evaluator %}<span class="chip {{ 's-done' if s.approved else 's-stale' }}">{{ '평가자 승인됨' if s.approved else '평가자 승인 필요' }}</span>{% endif %}
+  </h2>
+  {% for x in s.sentences %}
+  <div class="sentence" id="{{ x.id }}">
+    {{ render(x.text) }}{% for e in x.evidence_ids %}{% if e in numbers %} <sup>[{{ numbers[e] }}]</sup>{% endif %}{% endfor %}
+    <span class="origin">{{ x.origin }}{% if x.clause %} · 필수 문구{% endif %}</span>
+    {% if not locked and not x.clause and x.origin != 'template' %}
+    <details><summary>수정</summary>
+      <form method="post" action="/projects/{{ project.id }}/report/sentences/{{ x.id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <textarea name="text" rows="2">{{ x.text }}</textarea>
+        <button class="secondary">저장 (평가자 문장으로 전환)</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% for t in s.tables %}
+  <h3 style="font-size:14px;margin:12px 0 6px">{{ t.title }}</h3>
+  {% if t.rows %}
+  <div style="overflow-x:auto"><table>
+    <tr>{% for c in t.columns %}<th>{{ c }}</th>{% endfor %}</tr>
+    {% for r in t.rows %}<tr>{% for c in r %}<td{% if not loop.first %} class="num"{% endif %}>{{ c }}</td>{% endfor %}</tr>{% endfor %}
+  </table></div>
+  {% endif %}
+  {% if t.note %}<p class="muted">{{ t.note }}</p>{% endif %}
+  {% endfor %}
+  {% if not locked %}
+  <details><summary>평가자 문장 추가</summary>
+    <form method="post" action="/projects/{{ project.id }}/report/sections/{{ s.id }}/sentences">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><textarea name="text" rows="2" required></textarea><button class="secondary">추가</button>
+    </form>
+  </details>
+  {% if s.requires_evaluator and not s.approved %}
+  <form method="post" action="/projects/{{ project.id }}/report/sections/{{ s.id }}/approve">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button>이 섹션 승인</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

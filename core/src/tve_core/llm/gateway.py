@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-from ..audit import AuditLog, canonical_json
+from ..audit import AuditLog, AuditSink, canonical_json
 from ..security import DataClass
 from .backends import Backend, BackendConfig, BackendUnavailableError, build_backend
 from .types import LlmRequest, LlmResponse, Tier
@@ -141,7 +141,7 @@ class Gateway:
         config: GatewayConfig,
         *,
         backends: Mapping[str, Backend] | None = None,
-        audit: AuditLog | None = None,
+        audit: AuditSink | None = None,
     ) -> None:
         self.config = config
         self.backends: dict[str, Backend] = dict(backends or {})
@@ -150,7 +150,7 @@ class Gateway:
         unknown = [n for n in config.routing.preference if n not in self.backends]
         if unknown:
             raise ValueError(f"라우팅에 정의되지 않은 백엔드가 있습니다: {unknown}")
-        self.audit = audit or AuditLog()
+        self.audit: AuditSink = audit or AuditLog()
         self.budgets = BudgetTracker(config.budgets)
         self.calls: list[CallRecord] = []
 

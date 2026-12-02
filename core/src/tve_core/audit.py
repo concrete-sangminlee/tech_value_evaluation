@@ -13,7 +13,7 @@ import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -57,6 +57,25 @@ class Verification(BaseModel):
     checked: int
     broken_at: int | None = None
     reason: str | None = None
+
+
+class AuditSink(Protocol):
+    """감사 로그 저장소 공통 인터페이스 (메모리·JSONL ``AuditLog``, DB ``DbAuditLog``)."""
+
+    def append(
+        self,
+        actor: str,
+        action: str,
+        subject: str | None = None,
+        data: dict[str, Any] | None = None,
+        *,
+        at: datetime | None = None,
+    ) -> AuditEvent: ...
+
+    @property
+    def events(self) -> list[AuditEvent]: ...
+
+    def verify(self) -> Verification: ...
 
 
 class AuditLog:

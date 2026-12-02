@@ -1,0 +1,467 @@
+"""워크벤치 웹 앱: 서버 렌더링 화면 + JSON API (ADR-0006).
+
+화면은 JS 없이 HTML 폼만으로 동작한다 (폐쇄망·보안 심사 대응). 모든 변경 요청은 세션의
+CSRF 토큰을 확인한다.
+
+    uvicorn tve_core.web.app:create_app --factory
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+from ..agents.proposals import FINDING_TOPICS, PARAMETERS
+from ..auth import AuthorizationError, Role, User
+from ..graph import GraphLockedError, GraphOrderError
+from ..service import NotFoundError, ProjectService, Settings, StateError
+
+HERE = Path(__file__).parent
+EMPTY_FORM = Form("")
+AGENT_LABELS = {
+    "extraction": "자료 추출",
+    "patent": "특허·기술",
+    "market": "시장",
+    "finance": "재무·사업성",
+}
+
+
+class LoginRequired(Exception):
+    pass
+
+
+def create_app(service: ProjectService | None = None) -> FastAPI:
+    service = service or ProjectService(Settings.from_env())
+    app = FastAPI(title="기술가치평가 워크벤치", docs_url=None, redoc_url=None)
+    app.state.service = service
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=service.settings.secret_key,
+        same_site="strict",
+        max_age=8 * 3600,
+        session_cookie="tve_session",
+    )
+    templates = Jinja2Templates(directory=str(HERE / "templates"))
+    templates.env.globals.update(
+        PARAMETERS=PARAMETERS, FINDING_TOPICS=FINDING_TOPICS, AGENT_LABELS=AGENT_LABELS
+    )
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+    # ------------------------------------------------------------------ 공통
+
+    def csrf_token(request: Request) -> str:
+        token = request.session.get("csrf")
+        if not token:
+            token = secrets.token_urlsafe(32)
+            request.session["csrf"] = token
+        return str(token)
+
+    async def check_csrf(request: Request) -> None:
+        expected = request.session.get("csrf")
+        provided = request.headers.get("x-csrf-token")
+        if provided is None and request.headers.get("content-type", "").startswith(
+            ("application/x-www-form-urlencoded", "multipart/form-data")
+        ):
+            provided = str((await request.form()).get("csrf", ""))
+        if not expected or not provided or not secrets.compare_digest(str(expected), provided):
+            raise HTTPException(403, "CSRF 토큰이 올바르지 않습니다")
+
+    def user_of(request: Request) -> User:
+        username = request.session.get("user")
+        if not username:
+            raise LoginRequired()
+        try:
+            return service.get_user(str(username))
+        except NotFoundError:
+            request.session.clear()
+            raise LoginRequired() from None
+
+    def flash(request: Request, message: str, kind: str = "info") -> None:
+        request.session.setdefault("flash", []).append({"kind": kind, "message": message})
+
+    def page(request: Request, name: str, **context: Any) -> HTMLResponse:
+        messages = request.session.pop("flash", [])
+        user = None
+        if request.session.get("user"):
+            try:
+                user = user_of(request)
+            except LoginRequired:
+                user = None
+        return templates.TemplateResponse(
+            request,
+            name,
+            {"user": user, "csrf": csrf_token(request), "messages": messages, **context},
+        )
+
+    def back(pid: str, anchor: str = "") -> RedirectResponse:
+        return RedirectResponse(f"/projects/{pid}{anchor}", status_code=303)
+
+    def wants_json(request: Request) -> bool:
+        return request.url.path.startswith("/api/")
+
+    @app.exception_handler(LoginRequired)
+    async def _login(request: Request, exc: LoginRequired) -> Response:
+        if wants_json(request):
+            return JSONResponse({"error": "로그인이 필요합니다"}, status_code=401)
+        return RedirectResponse("/login", status_code=303)
+
+    async def _handled(request: Request, exc: Exception, status: int) -> Response:
+        if wants_json(request) or request.method == "GET":
+            if wants_json(request):
+                return JSONResponse({"error": str(exc)}, status_code=status)
+            return HTMLResponse(f"<h1>{status}</h1><p>{_escape(str(exc))}</p>", status_code=status)
+        flash(request, str(exc), "error")
+        referer = request.headers.get("referer") or "/"
+        return RedirectResponse(referer, status_code=303)
+
+    def handler_for(status: int) -> Any:
+        async def handler(request: Request, exc: Exception) -> Response:
+            return await _handled(request, exc, status)
+
+        return handler
+
+    for exc_type, status in [
+        (AuthorizationError, 403),
+        (NotFoundError, 404),
+        (StateError, 409),
+        (GraphOrderError, 409),
+        (GraphLockedError, 409),
+        (ValueError, 400),
+    ]:
+        app.add_exception_handler(exc_type, handler_for(status))
+
+    # ------------------------------------------------------------------ 로그인·설정
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request) -> Response:
+        if not service.has_users():
+            return RedirectResponse("/setup", status_code=303)
+        return page(request, "login.html")
+
+    @app.post("/login")
+    async def login(request: Request, username: str = Form(), password: str = Form()) -> Response:
+        await check_csrf(request)
+        user = service.authenticate(username, password)
+        if user is None:
+            flash(request, "아이디 또는 비밀번호가 맞지 않습니다", "error")
+            return RedirectResponse("/login", status_code=303)
+        request.session.clear()
+        request.session["user"] = user.username
+        csrf_token(request)
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/logout")
+    async def logout(request: Request) -> Response:
+        await check_csrf(request)
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/setup", response_class=HTMLResponse)
+    async def setup_page(request: Request) -> Response:
+        if service.has_users():
+            return RedirectResponse("/login", status_code=303)
+        return page(request, "setup.html")
+
+    @app.post("/setup")
+    async def setup(
+        request: Request, username: str = Form(), display_name: str = Form(), password: str = Form()
+    ) -> Response:
+        await check_csrf(request)
+        if service.has_users():
+            raise HTTPException(403, "이미 설정되었습니다")
+        service.create_user(username, display_name, password, [Role.ADMIN])
+        flash(request, "관리자 계정을 만들었습니다. 로그인하세요")
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/admin/users", response_class=HTMLResponse)
+    async def users_page(request: Request) -> Response:
+        user = user_of(request)
+        if not user.has(Role.ADMIN):
+            raise AuthorizationError("관리자만 볼 수 있습니다")
+        return page(request, "users.html", roles=list(Role))
+
+    @app.post("/admin/users")
+    async def add_user(request: Request) -> Response:
+        await check_csrf(request)
+        user = user_of(request)
+        form = await request.form()
+        roles = [Role(str(r)) for r in form.getlist("roles")]
+        service.create_user(
+            str(form["username"]), str(form["display_name"]), str(form["password"]), roles, by=user
+        )
+        flash(request, f"사용자 {form['username']}을(를) 만들었습니다")
+        return RedirectResponse("/admin/users", status_code=303)
+
+    # ------------------------------------------------------------------ 프로젝트 화면
+
+    @app.get("/", response_class=HTMLResponse)
+    async def home(request: Request) -> Response:
+        user = user_of(request)
+        return page(
+            request,
+            "projects.html",
+            projects=service.list_projects(user),
+            today=date.today().isoformat(),
+        )
+
+    @app.post("/projects")
+    async def create_project(
+        request: Request, name: str = Form(), valuation_date: date = Form()
+    ) -> Response:
+        await check_csrf(request)
+        pid = service.create_project(user_of(request), name, valuation_date)
+        return back(pid)
+
+    @app.get("/projects/{pid}", response_class=HTMLResponse)
+    async def project_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        draft, errors = service.input_draft(user, pid)
+        latest = service.latest_valuation(user, pid)
+        report = service.latest_report(user, pid)
+        return page(
+            request,
+            "project.html",
+            project=service.project(user, pid),
+            documents=service.documents(user, pid),
+            proposals=service.proposals(user, pid),
+            findings=service.findings(user, pid),
+            evidence=service.evidence(user, pid),
+            input_yaml=yaml.safe_dump(draft, allow_unicode=True, sort_keys=False),
+            input_errors=errors,
+            valuation=latest[2] if latest else None,
+            report=report[1] if report else None,
+            qa=report[2] if report else None,
+            terms=service.terms(user, pid),
+            llm_ready=service.gateway is not None,
+        )
+
+    @app.post("/projects/{pid}/documents")
+    async def upload(request: Request, pid: str, file: UploadFile) -> Response:
+        await check_csrf(request)
+        data = await file.read()
+        doc = service.upload(user_of(request), pid, file.filename or "upload", data)
+        flash(
+            request,
+            f"{doc.filename}: {doc.doc_type.label}, 블록 {len(doc.blocks)}개"
+            + (f", 경고 {len(doc.warnings)}건" if doc.warnings else ""),
+        )
+        return back(pid, "#documents")
+
+    @app.post("/projects/{pid}/terms")
+    async def terms(request: Request, pid: str, terms: str = EMPTY_FORM) -> Response:
+        await check_csrf(request)
+        service.set_terms(
+            user_of(request), pid, [t.strip() for t in terms.splitlines() if t.strip()]
+        )
+        flash(request, "기밀어 사전을 저장했습니다")
+        return back(pid, "#terms")
+
+    @app.post("/projects/{pid}/analysis")
+    async def analysis(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        agents = [str(a) for a in (await request.form()).getlist("agents")]
+        job_id = service.run_analysis(user_of(request), pid, agents or None)
+        job = service.job(user_of(request), job_id)
+        flash(
+            request,
+            f"분석 작업 {job_id}: {job['status']}" + (f" ({job['error']})" if job["error"] else ""),
+            "error" if job["status"] == "failed" else "info",
+        )
+        return back(pid, "#proposals")
+
+    @app.post("/projects/{pid}/proposals/{prop}/{decision}")
+    async def decide(request: Request, pid: str, prop: str, decision: str) -> Response:
+        await check_csrf(request)
+        if decision not in ("accept", "reject"):
+            raise HTTPException(404)
+        p = service.decide(user_of(request), pid, prop, decision == "accept")
+        flash(request, f"{p.label}: {'수용' if decision == 'accept' else '거절'}")
+        return back(pid, "#proposals")
+
+    @app.post("/projects/{pid}/input")
+    async def save_input(request: Request, pid: str, input_yaml: str = Form()) -> Response:
+        await check_csrf(request)
+        try:
+            data = yaml.safe_load(input_yaml)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"YAML 형식 오류: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("입력은 YAML 매핑이어야 합니다")
+        errors = service.set_input(user_of(request), pid, data)
+        flash(
+            request,
+            "입력을 저장했습니다"
+            + (f" (미완성 항목 {len(errors)}개)" if errors else " (검증 통과)"),
+        )
+        return back(pid, "#input")
+
+    @app.post("/projects/{pid}/confirm")
+    async def confirm(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        service.confirm_parameters(user_of(request), pid)
+        flash(request, "파라미터를 확정했습니다")
+        return back(pid, "#valuation")
+
+    @app.post("/projects/{pid}/valuation")
+    async def valuation(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        result = service.run_valuation(user_of(request), pid)
+        flash(request, f"기술가치 {result.tech_value:,.1f}{result.meta.currency_unit.value}")
+        return back(pid, "#valuation")
+
+    @app.post("/projects/{pid}/report")
+    async def report(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        _, qa = service.build_report(user_of(request), pid)
+        flash(
+            request,
+            f"보고서 초안을 만들었습니다: QA 오류 {len(qa.errors)}건, 경고 {len(qa.warnings)}건",
+        )
+        return RedirectResponse(f"/projects/{pid}/report", status_code=303)
+
+    @app.get("/projects/{pid}/report", response_class=HTMLResponse)
+    async def report_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        rep = service.latest_report(user, pid)
+        if rep is None:
+            raise StateError("보고서 초안이 없습니다")
+        latest = service.latest_valuation(user, pid)
+        assert latest is not None
+        from ..reports.builder import evidence_numbers
+        from ..reports.placeholders import Resolver
+        from ..reports.render import render_text
+
+        spec = service._spec(latest[1].meta.purpose.value)
+        resolver = Resolver(latest[1], latest[2], spec.clauses, spec.validity)
+        return page(
+            request,
+            "report.html",
+            project=service.project(user, pid),
+            draft=rep[1],
+            qa=rep[2],
+            render=lambda t: render_text(resolver, t),
+            numbers=evidence_numbers(rep[1]),
+        )
+
+    @app.post("/projects/{pid}/report/sentences/{sid}")
+    async def edit_sentence(request: Request, pid: str, sid: str, text: str = Form()) -> Response:
+        await check_csrf(request)
+        service.edit_sentence(user_of(request), pid, sid, text)
+        return RedirectResponse(f"/projects/{pid}/report#{sid}", status_code=303)
+
+    @app.post("/projects/{pid}/report/sections/{sec}/sentences")
+    async def add_sentence(request: Request, pid: str, sec: str, text: str = Form()) -> Response:
+        await check_csrf(request)
+        service.add_sentence(user_of(request), pid, sec, text)
+        return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
+
+    @app.post("/projects/{pid}/report/sections/{sec}/approve")
+    async def approve_section(request: Request, pid: str, sec: str) -> Response:
+        await check_csrf(request)
+        service.approve_section(user_of(request), pid, sec)
+        return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
+
+    @app.post("/projects/{pid}/gates/{gate}")
+    async def gate(request: Request, pid: str, gate: str) -> Response:
+        await check_csrf(request)
+        if gate not in ("review", "approval"):
+            raise HTTPException(404)
+        service.pass_gate(user_of(request), pid, gate)  # type: ignore[arg-type]
+        flash(request, "검토를 승인했습니다" if gate == "review" else "최종 승인했습니다")
+        return back(pid, "#gates")
+
+    @app.post("/projects/{pid}/issue")
+    async def issue(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        service.issue(user_of(request), pid)
+        flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
+        return back(pid, "#gates")
+
+    @app.get("/projects/{pid}/report.docx")
+    async def report_docx(request: Request, pid: str) -> Response:
+        data = service.report_docx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-report.docx"'},
+        )
+
+    @app.get("/projects/{pid}/model.xlsx")
+    async def model_xlsx(request: Request, pid: str) -> Response:
+        data = service.model_xlsx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-model.xlsx"'},
+        )
+
+    # ------------------------------------------------------------------ JSON API
+
+    @app.get("/api/projects")
+    async def api_projects(request: Request) -> Any:
+        return [p.model_dump(mode="json") for p in service.list_projects(user_of(request))]
+
+    @app.get("/api/projects/{pid}")
+    async def api_project(request: Request, pid: str) -> Any:
+        return service.project(user_of(request), pid).model_dump(mode="json")
+
+    @app.get("/api/projects/{pid}/proposals")
+    async def api_proposals(request: Request, pid: str) -> Any:
+        return [p.model_dump(mode="json") for p in service.proposals(user_of(request), pid)]
+
+    @app.get("/api/projects/{pid}/input")
+    async def api_input(request: Request, pid: str) -> Any:
+        draft, errors = service.input_draft(user_of(request), pid)
+        return {"input": draft, "errors": errors}
+
+    @app.put("/api/projects/{pid}/input")
+    async def api_set_input(request: Request, pid: str) -> Any:
+        await check_csrf(request)
+        data = await request.json()
+        return {"errors": service.set_input(user_of(request), pid, data)}
+
+    @app.get("/api/projects/{pid}/valuation")
+    async def api_valuation(request: Request, pid: str) -> Any:
+        latest = service.latest_valuation(user_of(request), pid)
+        if latest is None:
+            raise StateError("가치 산정 결과가 없습니다")
+        return latest[2].model_dump(mode="json")
+
+    @app.get("/api/projects/{pid}/report")
+    async def api_report(request: Request, pid: str) -> Any:
+        rep = service.latest_report(user_of(request), pid)
+        if rep is None:
+            raise StateError("보고서 초안이 없습니다")
+        return {"draft": rep[1].model_dump(mode="json"), "qa": rep[2].model_dump(mode="json")}
+
+    @app.get("/api/projects/{pid}/audit")
+    async def api_audit(request: Request, pid: str) -> Any:
+        return service.audit_events(user_of(request), pid)
+
+    @app.get("/api/jobs/{job_id}")
+    async def api_job(request: Request, job_id: int) -> Any:
+        return service.job(user_of(request), job_id)
+
+    @app.get("/api/audit/verify")
+    async def api_audit_verify(request: Request) -> Any:
+        user = user_of(request)
+        if not (user.has(Role.AUDITOR) or user.has(Role.ADMIN)):
+            raise AuthorizationError("감사자만 볼 수 있습니다")
+        return service.audit.verify().model_dump()
+
+    return app
+
+
+def _escape(text: str) -> str:
+    import html
+
+    return html.escape(text)

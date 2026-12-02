@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} · 워크벤치{% endblock %}
+{% block content %}
+{% set locked = project.locked %}
+<h1>{{ project.name }}</h1>
+<p class="muted">평가기준일 {{ project.valuation_date }} · IP 담보 · 작성자 {{ project.created_by }}{% if locked %} · <span class="chip s-done">발행됨 (잠김)</span>{% endif %}</p>
+
+<section class="card" id="graph">
+  <h2>평가 단계</h2>
+  <table>
+    <tr><th>단계</th><th>상태</th><th>처리</th><th>비고</th></tr>
+    {% for n in project.graph %}
+    <tr>
+      <td>{{ n.label }}{% if n.gate %} <span class="chip">게이트</span>{% endif %}</td>
+      <td><span class="chip s-{{ n.status }}">{{ n.status_label }}</span></td>
+      <td class="muted">{{ n.by or '' }}</td>
+      <td class="muted">{{ n.note or '' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+
+<div class="grid">
+<section class="card" id="documents">
+  <h2>자료함 ({{ documents | length }})</h2>
+  <table>
+    <tr><th>파일</th><th>유형</th><th>등급</th><th>경고</th></tr>
+    {% for d in documents %}
+    <tr><td>{{ d.filename }}</td><td>{{ d.doc_type.label }}</td><td>{{ d.data_class.value }} {{ d.data_class.label }}</td>
+      <td class="muted">{{ d.warnings | join(' / ') }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">문서가 없습니다</td></tr>{% endfor %}
+  </table>
+  {% if not locked %}
+  <form method="post" action="/projects/{{ project.id }}/documents" enctype="multipart/form-data" style="margin-top:10px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.hwp,.txt">
+    <button>올리기</button>
+    <p class="muted">PDF·DOCX·XLSX·HWPX·TXT. 업로드 문서는 기밀(C3)로 분류됩니다.</p>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card" id="terms">
+  <h2>기밀어 사전</h2>
+  <p class="muted">외부 조회(특허·통계·웹)에 이 단어가 들어가면 차단합니다. 문서에서 자동 추출한 뒤 보완하세요.</p>
+  <form method="post" action="/projects/{{ project.id }}/terms">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <textarea name="terms" rows="6">{{ terms | join('\n') }}</textarea>
+    <button {% if locked %}disabled{% endif %}>저장</button>
+  </form>
+</section>
+</div>
+
+<section class="card" id="analysis">
+  <h2>AI 분석</h2>
+  {% if not llm_ready %}<p class="issue-warning">LLM 게이트웨이가 설정되지 않았습니다 (TVE_LLM_CONFIG). 입력은 직접 작성할 수 있습니다.</p>{% endif %}
+  <form method="post" action="/projects/{{ project.id }}/analysis">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for key, label in AGENT_LABELS.items() %}<label style="margin-right:12px"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
+    <button {% if locked or not llm_ready %}disabled{% endif %}>분석 실행</button>
+  </form>
+</section>
+
+<section class="card" id="proposals">
+  <h2>제안 ({{ proposals | length }}) · 분석 ({{ findings | length }})</h2>
+  <table>
+    <tr><th>파라미터</th><th>제안값</th><th>근거</th><th>신뢰</th><th>상태</th><th></th></tr>
+    {% for p in proposals %}
+    <tr>
+      <td>{{ p.label }}<div class="muted">{{ p.key }} · {{ p.agent }}</div></td>
+      <td class="num">{{ p.value }}{% if p.unit %} {{ p.unit }}{% endif %}</td>
+      <td>
+        <details><summary>근거 {{ p.evidence | length }}건</summary>
+          <p class="muted">{{ p.rationale }}</p>
+          {% for e in p.evidence %}
+          <blockquote>[{{ e.reliability.value }}] {{ e.title or e.database or e.url }} {{ e.anchor.locator if e.anchor else '' }}<br>{{ e.quote }}</blockquote>
+          {% endfor %}
+        </details>
+      </td>
+      <td>{{ p.confidence }}</td>
+      <td><span class="chip s-{{ 'done' if p.status == 'accepted' else ('failed' if p.status == 'rejected' else 'pending') }}">{{ p.status }}</span></td>
+      <td>
+        {% if not locked and p.status in ['proposed', 'rejected', 'accepted'] %}
+        <form class="inline" method="post" action="/projects/{{ project.id }}/proposals/{{ p.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">수용</button></form>
+        <form class="inline" method="post" action="/projects/{{ project.id }}/proposals/{{ p.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">거절</button></form>
+        {% endif %}
+      </td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">제안이 없습니다</td></tr>{% endfor %}
+  </table>
+</section>
+
+<section class="card" id="input">
+  <h2>평가 입력</h2>
+  {% if input_errors %}
+  <p class="issue-warning">미완성 항목 {{ input_errors | length }}개</p>
+  <details><summary>항목 보기</summary><ul>{% for e in input_errors %}<li class="muted">{{ e }}</li>{% endfor %}</ul></details>
+  {% else %}<p class="issue-info">입력 검증 통과</p>{% endif %}
+  <form method="post" action="/projects/{{ project.id }}/input">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <textarea class="code" name="input_yaml">{{ input_yaml }}</textarea>
+    <button {% if locked %}disabled{% endif %}>저장</button>
+  </form>
+  <form method="post" action="/projects/{{ project.id }}/confirm" style="margin-top:8px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button {% if locked or input_errors %}disabled{% endif %}>파라미터 확정</button>
+  </form>
+</section>
+
+<section class="card" id="valuation">
+  <h2>가치 산정</h2>
+  {% if valuation %}
+  <table>
+    <tr><th>기술가치</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.tech_value) }} {{ valuation.meta.currency_unit.value }}</strong></td></tr>
+    <tr><th>기술기여도</th><td class="num">{{ '{:.2%}'.format(valuation.contribution.value) }}</td></tr>
+    <tr><th>할인율</th><td class="num">{{ '{:.2%}'.format(valuation.discount_rate.rate) }}</td></tr>
+    <tr><th>경제적 수명</th><td class="num">{{ '{:.2f}'.format(valuation.economic_life.years) }}년</td></tr>
+  </table>
+  {% for w in valuation.warnings %}<p class="issue-warning">{{ w }}</p>{% endfor %}
+  <p><a href="/projects/{{ project.id }}/model.xlsx">엑셀 모델 내려받기</a></p>
+  {% endif %}
+  <form method="post" action="/projects/{{ project.id }}/valuation">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>가치 산정 실행</button>
+  </form>
+</section>
+
+<section class="card" id="gates">
+  <h2>보고서·검토·발행</h2>
+  {% if report %}
+  <p>보고서 {{ report.id }} · {{ report.status }} · QA 오류 <strong class="{{ 'issue-error' if qa.errors else '' }}">{{ qa.errors | length }}</strong>, 경고 {{ qa.warnings | length }}
+     · <a href="/projects/{{ project.id }}/report">보고서 보기·편집</a> · <a href="/projects/{{ project.id }}/report.docx">DOCX</a></p>
+  {% endif %}
+  <form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>
+  <form class="inline" method="post" action="/projects/{{ project.id }}/gates/review"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>검토 승인 (검토자)</button></form>
+  <form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>
+  <form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>
+</section>
+{% endblock %}

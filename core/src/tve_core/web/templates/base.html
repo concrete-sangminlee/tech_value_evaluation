@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}기술가치평가 워크벤치{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <span class="brand"><a href="/" style="color:inherit;text-decoration:none">기술가치평가 워크벤치</a></span>
+  {% if user %}
+  <nav>
+    <span class="muted">{{ user.display_name }} ({% for r in user.roles %}{{ r.label }}{% if not loop.last %}, {% endif %}{% endfor %})</span>
+    {% if user.has('admin') %}<a href="/admin/users">사용자</a>{% endif %}
+    <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">로그아웃</button></form>
+  </nav>
+  {% endif %}
+</header>
+<main>
+  {% for m in messages %}<div class="flash {{ m.kind }}">{{ m.message }}</div>{% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

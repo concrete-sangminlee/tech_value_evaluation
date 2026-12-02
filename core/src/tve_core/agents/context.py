@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import count
 from typing import Any
 
-from ..audit import AuditLog
+from ..audit import AuditLog, AuditSink
 from ..confidential import ConfidentialTerms
 from ..connectors.base import EgressPolicy, EgressProxy
 from ..documents.models import Document, DocumentType
@@ -34,7 +35,7 @@ class AgentContext:
     index: SearchIndex
     terms: ConfidentialTerms
     egress: EgressProxy
-    audit: AuditLog
+    audit: AuditSink
     connectors: dict[str, Any] = field(default_factory=dict)
     proposals: list[Proposal] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
@@ -52,17 +53,17 @@ class AgentContext:
         *,
         policy: EgressPolicy | None = None,
         terms: ConfidentialTerms | None = None,
-        audit: AuditLog | None = None,
+        audit: AuditSink | None = None,
         transport: Any | None = None,
         connectors: dict[str, Any] | None = None,
     ) -> AgentContext:
         docs = {d.id: d for d in documents}
-        audit = audit or AuditLog()
+        sink: AuditSink = audit or AuditLog()
         terms = terms or ConfidentialTerms.from_documents(docs.values())
         egress = EgressProxy(
             policy or EgressPolicy(enabled=False),
             terms,
-            audit=audit,
+            audit=sink,
             transport=transport,
             project_id=project_id,
         )
@@ -72,12 +73,14 @@ class AgentContext:
             index=SearchIndex.from_documents(docs.values()),
             terms=terms,
             egress=egress,
-            audit=audit,
+            audit=sink,
             connectors=dict(connectors or {}),
         )
 
     def new_id(self, prefix: str) -> str:
-        return f"{prefix}_{next(self._ids)}"
+        """여러 번의 분석 실행 결과가 한 프로젝트에 쌓여도 겹치지 않는 ID."""
+        next(self._ids)
+        return f"{prefix}_{secrets.token_hex(6)}"
 
     def register(self, evidence: Evidence) -> Evidence:
         self.evidence[evidence.id] = evidence
