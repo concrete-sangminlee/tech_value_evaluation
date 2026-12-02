@@ -353,3 +353,53 @@ def test_apply_accepted_proposals_to_engine_input() -> None:
     assert merged["operating"]["cogs_ratio"] == 0.55
     assert merged["operating"]["sga_ratio"] == base["operating"]["sga_ratio"]
     assert evaluate(ValuationInput.model_validate(merged)).tech_value > 0
+
+
+def test_agent_eval_with_fake_backend(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import yaml
+
+    from tve_core.agents.evaluate import run_agent_eval
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "fs.xlsx").write_bytes(make_xlsx({"IS": INCOME_STATEMENT_ROWS}))
+    (tmp_path / "cases.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "cases": [
+                    {
+                        "id": "c1",
+                        "input": {"agent": "extraction", "documents": ["docs/fs.xlsx"]},
+                        "expected": {"operating.cogs_ratio": 0.6, "operating.sga_ratio": 0.2},
+                    }
+                ]
+            },
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+    fake = _backend()
+
+    def propose_cogs(request: LlmRequest) -> LlmResponse:
+        s = next(
+            x
+            for x in _last_tool_result(request)["suggestions"]
+            if x["key"] == "operating.cogs_ratio"
+        )
+        return fake.tool(
+            "propose_parameter",
+            {
+                "key": s["key"],
+                "value": s["value"],
+                "rationale": s["formula"],
+                "citations": s["citations"],
+            },
+        )
+
+    fake.push(fake.tool("extract_financials", {}), propose_cogs, "완료")
+    report = run_agent_eval(_gateway(fake), tmp_path / "cases.yaml", label="fake")
+    scores = report.results[0].scores
+    assert (
+        scores["key_recall"] == 0.5
+        and scores["value_accuracy"] == 1.0
+        and scores["tool_success"] == 1.0
+    )

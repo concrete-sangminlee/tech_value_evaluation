@@ -12,6 +12,9 @@
 | `llm` | LLM 게이트웨이: 데이터 등급 정책, 작업별 모델 등급 라우팅, 예산, 호출 기록, 백엔드(Anthropic·Bedrock·OpenAI 호환 로컬·가짜) | M3 |
 | `audit` | 해시 체인 감사 로그 (위변조·삭제 탐지) | M3 |
 | `evals` | Eval 하네스: 골든 케이스 실행, 채점, 보고서 | M3 |
+| `confidential` | 기밀어 사전(문서에서 자동 추출 + 수동 보완), 외부 쿼리 필터 | M4 |
+| `connectors` | 외부 연동 프록시(허용 목록·기밀어 차단·키 가림·스냅샷·폐쇄망 차단), 웹 조회, OpenDART·KIPRIS Plus·KOSIS·ECOS 커넥터 | M4 |
+| `agents` | 에이전트 실행 루프, 도구, 제안·발견 모델, 에이전트 4종(자료 추출·특허·시장·재무), 에이전트 eval | M4 |
 
 ## 개발
 
@@ -79,3 +82,23 @@ response = gateway.complete(
 - **예산**: 프로젝트·단계별 토큰 상한. 넘으면 `BudgetExceededError`.
 - **기록**: 호출마다 프롬프트 해시·등급·백엔드·모델·토큰·비용을 남기고 원문은 남기지 않는다.
 - 실제 Anthropic·Bedrock 백엔드는 `pip install -e ".[anthropic]"` 후 사용한다.
+
+## 분석 에이전트
+
+```python
+from tve_core.agents.context import AgentContext
+from tve_core.agents.registry import run_analysis
+from tve_core.connectors.base import EgressPolicy
+from tve_core.connectors.public_data import PUBLIC_DATA_HOSTS
+
+ctx = AgentContext.create("prj_1", documents, policy=EgressPolicy(allowed_hosts=PUBLIC_DATA_HOSTS))
+runs = run_analysis(gateway, ctx)  # extraction → patent → market → finance
+ctx.proposals  # 검증된 근거가 달린 파라미터 제안 (평가자가 수용·거절)
+ctx.findings  # 보고서 서술용 정성 분석
+```
+
+- 에이전트는 **제안만** 한다. 근거는 문서 원문 인용(검증기 통과) 또는 외부 조회 `evidence_id`여야 하며, 둘 다 없으면 제안이 거부된다.
+- 문서 내용이 든 대화는 C3로 취급되어 C3를 허용하는 백엔드로만 간다.
+- 외부 조회 쿼리에 기밀어가 있으면 프록시가 차단하고 감사 로그에 남긴다.
+- 커넥터 인증 키와 API 형식: [docs/domain/connectors.md](../docs/domain/connectors.md)
+- 실제 LLM으로 품질 측정: `python -m tve_core.agents.evaluate --config llm.yaml --cases cases.yaml`

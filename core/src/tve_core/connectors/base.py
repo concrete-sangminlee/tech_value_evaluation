@@ -76,6 +76,7 @@ class EgressProxy:
         self.project_id = project_id
         self.snapshots: dict[str, ExternalSnapshot] = {}
         self._cache: dict[str, str] = {}
+        self._raw: dict[str, bytes] = {}
         self._ids = count(1)
 
     def get(
@@ -86,8 +87,39 @@ class EgressProxy:
         *,
         secret_params: Iterable[str] = (),
         query_params: Iterable[str] = (),
+        secret_path: str | None = None,
     ) -> ExternalSnapshot:
-        """GET 요청. ``query_params``의 값은 기밀어 검사 대상이다."""
+        """GET 요청. ``query_params``의 값은 기밀어 검사 대상이다.
+
+        ``secret_path``: URL 경로에 들어가는 인증 키 (ECOS 등). 기록에서는 가린다.
+        """
+        snapshot, _ = self._request(
+            source, url, params, secret_params, query_params, secret_path, binary=False
+        )
+        return snapshot
+
+    def get_bytes(
+        self,
+        source: str,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        secret_params: Iterable[str] = (),
+    ) -> tuple[ExternalSnapshot, bytes]:
+        """바이너리 응답 (예: ZIP). 스냅샷에는 해시와 크기만 남긴다."""
+        return self._request(source, url, params, secret_params, (), None, binary=True)
+
+    def _request(
+        self,
+        source: str,
+        url: str,
+        params: Mapping[str, Any] | None,
+        secret_params: Iterable[str],
+        query_params: Iterable[str],
+        secret_path: str | None,
+        *,
+        binary: bool,
+    ) -> tuple[ExternalSnapshot, bytes]:
         if not self.policy.enabled:
             raise EgressDisabledError("외부 조회가 꺼져 있습니다 (폐쇄망 프로파일)")
         if not self.policy.allows(url):
@@ -100,7 +132,10 @@ class EgressProxy:
             raise EgressBlockedError(f"허용 목록에 없는 호스트입니다: {urlparse(url).hostname}")
 
         all_params = {k: str(v) for k, v in (params or {}).items() if v is not None}
-        checked = [all_params[k] for k in query_params if k in all_params] + [urlparse(url).path]
+        path = urlparse(url).path
+        if secret_path:
+            path = path.replace(secret_path, "")
+        checked = [all_params[k] for k in query_params if k in all_params] + [path]
         try:
             self.terms.check(*checked)
         except Exception:
@@ -111,9 +146,12 @@ class EgressProxy:
 
         secrets = set(secret_params)
         public_params = {k: ("***" if k in secrets else v) for k, v in all_params.items()}
-        cache_key = canonical_json({"url": url, "params": public_params})
+        public_url = url.replace(secret_path, "***") if secret_path else url
+        cache_key = canonical_json({"url": public_url, "params": public_params})
         if cache_key in self._cache:
-            return self.snapshots[self._cache[cache_key]]
+            return self.snapshots[self._cache[cache_key]], self._raw.get(
+                self._cache[cache_key], b""
+            )
 
         import httpx
 
@@ -123,28 +161,31 @@ class EgressProxy:
         except httpx.TransportError as exc:
             raise ConnectorError(f"{source}: 연결 실패 ({exc})") from exc
 
-        body = resp.text
+        raw = resp.content
+        body = f"<binary {len(raw)} bytes>" if binary else resp.text
         snapshot = ExternalSnapshot(
             id=f"snap_{next(self._ids)}",
             source=source,
-            url=url,
+            url=public_url,
             params=public_params,
             status=resp.status_code,
             content_type=resp.headers.get("content-type"),
             body=body,
-            sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            sha256=hashlib.sha256(raw).hexdigest(),
             retrieved_at=datetime.now(UTC),
         )
         self.snapshots[snapshot.id] = snapshot
         if resp.status_code < 400:
             self._cache[cache_key] = snapshot.id
+            if binary:
+                self._raw[snapshot.id] = raw
         self.audit.append(
             ACTOR,
             "egress.request",
             self.project_id,
             {
                 "source": source,
-                "url": url,
+                "url": public_url,
                 "params": public_params,
                 "status": resp.status_code,
                 "sha256": snapshot.sha256,
@@ -152,7 +193,7 @@ class EgressProxy:
         )
         if resp.status_code >= 400:
             raise ConnectorError(f"{source}: HTTP {resp.status_code}")
-        return snapshot
+        return snapshot, raw
 
 
 def api_key(env_name: str) -> str:
