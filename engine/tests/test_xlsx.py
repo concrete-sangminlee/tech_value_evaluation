@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from pycel import ExcelCompiler
 
 from tve_engine import ValuationInput, evaluate_full, load_input
-from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, export_xlsx
+from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, ROYALTY, export_xlsx
 
 from .conftest import EXAMPLE, GOLDEN_DIR, make_input
 from .test_golden import _load
@@ -95,6 +95,15 @@ def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_
             cell = _addr(FIRST_PERIOD_COL + i, row_of[labels[field]])
             excel_value = xl.evaluate(f"{CALC}!{cell}")
             assert _close(excel_value, getattr(row, field)), (name, row.period.year, field)
+
+    if result.royalty is not None:
+        roy = wb[ROYALTY]
+        roy_rows = {roy.cell(r, 1).value: r for r in range(1, roy.max_row + 1)}
+        total = xl.evaluate(
+            f"{ROYALTY}!{_addr(FIRST_PERIOD_COL, roy_rows['기술가치 (로열티공제법)'])}"
+        )
+        assert _close(total, result.royalty.value), (total, result.royalty.value)
+        assert _close(xl.evaluate(f"{ROYALTY}!B7"), result.royalty.final_rate)
 
 
 def test_xlsx_summary_difference_is_zero(tmp_path: Path) -> None:

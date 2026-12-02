@@ -116,12 +116,20 @@ def _print_summary(r: ValuationResult) -> None:
         f"방법론 {r.meta.methodology.value} · 단위 {unit}"
     )
     print()
-    print(f"  기술가치          {_money(r.tech_value):>16} {unit}")
+    label = "기술요소법      " if r.royalty is not None else "기술가치        "
+    print(f"  {label}  {_money(r.tech_value):>16} {unit}")
     print(f"  사업가치 (참고)   {_money(r.business_value):>16} {unit}")
     print(f"  기술기여도        {r.contribution.value:>16.4%}")
     print(f"  할인율            {r.discount_rate.rate:>16.4%}")
     override = " (평가자 합의값)" if life.evaluator_override else ""
     print(f"  경제적 수명       {life.years:>15.2f}년{override}")
+    if r.royalty is not None:
+        print(f"  로열티공제법      {_money(r.royalty.value):>16} {unit}")
+        print(f"  최종 로열티율     {r.royalty.final_rate:>16.4%}")
+    if r.conclusion is not None:
+        print(
+            f"  최종 평가액       {_money(r.conclusion.value):>16} {unit} ({r.conclusion.method})"
+        )
     print()
     columns = [("연도", 6), ("기간", 5), ("매출", 12), ("영업이익", 12), ("기간 FCF", 12)]
     columns += [("기술 CF", 12), ("할인계수", 9), ("현재가치", 12)]

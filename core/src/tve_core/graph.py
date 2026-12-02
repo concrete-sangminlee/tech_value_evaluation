@@ -78,7 +78,12 @@ IP_COLLATERAL_GRAPH: list[NodeSpec] = [
     NodeSpec(id="issued", label="발행", depends_on=["approval"]),
 ]
 
-GRAPHS: dict[str, list[NodeSpec]] = {"ip_collateral": IP_COLLATERAL_GRAPH}
+# 기술이전·현물출자도 같은 단계를 쓴다 (가치 산정 노드에서 목적별 방법이 함께 계산된다)
+GRAPHS: dict[str, list[NodeSpec]] = {
+    "ip_collateral": IP_COLLATERAL_GRAPH,
+    "tech_transfer": IP_COLLATERAL_GRAPH,
+    "in_kind_contribution": IP_COLLATERAL_GRAPH,
+}
 
 # 선택 단계: 실행하지 않아도 게이트를 통과할 수 있다 (평가자가 직접 입력한 경우)
 OPTIONAL = {"extraction", "tech_analysis", "market_research", "business_analysis"}

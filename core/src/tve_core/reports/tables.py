@@ -225,6 +225,88 @@ def evidence_table(evidence: list[tuple[int, Evidence]]) -> TableBlock:
     )
 
 
+def _require_royalty(result: ValuationResult) -> None:
+    if result.royalty is None:
+        raise ValueError("로열티공제법 결과가 없습니다. 평가 입력에 royalty를 넣으세요")
+
+
+def royalty_rate_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_royalty(result)
+    t = _trace_table("royalty_rate", "로열티율 산정", result, "royalty.")
+    t.rows = [r for r in t.rows if "년 " not in r[0]]  # 연도별 행은 현금흐름 표에
+    return t
+
+
+def royalty_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_royalty(result)
+    assert result.royalty is not None
+    rows = [
+        [
+            str(r.period.year),
+            money(r.revenue),
+            money(r.royalty),
+            money(r.tax),
+            money(r.after_tax),
+            f"{r.discount_factor:.4f}",
+            money(r.pv),
+        ]
+        for r in result.royalty.table
+    ]
+    rows.append(["합계", "", "", "", "", "", money(result.royalty.value)])
+    return TableBlock(
+        id="royalty_cashflow",
+        title=f"로열티 수입과 현재가치 (단위: {inp.meta.currency_unit.value})",
+        columns=["연도", "매출액", "로열티 수입", "법인세", "세후 로열티", "할인계수", "현재가치"],
+        rows=rows,
+        source="engine",
+    )
+
+
+def royalty_sensitivity_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_royalty(result)
+    assert result.royalty is not None
+    rows = []
+    for s in result.royalty.sensitivity:
+        for p in s.points:
+            shift = f"×{p.shift:g}" if s.shift_kind == "multiplier" else f"{p.shift:+.2%}"
+            rows.append(
+                [
+                    s.label,
+                    shift,
+                    pct(p.parameter_value) if p.parameter_value is not None else "",
+                    money(p.tech_value) if p.tech_value is not None else "계산 불가",
+                ]
+            )
+    return TableBlock(
+        id="royalty_sensitivity",
+        title="로열티공제법 민감도",
+        columns=["변수", "변화", "적용 값", "기술가치"],
+        rows=rows,
+        source="engine",
+    )
+
+
+def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    if result.conclusion is None:
+        raise ValueError("복수 방법 결론이 없습니다. 평가 입력에 conclusion을 넣으세요")
+    c = result.conclusion
+    labels = {"weighted": "가중", "selected": "채택", "manual": "평가자 결정"}
+    rows = [
+        [o.method, money(o.value), pct(o.weight) if o.weight is not None else ""]
+        for o in c.outcomes
+    ]
+    rows.append([f"최종 평가액 ({labels[c.method]})", money(c.value), ""])
+    rows.append(["범위", f"{money(c.low)} ~ {money(c.high)}", ""])
+    return TableBlock(
+        id="conclusion",
+        title="평가방법별 결과와 결론",
+        columns=["평가방법", "기술가치", "가중치"],
+        rows=rows,
+        source="engine",
+        note=f"결론 근거: {c.rationale}",
+    )
+
+
 BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "life": life_table,
     "discount": discount_table,
@@ -235,4 +317,8 @@ BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "sensitivity_one_way": sensitivity_one_way,
     "sensitivity_two_way": sensitivity_two_way,
     "assumptions": assumptions_table,
+    "royalty_rate": royalty_rate_table,
+    "royalty_cashflow": royalty_cashflow_table,
+    "royalty_sensitivity": royalty_sensitivity_table,
+    "conclusion": conclusion_table,
 }

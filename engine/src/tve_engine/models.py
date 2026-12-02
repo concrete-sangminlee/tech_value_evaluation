@@ -377,6 +377,147 @@ class ScenarioInput(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+# 로열티공제법 (2021 실무가이드 Ⅳ장, pp.121~143)
+# ---------------------------------------------------------------------------
+
+ROYALTY_ADJ_ITEMS = 15  # 조정계수1 항목 수 (기술성 6, 권리성 3, 시장성·사업성 6), p.128
+ROYALTY_ADJ_DIVISOR = 30  # 조정계수1 = 1 + 총점/30 (표 31 예시)
+
+
+class ComparableDeal(StrictModel):
+    name: str
+    rate: Ratio = Field(description="매출액 대비 경상로열티율")
+    adopted: bool = True
+    source: str | None = None
+    note: str | None = None
+
+
+class IndustryRoyaltyStats(StrictModel):
+    industry_code: str
+    q1: Ratio
+    median: Ratio
+    q3: Ratio
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _order(self) -> IndustryRoyaltyStats:
+        if not self.q1 <= self.median <= self.q3:
+            raise ValueError("업종별 로열티율은 Q1 ≤ 중앙값 ≤ Q3 이어야 합니다")
+        return self
+
+
+class BaseRoyaltyInput(StrictModel):
+    """기준 로열티율. 결정 순서: ① 유사 거래사례 ② 업종별 통계 ③ 상관행법 (p.124~126)."""
+
+    method: Literal["comparable", "industry_stats", "rule_of_thumb"]
+    comparables: list[ComparableDeal] = Field(default_factory=list)
+    industry: IndustryRoyaltyStats | None = None
+    point: Literal["q1", "median", "q3"] = Field(
+        default="median", description="업종별 통계에서 쓸 값. 중앙값이 원칙, Q1·Q3는 사유 필요"
+    )
+    operating_margin: float | None = Field(
+        default=None, gt=0, lt=1, description="상관행법: 영업이익률"
+    )
+    profit_split: Ratio = Field(default=0.25, description="상관행법: 영업이익률에 곱할 비율 (25%)")
+    rationale: str | None = Field(default=None, description="방법·대표값 선택 사유")
+    skipped_steps_reason: str | None = Field(
+        default=None, description="앞 순서 방법(거래사례 등)을 쓰지 않은 사유"
+    )
+
+    @model_validator(mode="after")
+    def _fields(self) -> BaseRoyaltyInput:
+        if self.method == "comparable" and not any(c.adopted for c in self.comparables):
+            raise ValueError("comparable 방법에는 채택한 거래사례가 1건 이상 필요합니다")
+        if self.method == "industry_stats" and self.industry is None:
+            raise ValueError("industry_stats 방법에는 industry(업종별 로열티율 통계)가 필요합니다")
+        if self.method == "rule_of_thumb" and self.operating_margin is None:
+            raise ValueError("rule_of_thumb 방법에는 operating_margin(영업이익률)이 필요합니다")
+        return self
+
+
+class AdjustmentFactorInput(StrictModel):
+    """조정계수1. 15개 항목 −2~+2점, 조정계수 = 1 + 총점/30 (p.128~129, 표 31).
+
+    평가기관이 자체 산정표를 쓰면 항목 수·제수를 바꾸거나 value로 직접 넣는다 (p.130).
+    """
+
+    value: float | None = Field(default=None, ge=0, le=2)
+    scores: list[float] = Field(default_factory=list, description="항목별 점수 (−2~+2)")
+    divisor: float = Field(default=ROYALTY_ADJ_DIVISOR, gt=0)
+    expected_items: int | None = Field(default=ROYALTY_ADJ_ITEMS, description="None이면 검사 안 함")
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _fields(self) -> AdjustmentFactorInput:
+        if self.value is None and not self.scores:
+            raise ValueError("조정계수는 value 또는 scores가 필요합니다")
+        if self.value is not None and self.scores:
+            raise ValueError("조정계수는 value와 scores 중 하나만 넣습니다")
+        if any(not -2 <= x <= 2 for x in self.scores):
+            raise ValueError("조정계수 항목 점수는 −2~+2 입니다")
+        if self.scores and self.expected_items and len(self.scores) != self.expected_items:
+            raise ValueError(f"조정계수 항목은 {self.expected_items}개여야 합니다")
+        return self
+
+
+class RoyaltyInput(StrictModel):
+    """로열티공제법 모델 Ⅰ.
+
+    기술가치 = Σ 매출액 × 기준로열티율 × 기술의 비중 × 조정계수1 × 개척률 × (1 − 세율) ÷ (1+r)^t
+    매출·수명·세율·할인율은 같은 평가 입력의 값을 함께 쓴다.
+    """
+
+    base_rate: BaseRoyaltyInput
+    tech_share: Ratio | None = Field(
+        default=None, description="기술의 비중. 비우면 contribution.tech_share를 쓴다"
+    )
+    tech_share_source: str | None = None
+    adjustment: AdjustmentFactorInput
+    pioneering_rate: Ratio = Field(default=1.0, description="개척률 (원칙 100%, 특수 상황 50~100%)")
+    pioneering_reason: str | None = None
+    rate_multipliers: list[float] = Field(
+        default_factory=lambda: [0.8, 0.9, 1.0, 1.1, 1.2], description="민감도: 최종 로열티율 배수"
+    )
+
+
+class MethodValue(StrictModel):
+    method: str = Field(description="예: 거래사례비교법, 원가법 (엔진 밖에서 구한 결과)")
+    value: float
+    weight: float = Field(default=0.0, ge=0)
+    rationale: str | None = None
+
+
+class ConclusionInput(StrictModel):
+    """복수 평가방법의 결론 (「기술평가기준 운영지침」 제48조 복수 방법 권고).
+
+    기계적인 평균은 권하지 않으므로 방식과 사유를 반드시 남긴다.
+    - weighted: 가중평균 (weights에 방법별 가중치)
+    - selected: 한 방법의 결과를 채택
+    - manual: 범위 안에서 평가자가 직접 정한 값
+    """
+
+    method: Literal["weighted", "selected", "manual"]
+    weights: dict[str, float] = Field(
+        default_factory=dict,
+        description="weighted: 방법 이름 → 가중치 (기술요소법, 로열티공제법, 외부 방법)",
+    )
+    selected: str | None = None
+    value: float | None = None
+    external: list[MethodValue] = Field(default_factory=list, description="엔진 밖 방법의 결과")
+    rationale: str = Field(min_length=1, description="결론 방식과 근거")
+
+    @model_validator(mode="after")
+    def _fields(self) -> ConclusionInput:
+        if self.method == "selected" and not self.selected:
+            raise ValueError("selected 방식에는 selected(채택 방법)가 필요합니다")
+        if self.method == "manual" and self.value is None:
+            raise ValueError("manual 방식에는 value가 필요합니다")
+        if self.method == "weighted" and sum(self.weights.values()) <= 0:
+            raise ValueError("weighted 방식에는 양의 가중치가 필요합니다")
+        return self
+
+
+# ---------------------------------------------------------------------------
 # 평가 입력 전체
 # ---------------------------------------------------------------------------
 
@@ -392,6 +533,8 @@ class ValuationInput(StrictModel):
     discounting: DiscountingInput = DiscountingInput()
     sensitivity: SensitivityInput | None = None
     scenarios: list[ScenarioInput] = Field(default_factory=list)
+    royalty: RoyaltyInput | None = Field(default=None, description="로열티공제법 (기술이전 등)")
+    conclusion: ConclusionInput | None = Field(default=None, description="복수 방법 결론")
 
     @model_validator(mode="after")
     def _methodology(self) -> ValuationInput:
@@ -527,6 +670,43 @@ class ScenarioResult(StrictModel):
     contribution: float
 
 
+class RoyaltyYear(StrictModel):
+    period: Period
+    revenue: float
+    royalty: float
+    tax: float
+    after_tax: float
+    discount_factor: float
+    pv: float
+
+
+class RoyaltyResult(StrictModel):
+    value: float
+    base_rate: float
+    base_method: str
+    tech_share: float
+    adjustment_factor: float
+    pioneering_rate: float
+    final_rate: float
+    table: list[RoyaltyYear]
+    sensitivity: list[OneWaySensitivity] = Field(default_factory=list)
+
+
+class MethodOutcome(StrictModel):
+    method: str
+    value: float
+    weight: float | None = None
+
+
+class ConclusionResult(StrictModel):
+    method: str
+    value: float
+    low: float
+    high: float
+    outcomes: list[MethodOutcome]
+    rationale: str
+
+
 class ValuationResult(StrictModel):
     engine_version: str
     meta: Meta
@@ -543,3 +723,10 @@ class ValuationResult(StrictModel):
     warnings: list[str]
     sensitivity: SensitivityResult | None = None
     scenarios: list[ScenarioResult] = Field(default_factory=list)
+    royalty: RoyaltyResult | None = None
+    conclusion: ConclusionResult | None = None
+
+    @property
+    def concluded_value(self) -> float:
+        """최종 평가액: 복수 방법 결론이 있으면 그 값, 없으면 기술요소법 기술가치."""
+        return self.conclusion.value if self.conclusion else self.tech_value

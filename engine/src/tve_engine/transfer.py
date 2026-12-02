@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .models import Ratio, StrictModel
+from .models import ConclusionInput, ConclusionResult, MethodOutcome, Ratio, StrictModel
 
 # ---------------------------------------------------------------------------
 # 복수 방법 조정
@@ -75,6 +75,62 @@ def reconcile(inp: ReconciliationInput) -> ReconciliationResult:
     if any(m.value < 0 for m in adopted):
         warnings.append("음수 결과를 가진 방법이 채택되었습니다")
     return ReconciliationResult(value=value, low=low, high=high, weights=weights, warnings=warnings)
+
+
+def conclude(inp: ConclusionInput, engine_values: dict[str, float]) -> ConclusionResult:
+    """엔진이 계산한 방법(기술요소법·로열티공제법)과 외부 방법 결과로 최종 평가액을 정한다.
+
+    가중평균은 한 가지 방식일 뿐이다. 기계적인 평균·가중은 권하지 않으므로(평가 기준) 사유를
+    필수로 받고, 채택 방식과 범위를 결과에 함께 남긴다.
+    """
+    values = dict(engine_values)
+    for ext in inp.external:
+        if ext.method in values:
+            raise ValueError(f"외부 방법 이름이 엔진 방법과 겹칩니다: {ext.method}")
+        values[ext.method] = ext.value
+    unknown = set(inp.weights) - set(values)
+    if unknown:
+        raise ValueError(f"결과가 없는 방법에 가중치를 주었습니다: {sorted(unknown)}")
+    low, high = min(values.values()), max(values.values())
+    if inp.method == "weighted":
+        total = sum(inp.weights.values())
+        weights = {k: inp.weights.get(k, 0.0) / total for k in values}
+        value = sum(values[k] * w for k, w in weights.items())
+    elif inp.method == "selected":
+        if inp.selected not in values:
+            raise ValueError(f"채택한 방법의 결과가 없습니다: {inp.selected}")
+        weights = {k: 1.0 if k == inp.selected else 0.0 for k in values}
+        value = values[inp.selected]
+    else:
+        assert inp.value is not None
+        weights = {}
+        value = inp.value
+    outcomes = [
+        MethodOutcome(method=k, value=v, weight=weights.get(k) if weights else None)
+        for k, v in values.items()
+    ]
+    return ConclusionResult(
+        method=inp.method,
+        value=value,
+        low=low,
+        high=high,
+        outcomes=outcomes,
+        rationale=inp.rationale,
+    )
+
+
+def conclusion_warnings(result: ConclusionResult, spread_warning: float = 0.5) -> list[str]:
+    warnings = []
+    if len(result.outcomes) < 2:
+        warnings.append("평가방법이 1개입니다. 복수 평가방법 권고(운영지침 제48조)를 확인하세요")
+    if result.value > 0 and (result.high - result.low) / result.value > spread_warning:
+        warnings.append(
+            f"방법 간 차이가 큽니다 (최소 {result.low:,.1f}, 최대 {result.high:,.1f}). "
+            "차이 원인을 보고서에 설명하세요"
+        )
+    if not result.low <= result.value <= result.high:
+        warnings.append("최종 평가액이 방법별 결과 범위 밖에 있습니다")
+    return warnings
 
 
 # ---------------------------------------------------------------------------

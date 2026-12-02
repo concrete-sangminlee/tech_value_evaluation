@@ -1,0 +1,109 @@
+# 기술이전 평가 보고서 사양
+# 기관 양식을 확인하기 전의 초안이다. 2021 「기술가치평가 실무가이드」 Ⅳ장(로열티공제법)과
+# 복수 평가방법 권고(「기술평가기준 운영지침」 제48조)를 따른다 (docs/domain/purposes.md §2).
+
+id: tech_transfer
+title: 기술가치평가 보고서 (기술이전)
+purpose: tech_transfer
+form_status: "기관 양식 미확인: 일반 관행 기준 초안"
+validity: "1년"   # [확인] 기관 기준
+
+clauses:
+  usage_restriction: >-
+    본 보고서는 대상 기술의 이전·거래(양도 또는 실시권 설정) 가격 협상의 참고 목적으로만 사용할 수
+    있으며, 다른 목적으로 사용하거나 제3자에게 제공할 수 없다. 실제 거래 가격은 당사자 간 협상으로
+    정해진다.
+  validity: >-
+    본 보고서의 평가 결과는 평가기준일({{m:valuation_date}})로부터 {{m:validity}} 동안 유효하며,
+    이후에는 재평가가 필요하다.
+  ai_notice: >-
+    본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로
+    산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다.
+
+conservatism:
+  max_revenue_cagr: 0.30
+  max_share_multiple: 3.0
+  max_contribution: 0.50
+
+sections:
+  - id: overview
+    title: 평가 개요
+    kind: template
+    template:
+      - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 주된 평가 방법은 로열티공제법이고 소득접근법(기술요소법)을 함께 적용하였다."
+      - text: "평가방법별 결과를 검토하여 대상 기술의 가치를 {{v:concluded_value}}으로 결론지었다."
+      - text: "{{clause:usage_restriction}}"
+        clause: usage_restriction
+      - text: "{{clause:validity}}"
+        clause: validity
+
+  - id: technology
+    title: 평가 대상 기술 개요
+    kind: narrative
+    topics: [tech.overview, tech.differentiation]
+    instructions: 대상 기술의 구성, 핵심 특징, 경쟁 기술 대비 차별성을 설명한다.
+
+  - id: rights
+    title: 권리성 분석
+    kind: narrative
+    topics: [patent.rights]
+    instructions: 등록 여부, 존속기간, 청구항의 권리범위, 이전·실시 허락 시 유의 사항을 설명한다.
+
+  - id: market
+    title: 시장성 분석
+    kind: narrative
+    topics: [market.overview, market.competition]
+    tables: [market_size]
+    instructions: 시장 규모와 성장 전망, 경쟁 구도를 출처와 함께 설명한다.
+
+  - id: business
+    title: 사업성 분석
+    kind: narrative
+    topics: [business.plan, business.risks]
+    tables: [revenue_costs]
+    instructions: 기술 도입자의 사업화 계획, 추정 매출의 근거와 위험 요인을 설명한다.
+
+  - id: royalty
+    title: 가치 산정 — 로열티공제법
+    kind: tables
+    template:
+      - text: "기준 로열티율 {{v:base_royalty_rate}}에 기술의 비중 {{v:royalty_tech_share}}, 조정계수 {{v:adjustment_factor}}, 개척률 {{v:pioneering_rate}}을 적용하여 최종 로열티율을 {{v:final_royalty_rate}}로 산정하였다."
+      - text: "경제적 수명 {{v:economic_life}} 동안의 추정 매출액에 최종 로열티율을 곱한 세후 로열티 수입을 할인율 {{v:discount_rate}}로 할인한 결과, 로열티공제법에 의한 기술가치는 {{v:royalty_value}}이다."
+    tables: [royalty_rate, royalty_cashflow]
+
+  - id: income
+    title: 가치 산정 — 기술요소법 (비교)
+    kind: tables
+    template:
+      - text: "같은 추정 매출과 할인율로 기술요소법을 적용한 결과 기술가치는 {{v:tech_value}}이다 (기술기여도 {{v:contribution}})."
+    tables: [contribution, cashflow]
+
+  - id: conclusion
+    title: 평가 결론
+    kind: tables
+    template:
+      - text: "평가방법별 결과와 결론 근거는 다음 표와 같으며, 최종 평가액은 {{v:concluded_value}}이다."
+    tables: [conclusion]
+
+  - id: sensitivity
+    title: 민감도 분석
+    kind: tables
+    template:
+      - text: "최종 로열티율과 할인율의 변화에 따른 로열티공제법 기술가치의 변동은 다음 표와 같다."
+    tables: [royalty_sensitivity]
+
+  - id: opinion
+    title: 종합 의견
+    kind: narrative
+    topics: [tech.differentiation, market.overview, business.risks]
+    requires_evaluator: true
+    instructions: 앞선 분석을 바탕으로 평가 결과의 적정성, 기술료 협상 시 유의 사항(정액·경상 기술료 구조, 실시권 유형)을 요약한다. 평가자가 최종 검토한다.
+
+  - id: appendix
+    title: 부록
+    kind: appendix
+    template:
+      - text: "{{clause:ai_notice}}"
+        clause: ai_notice
+    tables: [assumptions, evidence]
