@@ -1,0 +1,7 @@
+{
+  "name": "tve-e2e",
+  "private": true,
+  "type": "module",
+  "description": "워크벤치 브라우저 E2E (Playwright)",
+  "devDependencies": { "playwright": "1.63.0" }
+}

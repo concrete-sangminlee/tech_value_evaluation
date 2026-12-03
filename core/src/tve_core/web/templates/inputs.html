@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}입력 — {{ project.name }}{% endblock %}
+{% block content %}
+<p class="muted"><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
+<h1>평가 입력</h1>
+
+<div class="inputs-layout">
+<nav class="card side">
+  <strong>섹션</strong>
+  <ol>
+    {% for s in sections %}
+    {% set errs = f.section_errors(s, errors) %}
+    <li><a href="#{{ s.id }}">{{ s.title }}</a>{% if errs %} <span class="chip s-stale">{{ errs|length }}</span>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  <hr>
+  <strong>미리 계산</strong>
+  {% if preview %}
+  <table class="mini">
+    <tr><td>기술가치(기술요소법)</td><td class="num">{{ '{:,.1f}'.format(preview.tech_value) }}</td></tr>
+    {% if preview.royalty %}<tr><td>로열티공제법</td><td class="num">{{ '{:,.1f}'.format(preview.royalty.value) }}</td></tr>
+    <tr><td>최종 로열티율</td><td class="num">{{ '{:.2%}'.format(preview.royalty.final_rate) }}</td></tr>{% endif %}
+    {% if preview.conclusion %}<tr><td><strong>최종 평가액</strong></td><td class="num"><strong>{{ '{:,.1f}'.format(preview.conclusion.value) }}</strong></td></tr>{% endif %}
+    <tr><td>경제적 수명</td><td class="num">{{ '{:.2f}'.format(preview.economic_life.years) }}년</td></tr>
+    <tr><td>할인율</td><td class="num">{{ '{:.2%}'.format(preview.discount_rate.rate) }}</td></tr>
+    <tr><td>기술기여도</td><td class="num">{{ '{:.2%}'.format(preview.contribution.value) }}</td></tr>
+    {% if preview.in_kind %}<tr><td>출자 가액 ÷ 보수적 하한</td><td class="num">{{ '{:.0%}'.format(1 / preview.in_kind.conservative_coverage) }}</td></tr>{% endif %}
+  </table>
+  <p class="muted">단위: {{ draft.meta.currency_unit }}. 저장하면 다시 계산합니다.</p>
+  {% else %}
+  <p class="muted">입력을 모두 채우면 결과가 보입니다. 남은 항목 {{ errors|length }}개.</p>
+  {% endif %}
+  <p><a href="/projects/{{ project.id }}#input">고급: YAML로 편집</a></p>
+</nav>
+
+<div>
+{% for s in sections %}
+{% set errs = f.section_errors(s, errors) %}
+<section class="card" id="{{ s.id }}">
+  <h2>{{ s.title }}</h2>
+  {% if s.intro %}<p class="muted">{{ s.intro }}</p>{% endif %}
+  {% if errs %}<ul class="issue-error">{% for e in errs[:8] %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  <form method="post" action="/projects/{{ project.id }}/inputs/{{ s.id }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="fields">
+    {% for fld in s.fields if f.visible(fld, draft) %}
+      {% set val = f.display_value(fld, draft) %}
+      {% if fld.kind == 'series' %}
+      <div class="field wide">
+        <label>{{ fld.label }}{% if fld.percent_series %} (%){% elif fld.unit %} ({{ draft.meta.currency_unit if fld.unit == '금액' else fld.unit }}){% endif %}</label>
+        <div class="series">
+          {% for v in val %}<input type="text" inputmode="decimal" name="{{ fld.path }}" value="{{ v }}" aria-label="{{ fld.label }} {{ loop.index }}년차" placeholder="{{ loop.index }}년">{% endfor %}
+        </div>
+      </div>
+      {% elif fld.kind == 'checkbox' %}
+      <div class="field wide"><label><input type="checkbox" name="{{ fld.path }}" {% if val %}checked{% endif %}> {{ fld.label }}</label></div>
+      {% elif fld.kind == 'select' %}
+      <div class="field"><label>{{ fld.label }}
+        <select name="{{ fld.path }}">
+          <option value="">(선택)</option>
+          {% for k, lbl in fld.options %}<option value="{{ k }}" {% if val == k %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
+        </select></label></div>
+      {% elif fld.kind == 'textarea' %}
+      <div class="field wide"><label>{{ fld.label }}<textarea name="{{ fld.path }}" rows="3">{{ val }}</textarea></label></div>
+      {% else %}
+      <div class="field {{ 'wide' if fld.kind == 'text' }}"><label>{{ fld.label }}{% if fld.kind == 'percent' %} (%){% elif fld.unit %} ({{ draft.meta.currency_unit if fld.unit == '금액' else fld.unit }}){% endif %}
+        <input type="{{ 'date' if fld.kind == 'date' else 'text' }}" {% if fld.kind in ('number', 'percent') %}inputmode="decimal"{% endif %} name="{{ fld.path }}" value="{{ val }}"></label>
+        {% if fld.help %}<span class="muted">{{ fld.help }}</span>{% endif %}</div>
+      {% endif %}
+    {% endfor %}
+    </div>
+
+    {% for sheet in s.sheets %}
+    {% set scores = f.sheet_scores(sheet, draft) %}
+    {% set weights = f.sheet_weights(sheet, draft) %}
+    {% set memos = notes.get(sheet.id, {}) %}
+    <h3>{{ sheet.title }}</h3>
+    <p class="muted">{{ sheet.help }}</p>
+    <table class="sheet">
+      <tr><th>구분</th><th>항목</th>{% if sheet.weights %}<th>가중치</th>{% endif %}
+        {% for lbl in sheet.labels %}<th class="score">{{ lbl }}</th>{% endfor %}<th>근거 메모</th></tr>
+      {% for item in sheet.items %}{% set i = loop.index0 %}
+      <tr>
+        <td class="muted">{{ item.group }}</td>
+        <td title="{{ item.help }}">{{ item.name }}{% if item.help %} <span class="muted">ⓘ</span>{% endif %}</td>
+        {% if sheet.weights %}<td><input class="w" type="text" inputmode="decimal" name="weight.{{ sheet.id }}.{{ i }}" value="{{ '%g' % weights[i] }}" aria-label="{{ item.name }} 가중치"></td>{% endif %}
+        {% for score in range(sheet.low, sheet.high + 1) %}
+        <td class="score"><input type="radio" name="sheet.{{ sheet.id }}.{{ i }}" value="{{ score }}" {% if scores[i] == score %}checked{% endif %} aria-label="{{ item.name }} {{ score }}"></td>
+        {% endfor %}
+        <td><input type="text" name="memo.{{ sheet.id }}.{{ i }}" value="{{ memos.get(i|string, '') }}" aria-label="{{ item.name }} 근거"></td>
+      </tr>
+      {% endfor %}
+      {% set done = scores | reject('none') | list %}
+      <tr><td></td><td><strong>합계</strong></td>{% if sheet.weights %}<td></td>{% endif %}<td colspan="{{ sheet.high - sheet.low + 2 }}">
+        {% if done|length == scores|length %}{{ done | sum }}점{% else %}{{ done|length }}/{{ scores|length }} 항목 입력{% endif %}</td></tr>
+    </table>
+    {% endfor %}
+
+    {% if 'composition' in s.special %}
+    {% set table = draft.contribution.tech_share_table or [] %}
+    <h3>기술구성표로 기술의 비중 계산 (표 28)</h3>
+    <p class="muted">구성기술 비중(A)과 그 안의 요소기술 비중(B)은 각각 합 100%. 대상기술이 구현하는 요소기술에 표시하면 기술의 비중 = Σ A × (표시한 B의 합).</p>
+    {% for c in range([table|length, 4]|max) %}{% set comp = table[c] if c < table|length else None %}
+    <fieldset class="comp">
+      <legend>구성기술 {{ c + 1 }}</legend>
+      <label>이름 <input type="text" name="comp.{{ c }}.name" value="{{ comp.name if comp else '' }}"></label>
+      <label>비중 A (%) <input class="w" type="text" inputmode="decimal" name="comp.{{ c }}.weight" value="{{ '%g' % (comp.weight * 100) if comp else '' }}"></label>
+      <table>
+        <tr><th>요소기술</th><th>비중 B (%)</th><th>대상기술</th></tr>
+        {% for e in range([comp.elements|length if comp else 0, 4]|max) %}{% set el = comp.elements[e] if comp and e < comp.elements|length else None %}
+        <tr><td><input type="text" name="comp.{{ c }}.el.{{ e }}.name" value="{{ el.name if el else '' }}" aria-label="구성기술 {{ c + 1 }} 요소기술 {{ e + 1 }}"></td>
+          <td><input class="w" type="text" inputmode="decimal" name="comp.{{ c }}.el.{{ e }}.weight" value="{{ '%g' % (el.weight * 100) if el else '' }}" aria-label="구성기술 {{ c + 1 }} 요소기술 {{ e + 1 }} 비중"></td>
+          <td><input type="checkbox" name="comp.{{ c }}.el.{{ e }}.target" {% if el and el.target %}checked{% endif %} aria-label="구성기술 {{ c + 1 }} 요소기술 {{ e + 1 }} 대상"></td></tr>
+        {% endfor %}
+      </table>
+    </fieldset>
+    {% endfor %}
+    {% endif %}
+
+    {% if 'comparables' in s.special %}
+    {% set rows = draft.royalty.base_rate.comparables or [] %}
+    <h3>유사 거래사례</h3>
+    <table>
+      <tr><th>거래</th><th>로열티율 (%)</th><th>채택</th><th>출처</th></tr>
+      {% for i in range([rows|length, 5]|max) %}{% set r = rows[i] if i < rows|length else None %}
+      <tr><td><input type="text" name="cmp.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="거래 {{ i + 1 }}"></td>
+        <td><input class="w" type="text" name="cmp.{{ i }}.rate" value="{{ '%g' % (r.rate * 100) if r else '' }}" aria-label="거래 {{ i + 1 }} 로열티율"></td>
+        <td><input type="checkbox" name="cmp.{{ i }}.adopted" {% if not r or r.adopted %}checked{% endif %} aria-label="거래 {{ i + 1 }} 채택"></td>
+        <td><input type="text" name="cmp.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="거래 {{ i + 1 }} 출처"></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+
+    {% if 'external' in s.special %}
+    {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
+    <h3>방법별 가중치 (가중평균 방식일 때)와 엔진 밖 방법</h3>
+    <table>
+      <tr><th>방법</th><th>결과 (엔진 밖 방법만)</th><th>가중치</th></tr>
+      {% for name in ['기술요소법', '로열티공제법'] %}
+      <tr><td>{{ name }}</td><td class="muted">엔진 계산</td><td><input class="w" type="text" name="w.{{ name }}" value="{{ '%g' % w[name] if name in w else '' }}" aria-label="{{ name }} 가중치"></td></tr>
+      {% endfor %}
+      {% for i in range([ext|length, 3]|max) %}{% set r = ext[i] if i < ext|length else None %}
+      <tr><td><input type="text" name="ext.{{ i }}.method" value="{{ r.method if r else '' }}" placeholder="예: 거래사례비교법" aria-label="외부 방법 {{ i + 1 }}"></td>
+        <td><input class="w" type="text" name="ext.{{ i }}.value" value="{{ '%g' % r.value if r else '' }}" aria-label="외부 방법 {{ i + 1 }} 결과"></td>
+        <td><input class="w" type="text" name="ext.{{ i }}.weight" value="{{ '%g' % w[r.method] if r and r.method in w else '' }}" aria-label="외부 방법 {{ i + 1 }} 가중치"></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+
+    {% if 'scenarios' in s.special %}
+    {% set rows = draft.scenarios or [] %}
+    <h3>시나리오 (기술요소법)</h3>
+    <table>
+      <tr><th>이름</th><th>설명</th><th>할인율 (%)</th><th>수명 (년)</th><th>산업기술요소 (%)</th></tr>
+      {% for i in range(4) %}{% set r = rows[i] if i < rows|length else None %}
+      {% set q = f.scenario_quick_fields(r.overrides if r else {}) %}
+      <tr><td><input type="text" name="sc.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="시나리오 {{ i + 1 }}">
+          {% if r %}<input type="hidden" name="sc.{{ i }}.orig" value="{{ r.name }}">{% endif %}</td>
+        <td><input type="text" name="sc.{{ i }}.description" value="{{ (r.description or '') if r else '' }}" aria-label="시나리오 {{ i + 1 }} 설명">
+          {% if q.other %}<span class="muted">그 밖의 변경 유지: {{ q.other | join(', ') }} (YAML에서 편집)</span>{% endif %}</td>
+        <td>{% if 'discount_rate' in q.other %}<span class="muted">YAML</span>{% else %}<input class="w" type="text" name="sc.{{ i }}.rate" value="{{ '%g' % (q.rate * 100) if q.rate is not none else '' }}" aria-label="시나리오 {{ i + 1 }} 할인율">{% endif %}</td>
+        <td>{% if 'economic_life' in q.other %}<span class="muted">YAML</span>{% else %}<input class="w" type="text" name="sc.{{ i }}.life" value="{{ '%g' % q.life if q.life is not none else '' }}" aria-label="시나리오 {{ i + 1 }} 수명">{% endif %}</td>
+        <td>{% if 'contribution' in q.other %}<span class="muted">YAML</span>{% else %}<input class="w" type="text" name="sc.{{ i }}.industry" value="{{ '%g' % (q.industry * 100) if q.industry is not none else '' }}" aria-label="시나리오 {{ i + 1 }} 산업기술요소">{% endif %}</td></tr>
+      {% endfor %}
+    </table>
+    {% if rows|length > 4 %}<p class="issue-warning">시나리오가 {{ rows|length }}개입니다. 5번째부터는 YAML에서 편집하세요 (이 화면에서 저장하면 4개만 남습니다).</p>{% endif %}
+    {% endif %}
+
+    <p><button {% if locked %}disabled{% endif %}>{{ s.title }} 저장</button></p>
+  </form>
+</section>
+{% endfor %}
+</div>
+</div>
+{% endblock %}

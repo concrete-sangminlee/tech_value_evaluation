@@ -86,6 +86,9 @@ class ProjectRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     retain_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    input_notes: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )  # 입력 항목별 근거 메모 (점수표 등)
     input_draft: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     confirmed_input: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     confidential_terms: Mapped[list[str]] = mapped_column(JSON, default=list)

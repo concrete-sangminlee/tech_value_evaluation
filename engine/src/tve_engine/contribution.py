@@ -83,11 +83,25 @@ def resolve_contribution(
 
     if methodology == Methodology.KR_GUIDE_2021:
         assert inp.tech_share is not None
+        if inp.tech_share_table:
+            rec.assume("contribution.composition")
+        for i, comp in enumerate(inp.tech_share_table):
+            targeted = sum(e.weight for e in comp.elements if e.target)
+            rec.step(
+                f"contribution.composition[{i}]",
+                f"기술구성: {comp.name}",
+                comp.weight * targeted,
+                "비율",
+                formula=f"구성기술 비중 {comp.weight:.0%} × 대상 요소기술 비중 합 {targeted:.0%}",
+            )
         share: float | None = rec.step(
             "contribution.tech_share",
             "기술의 비중",
             inp.tech_share,
             "비율",
+            formula="Σ 구성기술 비중 × 대상 요소기술 비중 (표 28)"
+            if inp.tech_share_table
+            else None,
             source=inp.tech_share_source,
         )
         rec.assume("contribution.formula_2021")

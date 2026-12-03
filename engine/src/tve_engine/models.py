@@ -317,11 +317,52 @@ class TechStrengthInput(StrictModel):
         return self
 
 
+class CompositionElement(StrictModel):
+    name: str
+    weight: Ratio = Field(description="요소기술 비중 (B), 구성기술 안에서 합 100%")
+    target: bool = Field(default=False, description="대상기술(특허)이 이 요소기술을 구현하는가")
+
+
+class CompositionComponent(StrictModel):
+    name: str
+    weight: Ratio = Field(description="구성기술 비중 (A), 합 100%")
+    elements: list[CompositionElement] = Field(default_factory=list)
+
+
 class ContributionInput(StrictModel):
     industry_factor: IndustryFactorInput
     tech_share: Ratio | None = Field(default=None, description="기술의 비중 (2021판)")
     tech_share_source: str | None = None
+    tech_share_table: list[CompositionComponent] = Field(
+        default_factory=list,
+        description="기술구성표 (표 28). 있으면 기술의 비중을 계산한다",
+    )
     tech_strength: TechStrengthInput
+
+    @model_validator(mode="before")
+    @classmethod
+    def _composition(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or not data.get("tech_share_table"):
+            return data
+        from .scoring import composition_share
+
+        table = [
+            CompositionComponent.model_validate(c) if isinstance(c, dict) else c
+            for c in data["tech_share_table"]
+        ]
+        share = composition_share(
+            [(c.weight, [(e.weight, e.target) for e in c.elements]) for c in table]
+        )
+        given = data.get("tech_share")
+        if given is not None and abs(float(given) - share) > 1e-9:
+            raise ValueError(
+                f"tech_share {float(given):.4%}가 기술구성표 계산값 {share:.4%}와 다릅니다"
+            )
+        return {
+            **data,
+            "tech_share": share,
+            "tech_share_source": data.get("tech_share_source") or "기술구성표",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +382,10 @@ class WaccBuildupInput(StrictModel):
         default="equity", description="기술사업화 위험프리미엄을 더할 위치"
     )
     tech_risk_scores: list[int] = Field(
-        default_factory=list, description="기술사업화 위험 평가 점수 (기록용)"
+        default_factory=list, description="기술사업화 위험 평가 점수 10항목 (1~5점, 표 24)"
+    )
+    tech_risk_method: Literal["direct", "scores"] = Field(
+        default="direct", description="scores: 평가 점수로 위험프리미엄을 계산 (p.102 함수)"
     )
     base_cost_of_debt: float = Field(ge=0, lt=0.5, description="기준 차입금리")
     debt_spread: float | None = Field(default=None, ge=0, lt=0.5, description="추가위험 스프레드")
@@ -352,6 +396,24 @@ class WaccBuildupInput(StrictModel):
     marginal_tax_rate: Ratio = Field(description="이자비용 절세효과에 쓰는 한계세율")
     spread_table: str = "kr-debt-spread-2021"
     source: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _risk_from_scores(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or data.get("tech_risk_method") != "scores":
+            return data
+        from .scoring import TECH_RISK_ITEMS, tech_risk_premium
+
+        scores = list(data.get("tech_risk_scores") or [])
+        if len(scores) != len(TECH_RISK_ITEMS) or any(not 1 <= s <= 5 for s in scores):
+            raise ValueError(f"기술사업화 위험 평가는 {len(TECH_RISK_ITEMS)}개 항목 1~5점입니다")
+        premium = tech_risk_premium(sum(scores))
+        given = data.get("tech_risk_premium")
+        if given not in (None, 0, 0.0) and abs(float(given) - premium) > 1e-9:
+            raise ValueError(
+                f"tech_risk_premium {float(given):.4%}가 평가 점수 계산값 {premium:.4%}와 다릅니다"
+            )
+        return {**data, "tech_risk_premium": premium}
 
     @model_validator(mode="after")
     def _spread(self) -> WaccBuildupInput:

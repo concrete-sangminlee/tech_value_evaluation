@@ -60,6 +60,16 @@ log = logging.getLogger("tve.service")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 
 
+def _flatten(data: Any, prefix: str = "") -> dict[str, Any]:
+    """중첩 입력을 경로 → 값으로 편다 (목록은 통째로 비교)."""
+    if isinstance(data, dict):
+        out: dict[str, Any] = {}
+        for k, v in data.items():
+            out.update(_flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+        return out
+    return {prefix: data}
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -975,6 +985,97 @@ class ProjectService:
         _, errors = validation_errors(data)
         self.audit.append(user.actor, "input.update", pid, {"valid": not errors})
         return errors
+
+    def document(self, user: User, pid: str, doc_id: str) -> Document:
+        """근거 원문 보기. 열람 기록을 남긴다."""
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            row = s.scalars(
+                select(DocumentRow).where(
+                    DocumentRow.project_id == pid, DocumentRow.doc_id == doc_id
+                )
+            ).first()
+            if row is None:
+                raise NotFoundError(f"문서를 찾을 수 없습니다: {doc_id}")
+            doc = Document.model_validate(row.parsed)
+        self.audit.append(user.actor, "document.view", pid, {"doc_id": doc_id})
+        return doc
+
+    def valuation_history(self, user: User, pid: str) -> list[dict[str, Any]]:
+        """가치 산정 실행 이력과 직전 실행 대비 입력 변경."""
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            rows = list(
+                s.scalars(
+                    select(ValuationRow)
+                    .where(ValuationRow.project_id == pid)
+                    .order_by(ValuationRow.id)
+                )
+            )
+            items = [(r.id, r.created_at, r.created_by, r.input, r.result) for r in rows]
+        history: list[dict[str, Any]] = []
+        previous: dict[str, Any] | None = None
+        for vid, at, by, inp, result in items:
+            flat = _flatten(inp)
+            changes = (
+                [
+                    {"path": k, "before": previous.get(k), "after": flat.get(k)}
+                    for k in sorted(set(previous) | set(flat))
+                    if previous.get(k) != flat.get(k)
+                ]
+                if previous is not None
+                else []
+            )
+            conclusion = (result.get("conclusion") or {}).get("value")
+            history.append(
+                {
+                    "id": vid,
+                    "at": _utc(at),
+                    "by": by,
+                    "tech_value": result.get("tech_value"),
+                    "concluded_value": conclusion
+                    if conclusion is not None
+                    else result.get("tech_value"),
+                    "changes": changes,
+                }
+            )
+            previous = flat
+        return list(reversed(history))
+
+    def input_notes(self, user: User, pid: str) -> dict[str, Any]:
+        with self.db.session() as s:
+            return dict(self._row(s, user, pid).input_notes or {})
+
+    def save_input_section(
+        self, user: User, pid: str, draft: dict[str, Any], notes: dict[str, Any], section: str
+    ) -> list[str]:
+        """입력 화면 한 섹션을 저장한다 (초안 + 근거 메모)."""
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            draft = jsonable(draft)
+            changed = draft != row.input_draft
+            row.input_draft = draft
+            row.input_notes = notes
+            if changed:
+                self._unconfirm(s, row, user, f"입력 수정: {section}")
+        _, errors = validation_errors(draft)
+        self.audit.append(
+            user.actor, "input.update", pid, {"section": section, "valid": not errors}
+        )
+        return errors
+
+    def preview(self, user: User, pid: str) -> ValuationResult | None:
+        """입력 초안이 완성되어 있으면 저장 없이 미리 계산한다."""
+        draft, errors = self.input_draft(user, pid)
+        if errors:
+            return None
+        try:
+            return evaluate_full(ValuationInput.model_validate(draft)).result
+        except ValueError:
+            return None
 
     def confirm_parameters(self, user: User, pid: str) -> ValuationInput:
         require(user, Role.EVALUATOR)
