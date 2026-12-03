@@ -80,6 +80,16 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "개척률 × (1 − 세율) ÷ (1+r)^t (2021 실무가이드 p.122)",
         S.VERIFIED,
     ),
+    "royalty.model_2": (
+        "로열티공제법 모델 Ⅱ: 기술가치 = Σ 매출액 × 합리적 로열티율 × 지식재산 보호비중 × "
+        "(1 − 세율) ÷ (1+r)^t × 지식재산 유효성 (2021 실무가이드 p.135, IP 담보 특화)",
+        S.VERIFIED,
+    ),
+    "royalty.adjustment2_interpolation": (
+        "합리적 로열티율 = 조정계수2 획득값(10개 항목 1~5점 합, 기준 30)으로 업종별 Q1~중앙값~Q3 "
+        "선형 보간 (2021 실무가이드 p.139, 표 35)",
+        S.VERIFIED,
+    ),
     "royalty.base_rate_order": (
         "기준 로열티율 결정 순서: 유사 거래사례 → 업종별 통계(중앙값 원칙) → 상관행법 "
         "(2021 실무가이드 pp.124~126)",
@@ -95,7 +105,8 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         S.VERIFIED,
     ),
     "royalty.tax_on_royalty": (
-        "로열티 수입에 누진세율 구간을 적용 (가이드 예시는 기간 평균 실효세율 적용)",
+        "로열티 수입에 누진세율 구간을 적용 (모델 Ⅱ 예시 표 38·p.146은 로열티 수입 규모별 "
+        "유효세율, 모델 Ⅰ 예시는 기간 평균 실효세율)",
         S.UNVERIFIED,
     ),
     "discount.end_of_year": (

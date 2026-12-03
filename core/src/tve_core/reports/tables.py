@@ -252,7 +252,13 @@ def royalty_cashflow_table(inp: ValuationInput, result: ValuationResult) -> Tabl
         ]
         for r in result.royalty.table
     ]
-    rows.append(["합계", "", "", "", "", "", money(result.royalty.value)])
+    roy = result.royalty
+    if roy.model == "model_2" and roy.pv_total is not None and roy.ip_validity is not None:
+        rows.append(["현재가치 합계", "", "", "", "", "", money(roy.pv_total)])
+        rows.append(["지식재산 유효성", "", "", "", "", "", f"{roy.ip_validity:.1%}"])
+        rows.append(["기술가치", "", "", "", "", "", money(roy.value)])
+    else:
+        rows.append(["합계", "", "", "", "", "", money(roy.value)])
     return TableBlock(
         id="royalty_cashflow",
         title=f"로열티 수입과 현재가치 (단위: {inp.meta.currency_unit.value})",

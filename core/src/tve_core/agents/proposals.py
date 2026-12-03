@@ -47,7 +47,7 @@ PARAMETERS: dict[str, tuple[ValueKind, str]] = {
     "discount_rate.buildup.base_cost_of_debt": ("number", "기준 차입금리"),
     "discount_rate.buildup.debt_ratio": ("number", "타인자본 비중"),
     "discount_rate.buildup.marginal_tax_rate": ("number", "한계세율"),
-    # 로열티공제법 (기술이전)
+    # 로열티공제법 (기술이전, IP 담보 모델 Ⅱ)
     "royalty.base_rate.operating_margin": ("number", "영업이익률 (상관행법)"),
     "royalty.base_rate.industry.industry_code": ("text", "로열티율 통계 업종 코드"),
     "royalty.base_rate.industry.q1": ("number", "업종 로열티율 Q1"),
@@ -55,6 +55,8 @@ PARAMETERS: dict[str, tuple[ValueKind, str]] = {
     "royalty.base_rate.industry.q3": ("number", "업종 로열티율 Q3"),
     "royalty.adjustment.scores": ("int_list", "조정계수1 평가 점수 15개 (−2~+2)"),
     "royalty.pioneering_rate": ("number", "개척률"),
+    "royalty.adjustment2.scores": ("int_list", "조정계수2 평가 점수 10개 (1~5, 모델 Ⅱ)"),
+    "royalty.ip_validity.scores": ("number_list", "지식재산 유효성 점수 8개 (5점 척도, 모델 Ⅱ)"),
 }
 
 Confidence = Literal["low", "medium", "high"]

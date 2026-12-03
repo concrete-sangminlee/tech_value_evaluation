@@ -70,6 +70,9 @@ def _check_royalty(result: Any, expected: dict[str, Any], tol: float) -> None:
     assert royalty is not None
     assert _close(royalty.final_rate, expected["final_rate"], tol)
     assert _close(royalty.value, expected["value"], tol)
+    for key in ("pv_total", "ip_validity"):
+        if key in expected:
+            assert _close(getattr(royalty, key), expected[key], tol), key
     if "guide_value" in expected:  # 가이드 표의 반올림 결과와는 반올림 단위 안에서 일치
         assert abs(royalty.value - expected["guide_value"]) < 0.5
     by_year = {row.period.year: row for row in royalty.table}

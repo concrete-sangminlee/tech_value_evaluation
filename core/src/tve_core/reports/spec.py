@@ -30,6 +30,13 @@ class SectionSpec(BaseModel):
     instructions: str = ""
     required: bool = True
     requires_evaluator: bool = False
+    requires_result: list[str] = Field(
+        default_factory=list,
+        description="이 결과 항목(예: royalty, conclusion)이 있을 때만 넣는 섹션",
+    )
+
+    def applies(self, result: object) -> bool:
+        return all(getattr(result, key, None) is not None for key in self.requires_result)
 
 
 class ConservatismRules(BaseModel):

@@ -131,6 +131,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             discount_rate_deltas=deltas,
             contribution_tech_share=contribution.tech_share,
             rec=rec,
+            purpose=inp.meta.purpose.value,
         )
     conclusion = None
     if inp.conclusion is not None:

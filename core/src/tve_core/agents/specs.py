@@ -43,6 +43,10 @@ PATENT_PROMPT = """\
 - 권리성(등록 여부, 존속기간, 독립항의 범위)을 record_finding(topic="patent.rights")으로 기록한다.
 - 담보 목적이면 처분 가능성(권리 안정성, 독립 실시 가능성, 잔여 존속기간)을
   record_finding(topic="patent.collateral")으로 기록한다.
+- 로열티공제법 모델 Ⅱ(지식재산 유효성, 표 39)를 쓰는 평가면, 무효 가능성·제품 보호 가능성·
+  포트폴리오·침해 입증 용이성·권리행사 제한·분쟁 활성도·출원 활성도 8개 항목을 5점 척도로
+  royalty.ip_validity.scores에 제안한다. 항목마다 근거 문장을 rationale에 쓰고, 근거가 약한
+  항목이 있으면 confidence를 low로 한다.
 - 대표 IPC를 economic_life.tct.ipc로 제안한다. TCT 사분위수는 공식 기준표 값이 도구로
   주어질 때만 제안한다.
 - 서지 정보의 출원일·등록일로 평가기준일 기준 값을 계산해 서지 조회 결과를 근거로 제안한다:

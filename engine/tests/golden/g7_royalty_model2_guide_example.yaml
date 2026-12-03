@@ -1,0 +1,60 @@
+name: 로열티공제법 모델 Ⅱ, 2021 실무가이드 예시 (금속 창호 레일, IP 담보)
+origin: guide-example
+description: >-
+  2021 「기술가치평가 실무가이드」 pp.144~146 예시. 매출액·WACC·법인세율(표 37: 10/20/22/25%,
+  지방소득세 포함)은 가이드 값을 그대로 쓴다. 기술요소법 입력은 엔진 형식을 맞추기 위한 값이며
+  가이드 예시에 없다. 조정계수2 항목별 평점은 가이드 표의 체크 표시가 텍스트로 남지 않아
+  합계(27점)만 맞춘 값이다.
+hand_calculation: |
+  조정계수2 획득값 27점 < 30 → 합리적 로열티율 = 2.5% + (3.0% − 2.5%) × (27 − 10) ÷ 20 = 2.925%
+  최종 로열티율 = 2.925% × 84.0% = 2.457% (가이드 표시 2.46%)
+  1차년도: 13,807 × 2.457% = 339.2, 법인세 (200 × 10% + 139.2 × 20%) × 1.1 = 52.6, 세후 286.6
+  할인계수 = 1 ÷ 1.1247^t (가이드 현가계수 0.8891, …, 0.4393)
+  로열티 수입 현재가치 합계 = 1,341.00 (가이드 1,341)
+  지식재산 유효성 = 23 ÷ 40 = 57.5%
+  기술가치 = 1,341.00 × 57.5% = 771.08 (가이드 771)
+input:
+  meta:
+    name: G7
+    valuation_date: 2020-12-31
+    purpose: ip_collateral
+  economic_life: {method: direct, years: 7}
+  revenue:
+    method: explicit
+    base_year_revenue: 12350
+    values: [13807, 14618, 15048, 15269, 15381, 13843, 12459]
+  operating: {cogs_ratio: 0.5, sga_ratio: 0.2}
+  tax:
+    method: progressive
+    brackets:
+      - {lower_won: 0, upper_won: 200000000, rate: 0.10}
+      - {lower_won: 200000000, upper_won: 20000000000, rate: 0.20}
+      - {lower_won: 20000000000, upper_won: 300000000000, rate: 0.22}
+      - {lower_won: 300000000000, rate: 0.25}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.84
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.1247}
+  royalty:
+    model: model_2
+    base_rate:
+      method: industry_stats
+      industry: {industry_code: C25, q1: 0.025, median: 0.03, q3: 0.05}
+      skipped_steps_reason: 비교 가능한 거래사례 없음
+    tech_share: 0.84
+    adjustment2:
+      scores: [3, 3, 3, 2, 3, 3, 2, 3, 3, 2]
+    ip_validity:
+      scores: [2.5, 2.5, 3.5, 2.5, 3.5, 2.5, 2.5, 3.5]
+expected:
+  royalty:
+    final_rate: 0.02457
+    value: 771.0762350302645
+    guide_value: 771
+    pv_total: 1341.002147878721
+    ip_validity: 0.575
+    rows:
+      - {year: 2021, discount_factor: 0.8891}
+      - {year: 2027, discount_factor: 0.4393}
+tolerance: 1.0e-9

@@ -65,7 +65,7 @@ def test_new_proposal_keys_and_royalty_guard(service: ProjectService) -> None:  
                 project_id=pid, kind="proposal", record_id="p1", data=prop.model_dump(mode="json")
             )
         )
-    with pytest.raises(StateError, match="기술이전 평가에서만"):
+    with pytest.raises(StateError, match="로열티공제법을 먼저 켜세요"):
         service.decide(kim, pid, "p1", accept=True)
     service.decide(kim, pid, "p1", accept=False)  # 거절은 가능
 

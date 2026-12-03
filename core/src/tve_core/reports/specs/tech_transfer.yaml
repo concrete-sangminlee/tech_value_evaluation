@@ -68,8 +68,8 @@ sections:
     title: 가치 산정 — 로열티공제법
     kind: tables
     template:
-      - text: "기준 로열티율 {{v:base_royalty_rate}}에 기술의 비중 {{v:royalty_tech_share}}, 조정계수 {{v:adjustment_factor}}, 개척률 {{v:pioneering_rate}}을 적용하여 최종 로열티율을 {{v:final_royalty_rate}}로 산정하였다."
-      - text: "경제적 수명 {{v:economic_life}} 동안의 추정 매출액에 최종 로열티율을 곱한 세후 로열티 수입을 할인율 {{v:discount_rate}}로 할인한 결과, 로열티공제법에 의한 기술가치는 {{v:royalty_value}}이다."
+      - text: "{{v:royalty_rate_text}}"
+      - text: "{{v:royalty_value_text}}"
     tables: [royalty_rate, royalty_cashflow]
 
   - id: income
