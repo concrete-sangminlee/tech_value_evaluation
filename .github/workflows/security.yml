@@ -24,7 +24,8 @@ jobs:
           uv venv .audit-venv
           uv pip install --python .audit-venv/bin/python -e engine -e "core[postgres,anthropic]" pip-audit
       - name: Audit
-        run: .audit-venv/bin/pip-audit --skip-editable --strict
+        # 우리 패키지(편집 설치)는 PyPI에 없으므로 건너뛰고, 의존성의 취약점만 실패로 본다
+        run: PIPAPI_PYTHON_LOCATION=.audit-venv/bin/python .audit-venv/bin/pip-audit --skip-editable
 
   # 저장소 전체 이력에서 비밀정보 검사
   gitleaks:
