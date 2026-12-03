@@ -8,7 +8,9 @@ CSRF 토큰을 확인한다.
 
 from __future__ import annotations
 
+import logging
 import secrets
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from ..agents.proposals import FINDING_TOPICS, PARAMETERS
 from ..auth import AuthorizationError, Role, User
 from ..graph import GraphLockedError, GraphOrderError
 from ..institution import InstitutionProfile, Qualification
+from ..logs import request_id, setup_logging
 from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
 
 HERE = Path(__file__).parent
@@ -40,8 +43,13 @@ class LoginRequired(Exception):
     pass
 
 
+log = logging.getLogger("tve.web")
+
+
 def create_app(service: ProjectService | None = None) -> FastAPI:
-    service = service or ProjectService(Settings.from_env())
+    if service is None:
+        setup_logging()
+        service = ProjectService(Settings.from_env())
     app = FastAPI(title="기술가치평가 워크벤치", docs_url=None, redoc_url=None)
     app.state.service = service
     app.add_middleware(
@@ -52,6 +60,31 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         session_cookie="tve_session",
         https_only=service.settings.secure_cookies,
     )
+
+    @app.middleware("http")
+    async def access_log(request: Request, call_next: Any) -> Response:
+        """요청 ID와 접근 로그 (경로 형식·상태·소요 시간만, 본문·쿼리 없음)."""
+        rid = request.headers.get("x-request-id", "")[:64] or secrets.token_hex(8)
+        token = request_id.set(rid)
+        started = time.monotonic()
+        try:
+            response: Response = await call_next(request)
+        finally:
+            request_id.reset(token)
+        route = request.scope.get("route")
+        log.info(
+            "request",
+            extra={
+                "request_id": rid,
+                "method": request.method,
+                "route": getattr(route, "path", "?"),
+                "status": response.status_code,
+                "ms": round((time.monotonic() - started) * 1000, 1),
+                "user": getattr(getattr(request.state, "user", None), "username", None),
+            },
+        )
+        response.headers["X-Request-ID"] = rid
+        return response
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -109,14 +142,15 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             raise HTTPException(403, "CSRF 토큰이 올바르지 않습니다")
 
     def user_of(request: Request) -> User:
-        username = request.session.get("user")
-        if not username:
+        cached = getattr(request.state, "user", None)
+        if isinstance(cached, User):
+            return cached
+        user = service.resolve_session(request.session.get("sid"))
+        if user is None:
+            request.session.pop("sid", None)
             raise LoginRequired()
-        try:
-            return service.get_user(str(username))
-        except NotFoundError:
-            request.session.clear()
-            raise LoginRequired() from None
+        request.state.user = user
+        return user
 
     def flash(request: Request, message: str, kind: str = "info") -> None:
         request.session.setdefault("flash", []).append({"kind": kind, "message": message})
@@ -124,7 +158,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     def page(request: Request, name: str, **context: Any) -> HTMLResponse:
         messages = request.session.pop("flash", [])
         user = None
-        if request.session.get("user"):
+        if request.session.get("sid"):
             try:
                 user = user_of(request)
             except LoginRequired:
@@ -195,13 +229,17 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             )
             return RedirectResponse("/login", status_code=303)
         request.session.clear()
-        request.session["user"] = user.username
+        request.session.clear()  # 세션 고정 공격 방지: 로그인 시 새 세션
+        request.session["sid"] = service.create_session(
+            user.username, request.headers.get("user-agent")
+        )
         csrf_token(request)
         return RedirectResponse("/", status_code=303)
 
     @app.post("/logout")
     async def logout(request: Request) -> Response:
         await check_csrf(request)
+        service.end_session(request.session.get("sid"))
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
@@ -227,7 +265,14 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         user = user_of(request)
         if not user.has(Role.ADMIN):
             raise AuthorizationError("관리자만 볼 수 있습니다")
-        return page(request, "users.html", roles=list(Role))
+        return page(request, "users.html", roles=list(Role), sessions=service.active_sessions(user))
+
+    @app.post("/admin/users/{username}/revoke")
+    async def revoke_user_sessions(request: Request, username: str) -> Response:
+        await check_csrf(request)
+        count = service.revoke_sessions(user_of(request), username, "관리자 화면")
+        flash(request, f"{username}의 세션 {count}개를 끊었습니다")
+        return RedirectResponse("/admin/users", status_code=303)
 
     @app.post("/admin/users")
     async def add_user(request: Request) -> Response:
@@ -466,6 +511,13 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         service.issue(user_of(request), pid)
         flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
         return back(pid, "#gates")
+
+    @app.post("/projects/{pid}/retention")
+    async def set_retention(request: Request, pid: str, until: str = Form("")) -> Response:
+        await check_csrf(request)
+        service.set_retention(user_of(request), pid, date.fromisoformat(until) if until else None)
+        flash(request, "보존 기한을 저장했습니다")
+        return back(pid, "#delete")
 
     @app.post("/projects/{pid}/delete")
     async def delete_project(request: Request, pid: str, reason: str = Form("")) -> Response:

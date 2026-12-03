@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import secrets
-from datetime import date
+import socket
+import threading
+import time
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -43,6 +48,7 @@ from .storage import (
     ProjectRow,
     RecordRow,
     ReportRow,
+    SessionRow,
     SettingRow,
     UserRow,
     ValuationRow,
@@ -50,6 +56,42 @@ from .storage import (
 )
 
 T = TypeVar("T")
+log = logging.getLogger("tve.service")
+WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+class _Heartbeat:
+    """작업을 처리하는 동안 주기적으로 하트비트를 남긴다 (워커 비정상 종료 탐지용)."""
+
+    def __init__(self, service: ProjectService, job_id: int, interval: float | None = None) -> None:
+        self.service, self.job_id = service, job_id
+        self.interval = interval or max(1.0, service.settings.job_stale_seconds / 5)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.service.heartbeat(self.job_id)
+            except Exception:  # 하트비트 실패가 작업을 멈추지는 않는다
+                log.warning("heartbeat failed", extra={"job_id": self.job_id})
+
+    def __enter__(self) -> _Heartbeat:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
 
 AGENT_NODES = {
     "extraction": "extraction",
@@ -80,6 +122,13 @@ class Settings(BaseModel):
     secure_cookies: bool = False
     login_max_failures: int = 5
     login_lockout_seconds: int = 900
+    session_idle_minutes: int = 60
+    session_max_hours: int = 8
+    job_stale_seconds: int = 300
+    job_max_attempts: int = 3
+    retention_days: int | None = Field(
+        default=None, description="프로젝트 기본 보존 기간(일). 없으면 기한 없음"
+    )
     blob_key: str | None = Field(
         default=None, description="원문 파일 암호화 마스터 키 (base64, 32바이트). 운영 필수"
     )
@@ -105,6 +154,15 @@ class Settings(BaseModel):
             ]
         if env.get("TVE_INLINE_JOBS"):
             values["inline_jobs"] = env["TVE_INLINE_JOBS"] not in ("0", "false", "False")
+        for var, field in [
+            ("TVE_SESSION_IDLE_MINUTES", "session_idle_minutes"),
+            ("TVE_SESSION_MAX_HOURS", "session_max_hours"),
+            ("TVE_JOB_STALE_SECONDS", "job_stale_seconds"),
+            ("TVE_JOB_MAX_ATTEMPTS", "job_max_attempts"),
+            ("TVE_RETENTION_DAYS", "retention_days"),
+        ]:
+            if env.get(var):
+                values[field] = int(env[var])
         if env.get("TVE_SECURE_COOKIES"):
             values["secure_cookies"] = env["TVE_SECURE_COOKIES"] in ("1", "true", "True")
         return cls(**values)
@@ -265,6 +323,7 @@ class ProjectView(BaseModel):
     documents: int
     proposals: int
     findings: int
+    retain_until: date | None = None
 
 
 class ProjectService:
@@ -399,6 +458,11 @@ class ProjectService:
                     graph=graph.dump(),
                     input_draft=input_template(name, valuation_date, purpose, currency_unit),
                     members=[user.username],
+                    retain_until=(
+                        date.today() + timedelta(days=self.settings.retention_days)
+                        if self.settings.retention_days
+                        else None
+                    ),
                 )
             )
         self.audit.append(user.actor, "project.create", pid, {"purpose": purpose})
@@ -452,6 +516,7 @@ class ProjectService:
                 documents=docs,
                 proposals=counts["proposal"],
                 findings=counts["finding"],
+                retain_until=row.retain_until,
             )
 
     def _graph_update(
@@ -504,6 +569,120 @@ class ProjectService:
         counts["blobs"] = self.blobs.delete_namespace(pid)
         self.audit.append(user.actor, "project.delete", pid, {"reason": reason, **counts})
         return counts
+
+    # ------------------------------------------------------------------ 세션
+
+    def create_session(self, username: str, client: str | None = None) -> str:
+        """로그인 세션을 만든다. 돌려주는 토큰은 쿠키에만 두고 DB에는 해시만 저장한다."""
+        token = secrets.token_urlsafe(32)
+        with self.db.session() as s, s.begin():
+            s.add(
+                SessionRow(
+                    id=_token_hash(token),
+                    username=username,
+                    expires_at=now() + timedelta(hours=self.settings.session_max_hours),
+                    client=(client or "")[:256] or None,
+                )
+            )
+        return token
+
+    def resolve_session(self, token: str | None) -> User | None:
+        """세션 토큰 → 사용자. 만료·유휴 초과·강제 종료·비활성 계정이면 None."""
+        if not token:
+            return None
+        current = now()
+        with self.db.session() as s, s.begin():
+            row = s.get(SessionRow, _token_hash(token))
+            if row is None or row.revoked_at is not None:
+                return None
+            idle = timedelta(minutes=self.settings.session_idle_minutes)
+            if _utc(row.expires_at) < current or _utc(row.last_seen_at) + idle < current:
+                row.revoked_at = current
+                return None
+            user = s.scalars(select(UserRow).where(UserRow.username == row.username)).first()
+            if user is None or not user.active:
+                row.revoked_at = current
+                return None
+            row.last_seen_at = current
+            username = row.username
+        return self.get_user(username)
+
+    def end_session(self, token: str | None) -> None:
+        if not token:
+            return
+        with self.db.session() as s, s.begin():
+            row = s.get(SessionRow, _token_hash(token))
+            if row is not None and row.revoked_at is None:
+                row.revoked_at = now()
+
+    def revoke_sessions(self, by: User | None, username: str, reason: str) -> int:
+        """사용자의 모든 세션을 끊는다 (관리자 또는 본인, 비밀번호 변경 시 자동)."""
+        if by is not None and by.username != username:
+            require(by, Role.ADMIN)
+        with self.db.session() as s, s.begin():
+            rows = s.scalars(
+                select(SessionRow).where(
+                    SessionRow.username == username, SessionRow.revoked_at.is_(None)
+                )
+            ).all()
+            for row in rows:
+                row.revoked_at = now()
+        actor = by.actor if by else "system"
+        self.audit.append(
+            actor, "session.revoke", None, {"user": username, "count": len(rows), "reason": reason}
+        )
+        return len(rows)
+
+    def active_sessions(self, user: User) -> list[dict[str, Any]]:
+        require(user, Role.ADMIN)
+        current = now()
+        idle = timedelta(minutes=self.settings.session_idle_minutes)
+        with self.db.session() as s:
+            rows = s.scalars(
+                select(SessionRow)
+                .where(SessionRow.revoked_at.is_(None))
+                .order_by(SessionRow.last_seen_at.desc())
+            ).all()
+            return [
+                {
+                    "username": r.username,
+                    "created_at": _utc(r.created_at),
+                    "last_seen_at": _utc(r.last_seen_at),
+                    "client": r.client,
+                }
+                for r in rows
+                if _utc(r.expires_at) >= current and _utc(r.last_seen_at) + idle >= current
+            ]
+
+    # ------------------------------------------------------------------ 보존 기간
+
+    def set_retention(self, user: User, pid: str, until: date | None) -> None:
+        require(user, Role.ADMIN)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            row.retain_until = until
+        self.audit.append(
+            user.actor, "project.retention", pid, {"until": until.isoformat() if until else None}
+        )
+
+    def expired_projects(self, on: date | None = None) -> list[dict[str, Any]]:
+        today = on or date.today()
+        with self.db.session() as s:
+            rows = s.scalars(
+                select(ProjectRow).where(
+                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < today
+                )
+            ).all()
+            return [{"id": r.id, "name": r.name, "retain_until": r.retain_until} for r in rows]
+
+    def purge_expired(self, user: User, on: date | None = None) -> list[str]:
+        """보존 기한이 지난 프로젝트를 삭제한다 (관리자, crypto-shredding)."""
+        require(user, Role.ADMIN)
+        purged = []
+        for p in self.expired_projects(on):
+            self.delete_project(user, p["id"], f"보존 기간 만료 ({p['retain_until']})")
+            purged.append(p["id"])
+        return purged
 
     # ------------------------------------------------------------------ 기관
 
@@ -1115,6 +1294,9 @@ class ProjectService:
             if job is None or job.status != "queued":
                 return
             job.status = "running"
+            job.started_at = job.heartbeat_at = now()
+            job.attempts = (job.attempts or 0) + 1
+            job.worker = WORKER_ID
             kind, pid, payload, username = (
                 job.kind,
                 job.project_id,
@@ -1122,10 +1304,12 @@ class ProjectService:
                 job.requested_by,
             )
         user = self.get_user(username)
+        started = time.monotonic()
         try:
             if kind != "analysis":
                 raise ValueError(f"알 수 없는 작업: {kind}")
-            result = self._do_analysis(user, pid, payload["agents"])
+            with _Heartbeat(self, job_id):
+                result = self._do_analysis(user, pid, payload["agents"])
             status, error = "done", None
         except Exception as exc:  # 작업 실패는 기록하고 그래프에 반영한다
             result, status, error = None, "failed", f"{type(exc).__name__}: {exc}"
@@ -1141,7 +1325,46 @@ class ProjectService:
         with self.db.session() as s, s.begin():
             job = _must(s.get(JobRow, job_id), "작업")
             job.status, job.error, job.result, job.finished_at = status, error, result, now()
+        elapsed = time.monotonic() - started
+        log.info(
+            "job finished",
+            extra={"job_id": job_id, "kind": kind, "status": status, "seconds": round(elapsed, 3)},
+        )
         self.audit.append("system:worker", f"job.{status}", pid, {"job_id": job_id, "kind": kind})
+
+    def heartbeat(self, job_id: int) -> None:
+        with self.db.session() as s, s.begin():
+            job = s.get(JobRow, job_id)
+            if job is not None and job.status == "running":
+                job.heartbeat_at = now()
+
+    def recover_stale_jobs(self) -> dict[str, list[int]]:
+        """하트비트가 끊긴 작업(워커 비정상 종료)을 다시 대기시킨다.
+
+        재시도 한도를 넘은 작업은 실패로 처리한다.
+        """
+        cutoff = now() - timedelta(seconds=self.settings.job_stale_seconds)
+        requeued: list[int] = []
+        failed: list[int] = []
+        with self.db.session() as s, s.begin():
+            stale = s.scalars(
+                select(JobRow)
+                .where(JobRow.status == "running", JobRow.heartbeat_at < cutoff)
+                .with_for_update(skip_locked=True)
+            ).all()
+            for job in stale:
+                if (job.attempts or 0) >= self.settings.job_max_attempts:
+                    job.status, job.finished_at = "failed", now()
+                    job.error = f"워커 응답 없음: 재시도 {job.attempts}회 초과"
+                    failed.append(job.id)
+                else:
+                    job.status, job.worker = "queued", None
+                    requeued.append(job.id)
+        for jid in requeued:
+            self.audit.append("system:worker", "job.requeued", None, {"job_id": jid})
+        for jid in failed:
+            self.audit.append("system:worker", "job.failed", None, {"job_id": jid, "stale": True})
+        return {"requeued": requeued, "failed": failed}
 
     def job(self, user: User, job_id: int) -> dict[str, Any]:
         with self.db.session() as s:
