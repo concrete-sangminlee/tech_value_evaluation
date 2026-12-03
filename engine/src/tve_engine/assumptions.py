@@ -117,6 +117,11 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "기술의 비중 = Σ 구성기술 비중 × 대상 요소기술 비중 (2021 실무가이드 표 28)",
         S.VERIFIED,
     ),
+    "life.tct_model1": (
+        "경제적 수명 = TCT 중앙값 × (1 + 영향요인 10개 평점(−2~+2) 합계 ÷ 20) "
+        "(2021 실무가이드 p.69 모델 Ⅰ, 예시 8 × 1.1 = 8.8 → 9년)",
+        S.VERIFIED,
+    ),
     "life.round": ("소수 수명은 반올림 (2021 실무가이드 p.72)", S.VERIFIED),
     "life.floor": ("소수 수명은 내림 (가이드 외 방식: 가이드는 반올림)", S.UNVERIFIED),
 }

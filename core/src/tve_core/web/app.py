@@ -547,6 +547,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             terms=service.terms(user, pid),
             llm_ready=service.gateway is not None,
             usage=service.usage(user, pid),
+            members=service.members(user, pid),
         )
 
     @app.post("/projects/{pid}/documents")
@@ -768,6 +769,15 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             project=service.project(user, pid),
             history=service.valuation_history(user, pid),
         )
+
+    @app.post("/projects/{pid}/members")
+    async def members(
+        request: Request, pid: str, username: str = Form(), action: str = Form("add")
+    ) -> Response:
+        await check_csrf(request)
+        service.set_member(user_of(request), pid, username.strip(), action == "add")
+        flash(request, f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}")
+        return back(pid, "#members")
 
     @app.post("/projects/{pid}/revision")
     async def revision(request: Request, pid: str, reason: str = Form("")) -> Response:

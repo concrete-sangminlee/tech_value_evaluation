@@ -32,6 +32,8 @@ PARAMETERS: dict[str, tuple[ValueKind, str]] = {
     "economic_life.tct.q3": ("number", "TCT 3사분위"),
     "economic_life.tct.ipc": ("text", "대표 IPC"),
     "economic_life.factor_scores": ("int_list", "기술수명 영향요인 점수"),
+    "economic_life.legal_remaining_years": ("number", "권리 법적 잔존기간(년)"),
+    "economic_life.elapsed_since_registration": ("number", "특허 등록 후 경과연수"),
     "contribution.industry_factor.value": ("number", "산업기술요소"),
     "contribution.tech_share": ("number", "기술의 비중"),
     "contribution.tech_strength.technical_scores": ("int_list", "기술성 평가 점수 10개"),
@@ -45,6 +47,14 @@ PARAMETERS: dict[str, tuple[ValueKind, str]] = {
     "discount_rate.buildup.base_cost_of_debt": ("number", "기준 차입금리"),
     "discount_rate.buildup.debt_ratio": ("number", "타인자본 비중"),
     "discount_rate.buildup.marginal_tax_rate": ("number", "한계세율"),
+    # 로열티공제법 (기술이전)
+    "royalty.base_rate.operating_margin": ("number", "영업이익률 (상관행법)"),
+    "royalty.base_rate.industry.industry_code": ("text", "로열티율 통계 업종 코드"),
+    "royalty.base_rate.industry.q1": ("number", "업종 로열티율 Q1"),
+    "royalty.base_rate.industry.median": ("number", "업종 로열티율 중앙값"),
+    "royalty.base_rate.industry.q3": ("number", "업종 로열티율 Q3"),
+    "royalty.adjustment.scores": ("int_list", "조정계수1 평가 점수 15개 (−2~+2)"),
+    "royalty.pioneering_rate": ("number", "개척률"),
 }
 
 Confidence = Literal["low", "medium", "high"]

@@ -32,6 +32,18 @@ CASES += [
         ),
     ),
     ("loss_years", make_input({"operating": {"cogs_ratio": [0.9, 0.7, 0.5]}})),
+    (
+        "lead_prorate",
+        make_input(
+            {
+                "economic_life": {
+                    "years": 1.5,
+                    "rounding": "prorate",
+                    "commercialization_lead_years": 1,
+                }
+            }
+        ),
+    ),
 ]
 
 ROW_FIELDS = [
