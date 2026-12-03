@@ -1,0 +1,11 @@
+# gitleaks 설정: 기본 규칙 + 테스트 전용 가짜 값만 좁게 허용한다.
+# 허용 항목을 늘릴 때는 그 값이 실제 비밀이 아님을 코드 리뷰에서 확인한다.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "테스트 고정값 (실제 키 아님)"
+regexTarget = "line"
+regexes = [
+  '''BLOB_KEY = "q2VlYXpCvrDw3mHNP0b6l3cGjD0rDj1f0B2Ue8m2hUo="''',
+]

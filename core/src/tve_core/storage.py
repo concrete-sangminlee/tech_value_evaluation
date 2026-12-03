@@ -51,6 +51,18 @@ class UserRow(Base):
     roles: Mapped[list[str]] = mapped_column(JSON, default=list)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    mfa_secret: Mapped[str | None] = mapped_column(Text, nullable=True)  # 암호화된 TOTP 비밀값
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 코드 재사용 방지
+    recovery_codes: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    password_history: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    sso_subject: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True, index=True
+    )  # SSO(OIDC) 사용자 식별자
 
 
 class SessionRow(Base):
@@ -356,6 +368,37 @@ class BlobStore:
             raise PermissionError("데이터 키가 삭제된 파일입니다")
         body = raw[len(BLOB_MAGIC) :]
         return AESGCM(dek).decrypt(body[:12], body[12:], key.encode())
+
+    def rewrap(self, new_master: bytes) -> list[Path]:
+        """모든 프로젝트 데이터 키를 새 마스터 키로 다시 감싼다 (파일 내용은 그대로).
+
+        1단계: 새로 감싼 키를 .dek.new로 모두 쓴다. 2단계(commit_rewrap): 이름을 바꿔 교체한다.
+        중간에 멈추면 .dek(옛 키)가 그대로 남아 옛 마스터 키로 계속 읽을 수 있다.
+        """
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        if self.master_key is None:
+            raise ValueError("현재 마스터 키가 없습니다 (암호화하지 않은 저장소)")
+        if len(new_master) != 32:
+            raise ValueError("새 마스터 키는 32바이트여야 합니다")
+        staged = []
+        for dek_path in sorted(self.root.glob(f"*/{DEK_FILE}")):
+            namespace = dek_path.parent.name
+            dek = self._dek(namespace, create=False)
+            assert dek is not None
+            nonce = secrets.token_bytes(12)
+            new_path = dek_path.with_name(DEK_FILE + ".new")
+            _write_private(
+                new_path,
+                nonce + AESGCM(new_master).encrypt(nonce, dek, f"dek:{namespace}".encode()),
+            )
+            staged.append(new_path)
+        return staged
+
+    def commit_rewrap(self, staged: list[Path], new_master: bytes) -> None:
+        for path in staged:
+            os.replace(path, path.with_name(DEK_FILE))
+        self.master_key = new_master
 
     def delete_namespace(self, namespace: str) -> int:
         """프로젝트 원본 파일을 지운다. 데이터 키를 먼저 지운다 (crypto-shredding)."""

@@ -4,7 +4,8 @@
     python -m tve_core.demo
     uvicorn tve_core.web.app:create_app --factory
 
-시연 계정의 비밀번호는 고정값이므로 시연 환경에서만 쓴다.
+시연 계정의 비밀번호는 고정값이므로 시연 환경에서만 쓴다. 관리자 2단계 인증 없이 시연하려면
+서버를 TVE_MFA_REQUIRED_ROLES= (빈 값)으로 띄운다.
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ def example_input() -> dict[str, Any]:
 
 def seed(service: ProjectService) -> str:
     admin = None
+    # 시연 계정은 첫 로그인 비밀번호 변경을 요구하지 않는다
+    service.settings = service.settings.model_copy(update={"force_password_change": False})
     for username, name, roles in USERS:
         user = service.create_user(username, name, DEMO_PASSWORD, roles, by=admin)
         admin = admin or user

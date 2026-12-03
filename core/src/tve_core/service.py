@@ -36,9 +36,22 @@ from .evidence.models import Evidence
 from .graph import NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
 from .llm.gateway import Gateway, GatewayConfig
+from .policy import (
+    HISTORY,
+    hash_recovery,
+    new_recovery_codes,
+    new_totp_secret,
+    otpauth_uri,
+    password_problems,
+    seal,
+    unseal,
+    verify_totp,
+)
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.qa import QaReport, Severity
+from .scanning import ClamdScanner, Scanner, describe, find_pii, mask_pii
 from .security import DataClass
+from .sso import OidcConfig
 from .storage import (
     BlobStore,
     Database,
@@ -136,6 +149,19 @@ class Settings(BaseModel):
     session_max_hours: int = 8
     job_stale_seconds: int = 300
     job_max_attempts: int = 3
+    mfa_required_roles: list[str] = Field(
+        default_factory=lambda: ["admin"], description="2단계 인증을 반드시 써야 하는 역할"
+    )
+    force_password_change: bool = Field(
+        default=True, description="관리자가 만든·초기화한 계정은 첫 로그인 때 비밀번호 변경"
+    )
+    password_max_days: int | None = Field(
+        default=None, description="비밀번호 만료(일). 없으면 만료 없음"
+    )
+    av_url: str | None = Field(default=None, description="백신 주소 (clamd://호스트:포트)")
+    av_fail_open: bool = Field(default=False, description="백신 검사 불가 시 업로드 허용")
+    pii_mask: bool = Field(default=False, description="추출 텍스트의 개인정보를 가린다")
+    oidc: OidcConfig | None = Field(default=None, description="기관 통합 로그인 (OIDC)")
     retention_days: int | None = Field(
         default=None, description="프로젝트 기본 보존 기간(일). 없으면 기한 없음"
     )
@@ -170,9 +196,29 @@ class Settings(BaseModel):
             ("TVE_JOB_STALE_SECONDS", "job_stale_seconds"),
             ("TVE_JOB_MAX_ATTEMPTS", "job_max_attempts"),
             ("TVE_RETENTION_DAYS", "retention_days"),
+            ("TVE_PASSWORD_MAX_DAYS", "password_max_days"),
         ]:
             if env.get(var):
                 values[field] = int(env[var])
+        if "TVE_MFA_REQUIRED_ROLES" in env:
+            values["mfa_required_roles"] = [
+                r.strip() for r in env["TVE_MFA_REQUIRED_ROLES"].split(",") if r.strip()
+            ]
+        if env.get("TVE_FORCE_PASSWORD_CHANGE"):
+            values["force_password_change"] = env["TVE_FORCE_PASSWORD_CHANGE"] in (
+                "1",
+                "true",
+                "True",
+            )
+        if env.get("TVE_AV_URL"):
+            values["av_url"] = env["TVE_AV_URL"]
+        if env.get("TVE_AV_FAIL_OPEN"):
+            values["av_fail_open"] = env["TVE_AV_FAIL_OPEN"] in ("1", "true", "True")
+        if env.get("TVE_PII_MASK"):
+            values["pii_mask"] = env["TVE_PII_MASK"] in ("1", "true", "True")
+        oidc = OidcConfig.from_env()
+        if oidc is not None:
+            values["oidc"] = oidc
         if env.get("TVE_SECURE_COOKIES"):
             values["secure_cookies"] = env["TVE_SECURE_COOKIES"] in ("1", "true", "True")
         return cls(**values)
@@ -358,6 +404,9 @@ class ProjectService:
             gateway.audit = self.audit  # LLM 호출도 같은 감사 체인에 남긴다
         self.gateway = gateway
         self.transport = transport
+        self.scanner: Scanner | None = (
+            ClamdScanner.from_url(settings.av_url) if settings.av_url else None
+        )
         self._failures: dict[str, list[float]] = {}
 
     # ------------------------------------------------------------------ 사용자
@@ -379,12 +428,18 @@ class ProjectService:
                 require(by, Role.ADMIN)
             if s.scalars(select(UserRow).where(UserRow.username == username)).first():
                 raise ValueError(f"이미 있는 사용자입니다: {username}")
+            problems = password_problems(password, username)
+            if problems:
+                raise ValueError("비밀번호 규칙: " + "; ".join(problems))
             s.add(
                 UserRow(
                     username=username,
                     display_name=display_name,
                     password_hash=hash_password(password),
                     roles=[r.value for r in roles],
+                    password_changed_at=now(),
+                    # 관리자가 정해 준 임시 비밀번호는 첫 로그인 때 바꾸게 한다
+                    must_change_password=bool(by) and self.settings.force_password_change,
                 )
             )
         self.audit.append(
@@ -441,6 +496,210 @@ class ProjectService:
     def has_users(self) -> bool:
         with self.db.session() as s:
             return s.scalars(select(UserRow).limit(1)).first() is not None
+
+    # ------------------------------------------------------------------ 계정 보안
+
+    def _mfa_master(self) -> bytes:
+        return (
+            self.settings.master_key() or hashlib.sha256(self.settings.secret_key.encode()).digest()
+        )
+
+    def _user_row(self, s: Any, username: str) -> UserRow:
+        row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+        if row is None:
+            raise NotFoundError(f"사용자를 찾을 수 없습니다: {username}")
+        return row  # type: ignore[no-any-return]
+
+    def login(self, username: str, password: str) -> tuple[User | None, str]:
+        """비밀번호 확인. 결과: ok(바로 로그인), mfa(2단계 인증 필요), invalid, locked."""
+        user = self.authenticate(username, password)
+        if user is None:
+            return None, "locked" if self.is_locked(username) else "invalid"
+        with self.db.session() as s:
+            mfa = self._user_row(s, username).mfa_enabled
+        return user, "mfa" if mfa else "ok"
+
+    def verify_second_factor(self, username: str, code: str) -> bool:
+        """TOTP 코드(재사용 불가) 또는 1회용 복구 코드 확인."""
+        key = f"mfa:{username}"
+        if self.is_locked(key):
+            self.audit.append(f"user:{username}", "auth.mfa_locked", None, {})
+            return False
+        ok, method = False, "totp"
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            if row.mfa_enabled and row.mfa_secret:
+                step = verify_totp(unseal(row.mfa_secret, self._mfa_master()), code)
+                if step is not None and (row.mfa_last_step is None or step > row.mfa_last_step):
+                    row.mfa_last_step, ok = step, True
+                elif step is None and hash_recovery(code) in (row.recovery_codes or []):
+                    row.recovery_codes = [c for c in row.recovery_codes if c != hash_recovery(code)]
+                    ok, method = True, "recovery"
+        self.audit.append(
+            f"user:{username}", "auth.mfa" if ok else "auth.mfa_failed", None, {"method": method}
+        )
+        if not ok:
+            self._failures[key] = [*self._failures.get(key, []), time.monotonic()]
+        return ok
+
+    def mfa_begin(self, user: User) -> tuple[str, str]:
+        """2단계 인증 등록 시작: 새 비밀값과 인증 앱용 URI (확인 전에는 켜지지 않는다)."""
+        secret = new_totp_secret()
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, user.username)
+            if row.mfa_enabled:
+                raise StateError("이미 2단계 인증을 쓰고 있습니다")
+            row.mfa_secret = seal(secret, self._mfa_master())
+        return secret, otpauth_uri(secret, user.username)
+
+    def mfa_confirm(self, user: User, code: str) -> list[str]:
+        """인증 앱 코드로 등록을 마친다. 복구 코드(한 번만 보여 줌)를 돌려준다."""
+        codes = new_recovery_codes()
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, user.username)
+            if not row.mfa_secret or row.mfa_enabled:
+                raise StateError("먼저 2단계 인증 등록을 시작하세요")
+            step = verify_totp(unseal(row.mfa_secret, self._mfa_master()), code)
+            if step is None:
+                raise ValueError("코드가 맞지 않습니다. 인증 앱의 현재 코드를 넣으세요")
+            row.mfa_enabled, row.mfa_last_step = True, step
+            row.recovery_codes = [hash_recovery(c) for c in codes]
+        self.audit.append(user.actor, "mfa.enable", None, {})
+        return codes
+
+    def mfa_reset(self, by: User, username: str) -> None:
+        """관리자가 2단계 인증을 초기화한다 (기기 분실 등). 세션도 끊는다."""
+        require(by, Role.ADMIN)
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            row.mfa_enabled, row.mfa_secret, row.recovery_codes = False, None, []
+        self.audit.append(by.actor, "mfa.reset", None, {"user": username})
+        self.revoke_sessions(by, username, "2단계 인증 초기화")
+
+    def change_password(self, user: User, current: str, new: str) -> None:
+        with self.db.session() as s:
+            row = self._user_row(s, user.username)
+            if not verify_password(current, row.password_hash):
+                raise ValueError("현재 비밀번호가 맞지 않습니다")
+        self._set_password(user.username, new, by=user, must_change=False)
+
+    def reset_password(self, by: User, username: str, temporary: str) -> None:
+        """관리자가 임시 비밀번호로 초기화한다. 첫 로그인 때 바꾸게 하고 세션을 끊는다."""
+        require(by, Role.ADMIN)
+        self._set_password(
+            username, temporary, by=by, must_change=self.settings.force_password_change
+        )
+        self.revoke_sessions(by, username, "비밀번호 초기화")
+
+    def _set_password(self, username: str, new: str, *, by: User, must_change: bool) -> None:
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            history = [*(row.password_history or []), row.password_hash]
+            problems = password_problems(new, username, history)
+            if problems:
+                raise ValueError("비밀번호 규칙: " + "; ".join(problems))
+            row.password_hash = hash_password(new)
+            row.password_history = history[-HISTORY:]
+            row.password_changed_at = now()
+            row.must_change_password = must_change
+        self.audit.append(
+            by.actor,
+            "password.change",
+            None,
+            {"user": username, "by_admin": by.username != username},
+        )
+
+    def sso_login(self, claims: dict[str, Any], username_claim: str) -> User:
+        """검증된 OIDC 클레임으로 계정을 찾는다. 계정은 관리자가 미리 만들어 둬야 한다."""
+        subject = f"{claims['iss']}|{claims['sub']}"
+        with self.db.session() as s, s.begin():
+            row = s.scalars(select(UserRow).where(UserRow.sso_subject == subject)).first()
+            if row is None:
+                username = str(claims.get(username_claim) or "")
+                row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+                if row is None or not username:
+                    self.audit.append(
+                        f"sso:{subject}", "auth.sso_unknown", None, {"username": username}
+                    )
+                    raise AuthorizationError(
+                        "워크벤치에 등록되지 않은 계정입니다. 관리자에게 계정 생성을 요청하세요"
+                    )
+                if row.sso_subject is not None:
+                    raise AuthorizationError("이미 다른 통합 로그인 계정에 연결된 사용자입니다")
+                row.sso_subject = subject
+            if not row.active:
+                raise AuthorizationError("비활성 계정입니다")
+            username = row.username
+        self.audit.append(f"user:{username}", "auth.sso", None, {"issuer": claims["iss"]})
+        return self.get_user(username)
+
+    def account_actions(self, user: User) -> list[str]:
+        """로그인 후 먼저 해야 할 일: change_password, enroll_mfa."""
+        actions = []
+        with self.db.session() as s:
+            row = self._user_row(s, user.username)
+            expired = False
+            if self.settings.password_max_days and row.password_changed_at is not None:
+                age = now() - _utc(row.password_changed_at)
+                expired = age > timedelta(days=self.settings.password_max_days)
+            if (row.must_change_password or expired) and not row.sso_subject:
+                actions.append("change_password")
+            required = set(self.settings.mfa_required_roles) & set(row.roles)
+            if required and not row.mfa_enabled and not row.sso_subject:
+                actions.append("enroll_mfa")
+        return actions
+
+    def rotate_master_key(self, by: User, new_key_b64: str) -> dict[str, int]:
+        """마스터 키 교체: 프로젝트 데이터 키를 다시 감싸고 2단계 인증 비밀값을 다시 봉인한다.
+
+        원문 파일은 다시 암호화하지 않는다 (데이터 키가 그대로이므로). 끝나면 TVE_BLOB_KEY를 새
+        값으로 바꾸고 재시작해야 한다.
+        """
+        require(by, Role.ADMIN)
+        new = Settings(blob_key=new_key_b64).master_key()
+        if new is None:
+            raise ValueError("새 마스터 키가 필요합니다")
+        old_master = self._mfa_master()
+        staged = self.blobs.rewrap(new)
+        with self.db.session() as s, s.begin():
+            rows = list(s.scalars(select(UserRow).where(UserRow.mfa_secret.is_not(None))))
+            for row in rows:
+                assert row.mfa_secret is not None
+                row.mfa_secret = seal(unseal(row.mfa_secret, old_master), new)
+            self.blobs.commit_rewrap(staged, new)
+        self.settings = self.settings.model_copy(update={"blob_key": new_key_b64})
+        result = {"projects": len(staged), "mfa_secrets": len(rows)}
+        self.audit.append(by.actor, "key.rotate", None, result)
+        return result
+
+    def list_users(self, by: User) -> list[dict[str, Any]]:
+        require(by, Role.ADMIN)
+        with self.db.session() as s:
+            return [
+                {
+                    "username": r.username,
+                    "display_name": r.display_name,
+                    "roles": [Role(x).label for x in r.roles],
+                    "active": r.active,
+                    "mfa": r.mfa_enabled,
+                    "sso": bool(r.sso_subject),
+                    "must_change": r.must_change_password,
+                }
+                for r in s.scalars(select(UserRow).order_by(UserRow.username))
+            ]
+
+    def account(self, user: User) -> dict[str, Any]:
+        with self.db.session() as s:
+            row = self._user_row(s, user.username)
+            return {
+                "mfa_enabled": row.mfa_enabled,
+                "mfa_pending": bool(row.mfa_secret) and not row.mfa_enabled,
+                "recovery_left": len(row.recovery_codes or []),
+                "password_changed_at": _utc(row.password_changed_at)
+                if row.password_changed_at
+                else None,
+                "sso": bool(row.sso_subject),
+            }
 
     # ------------------------------------------------------------------ 프로젝트
 
@@ -737,7 +996,11 @@ class ProjectService:
         self, user: User, pid: str, filename: str, data: bytes, data_class: DataClass = DataClass.C3
     ) -> Document:
         require(user, Role.EVALUATOR)
+        with self.db.session() as s:
+            self._row(s, user, pid)  # 권한 확인 뒤에 검사·저장
+        self._scan(user, pid, filename, data)
         doc = ingest(data, filename, data_class=data_class)
+        doc = self._pii(doc)
         key = self.blobs.put(data, namespace=pid)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
@@ -770,6 +1033,47 @@ class ProjectService:
             },
         )
         return doc
+
+    def _scan(self, user: User, pid: str, filename: str, data: bytes) -> None:
+        if self.scanner is None:
+            return
+        result = self.scanner.scan(data)
+        if result.clean:
+            return
+        digest = hashlib.sha256(data).hexdigest()
+        if result.signature:
+            self.audit.append(
+                user.actor,
+                "upload.infected",
+                pid,
+                {"sha256": digest, "signature": result.signature, "filename": filename},
+            )
+            raise ValueError(f"악성코드가 발견되어 업로드를 거부했습니다: {result.signature}")
+        self.audit.append(
+            user.actor, "upload.scan_error", pid, {"sha256": digest, "error": result.error}
+        )
+        if not self.settings.av_fail_open:
+            raise StateError(f"백신 검사를 할 수 없어 업로드를 거부했습니다 ({result.error})")
+        log.warning("av scan unavailable, accepted (fail open)", extra={"project": pid})
+
+    def _pii(self, doc: Document) -> Document:
+        found = find_pii(doc.text())
+        if not found:
+            return doc
+        warnings = [*doc.warnings, f"개인정보 의심: {describe(found)}"]
+        if not self.settings.pii_mask:
+            return doc.model_copy(update={"warnings": warnings})
+        blocks = [
+            b.model_copy(
+                update={
+                    "text": mask_pii(b.text),
+                    "cells": tuple(mask_pii(c) for c in b.cells) if b.cells else b.cells,
+                }
+            )
+            for b in doc.blocks
+        ]
+        warnings.append("개인정보를 가린 텍스트로 분석합니다 (원본은 암호화 보관)")
+        return doc.model_copy(update={"blocks": blocks, "warnings": warnings})
 
     def documents(self, user: User, pid: str) -> list[Document]:
         with self.db.session() as s:

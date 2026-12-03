@@ -8,5 +8,6 @@
     <p><label>비밀번호<input type="password" name="password" required autocomplete="current-password"></label></p>
     <button>로그인</button>
   </form>
+  {% if sso_label %}<hr><p><a class="btn" href="/login/sso">{{ sso_label }}</a></p>{% endif %}
 </section>
 {% endblock %}

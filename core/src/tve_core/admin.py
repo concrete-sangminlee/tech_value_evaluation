@@ -8,6 +8,7 @@ tve-admin export-audit <파일>        감사 로그를 JSON Lines로 내보내�
 tve-admin migrate                   DB 스키마를 최신 버전으로 (앱·워커 시작 시에도 자동 실행)
 tve-admin purge-expired [--apply]   보존 기한이 지난 프로젝트 삭제 (기본은 목록만)
 tve-admin revoke-sessions <아이디>   사용자의 로그인 세션을 모두 끊기
+tve-admin rotate-blob-key           마스터 키 교체 (TVE_BLOB_KEY → TVE_BLOB_KEY_NEW, 앱 중지 후)
 """
 
 from __future__ import annotations
@@ -121,6 +122,23 @@ def cmd_revoke_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rotate_blob_key(_: argparse.Namespace) -> int:
+    new = os.environ.get("TVE_BLOB_KEY_NEW")
+    if not new:
+        print("TVE_BLOB_KEY_NEW에 새 키를 넣으세요 (tve-admin gen-key)", file=sys.stderr)
+        return 1
+    result = _service().rotate_master_key(SYSTEM, new)
+    print(
+        f"데이터 키 {result['projects']}개, 2단계 인증 비밀값 {result['mfa_secrets']}개를 "
+        "새 키로 바꿨습니다"
+    )
+    print(
+        "이제 TVE_BLOB_KEY를 새 값으로 바꾸고 앱·워커를 다시 시작하세요. "
+        "옛 키는 백업 복원용으로 백업 보존 기간 동안 보관합니다"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tve-admin", description="기술가치평가 워크벤치 운영 명령"
@@ -143,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("revoke-sessions", help="사용자 세션 모두 끊기")
     p.add_argument("username")
     p.set_defaults(func=cmd_revoke_sessions)
+    sub.add_parser("rotate-blob-key", help="마스터 키 교체").set_defaults(func=cmd_rotate_blob_key)
     args = parser.parse_args(argv)
     code: int = args.func(args)
     return code

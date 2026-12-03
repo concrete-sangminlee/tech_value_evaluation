@@ -1,0 +1,53 @@
+name: security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"  # 매주 월요일: 새로 공개된 취약점 확인
+
+permissions:
+  contents: read
+
+jobs:
+  # 의존성 취약점 (PyPI 권고 DB)
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python -e engine -e "core[postgres,anthropic]" pip-audit
+      - name: Audit
+        run: .venv/bin/pip-audit --skip-editable --strict
+
+  # 저장소 전체 이력에서 비밀정보 검사
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan history
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            detect --source /repo --config /repo/.gitleaks.toml --no-banner --redact -v
+
+  # 컨테이너 이미지 SBOM (납품 문서용)
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -f deploy/Dockerfile -t tve-workbench:sbom .
+      - name: Generate SBOM (SPDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: tve-workbench:sbom
+          format: spdx-json
+          output-file: tve-workbench.spdx.json
+          upload-artifact: true

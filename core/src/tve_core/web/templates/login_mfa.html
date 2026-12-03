@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" style="max-width:420px;margin:40px auto">
+  <h1>2단계 인증</h1>
+  <p class="muted">인증 앱의 6자리 코드를 넣으세요. 기기를 잃어버렸다면 복구 코드를 넣으세요.</p>
+  <form method="post" action="/login/mfa">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>코드<input type="text" name="code" required autocomplete="one-time-code" inputmode="numeric" autofocus></label></p>
+    <button>확인</button>
+  </form>
+</section>
+{% endblock %}

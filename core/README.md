@@ -25,6 +25,7 @@
 | `migrate`, `migrations/` | DB 스키마 마이그레이션 (Alembic, 시작 시 자동 적용) | C1 |
 | `logs` | 구조화 로그 (JSON, 요청 ID) | C1 |
 | `web/forms` | 평가 입력 화면: 섹션별 폼, 점수표(표 17·24·29·31), 기술구성표, 거래사례·시나리오, 근거 메모, 미리 계산. 저장해도 입력이 바뀌지 않는지 왕복 테스트 | C2 |
+| `policy`, `sso`, `scanning` | 비밀번호 정책·2단계 인증(TOTP)·복구 코드, 기관 통합 로그인(OIDC), 백신 연동·개인정보 탐지 | C3 |
 | `admin` | 운영 명령 `tve-admin`: 설정 점검, 키 생성, 첫 관리자, 감사 로그 검증·내보내기 | M7 |
 | `worker` | 분석 작업 워커 (SIGTERM 시 처리 중 작업을 끝내고 종료) | M6·M7 |
 
@@ -159,6 +160,11 @@ export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs TVE_SE
 | `TVE_JOB_STALE_SECONDS`, `TVE_JOB_MAX_ATTEMPTS` | 하트비트가 끊긴 작업을 다시 대기시키는 기준, 재시도 한도 | 300초, 3회 |
 | `TVE_RETENTION_DAYS` | 새 프로젝트의 기본 보존 기간(일) | 없음 |
 | `TVE_LOG_FORMAT`, `TVE_LOG_LEVEL` | 로그 형식(`json`/`text`), 수준 | `json`, `INFO` |
+| `TVE_MFA_REQUIRED_ROLES` | 2단계 인증 필수 역할 (쉼표 구분, 빈 값이면 선택) | `admin` |
+| `TVE_FORCE_PASSWORD_CHANGE`, `TVE_PASSWORD_MAX_DAYS` | 관리자가 만든 계정의 첫 로그인 변경 강제, 비밀번호 만료(일) | `1`, 없음 |
+| `TVE_OIDC_*` | 기관 통합 로그인 (ISSUER, CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, USERNAME_CLAIM) | 없음 |
+| `TVE_AV_URL`, `TVE_AV_FAIL_OPEN` | 백신 주소(`clamd://호스트:3310`), 검사 불가 시 허용 여부 | 없음, `0` |
+| `TVE_PII_MASK` | 추출 텍스트의 개인정보 가림 | `0` |
 
 운영 배포는 [설치 안내](../docs/ops/deployment.md)를 따른다. `tve-admin check`가 운영 설정 미비(키 미설정, SQLite, 인라인 작업 등)를 잡아낸다.
 
