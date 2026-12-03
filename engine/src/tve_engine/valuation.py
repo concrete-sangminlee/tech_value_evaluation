@@ -39,6 +39,7 @@ from .models import (
     YearRow,
 )
 from .reference import ReferenceStore
+from .rnpv import evaluate_rnpv
 from .royalty import evaluate_royalty
 from .trace import NullRecorder, Recorder
 from .transfer import conclude, conclusion_warnings
@@ -133,11 +134,30 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             rec=rec,
             purpose=inp.meta.purpose.value,
         )
+    rnpv = None
+    if inp.rnpv is not None:
+        b = inp.discount_rate.buildup
+        rnpv = evaluate_rnpv(
+            inp.rnpv,
+            periods=resolved.periods,
+            revenue=resolved.revenue,
+            tax=resolved.tax,
+            discount_rate=resolved.discount_rate,
+            income_rows=rows,
+            royalty_rate=royalty.final_rate if royalty is not None else None,
+            lead_years=life.lead_years,
+            tech_risk_in_discount=inp.discount_rate.method == "wacc_buildup"
+            and b is not None
+            and (bool(b.tech_risk_scores) or bool(b.tech_risk_premium)),
+            rec=rec,
+        )
     conclusion = None
     if inp.conclusion is not None:
         engine_values = {"기술요소법": tech_value}
         if royalty is not None:
             engine_values["로열티공제법"] = royalty.value
+        if rnpv is not None:
+            engine_values["rNPV"] = rnpv.value
         conclusion = conclude(inp.conclusion, engine_values)
         rec.step(
             "value.concluded",
@@ -153,7 +173,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         )
         for w in conclusion_warnings(conclusion):
             rec.warn(w)
-    elif royalty is not None:
+    elif royalty is not None or rnpv is not None:
         rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
 
     result = ValuationResult(
@@ -174,6 +194,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         scenarios=scenarios,
         royalty=royalty,
         conclusion=conclusion,
+        rnpv=rnpv,
     )
     if inp.in_kind is not None:
         in_kind = check_in_kind(inp, result)

@@ -132,6 +132,38 @@
     </table>
     {% endif %}
 
+    {% if 'rnpv_rows' in s.special and draft.rnpv %}
+    {% set stages = draft.rnpv.stages or [] %}
+    <h3>개발 단계 (현재 단계부터 순서대로)</h3>
+    <table>
+      <tr><th>단계</th><th>기간 (년)</th><th>성공확률 (%)</th><th>출처</th></tr>
+      {% for i in range([stages|length + 1, 5]|max) %}{% set r = stages[i] if i < stages|length else None %}
+      <tr><td><input type="text" name="stg.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="단계 {{ i + 1 }}" placeholder="예: 임상2상"></td>
+        <td><input class="w" type="text" inputmode="numeric" name="stg.{{ i }}.years" value="{{ r.years if r else '' }}" aria-label="단계 {{ i + 1 }} 기간"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="stg.{{ i }}.rate" value="{{ '%g' % (r.success_rate * 100) if r else '' }}" aria-label="단계 {{ i + 1 }} 성공확률"></td>
+        <td><input type="text" name="stg.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="단계 {{ i + 1 }} 출처"></td></tr>
+      {% endfor %}
+    </table>
+    {% if draft.rnpv.variant == 'royalty' %}
+    {% set cash = [] %}
+    {% for c in draft.rnpv.front_payments or [] %}{% set _ = cash.append(('front', c)) %}{% endfor %}
+    {% for c in draft.rnpv.development_costs or [] %}{% set _ = cash.append(('cost', c)) %}{% endfor %}
+    <h3>Front 수입·기술개발비용 (몇 번째 해인지 입력)</h3>
+    <table>
+      <tr><th>종류</th><th>기간 (n년차)</th><th>금액 ({{ draft.meta.currency_unit }})</th><th>메모</th></tr>
+      {% for i in range([cash|length + 1, 4]|max) %}{% set item = cash[i] if i < cash|length else None %}
+      <tr><td><select name="rcf.{{ i }}.kind" aria-label="현금 항목 {{ i + 1 }} 종류">
+          <option value="">(선택)</option>
+          <option value="front" {% if item and item[0] == 'front' %}selected{% endif %}>Front 수입</option>
+          <option value="cost" {% if item and item[0] == 'cost' %}selected{% endif %}>기술개발비용</option></select></td>
+        <td><input class="w" type="text" inputmode="numeric" name="rcf.{{ i }}.period" value="{{ item[1].period if item else '' }}" aria-label="현금 항목 {{ i + 1 }} 기간"></td>
+        <td><input type="text" inputmode="decimal" name="rcf.{{ i }}.amount" value="{{ '%g' % item[1].amount if item else '' }}" aria-label="현금 항목 {{ i + 1 }} 금액"></td>
+        <td><input type="text" name="rcf.{{ i }}.label" value="{{ item[1].label or '' if item else '' }}" aria-label="현금 항목 {{ i + 1 }} 메모"></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+    {% endif %}
+
     {% if 'external' in s.special %}
     {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
     <h3>방법별 가중치 (가중평균 방식일 때)와 엔진 밖 방법</h3>

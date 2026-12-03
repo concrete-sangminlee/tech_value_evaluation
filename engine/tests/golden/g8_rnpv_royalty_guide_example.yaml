@@ -1,0 +1,61 @@
+name: 로열티 기반 rNPV, 2021 실무가이드 예시 ② (NK 세포치료제, 기술이전)
+origin: guide-example
+description: >-
+  2021 「기술가치평가 실무가이드」 pp.186~190 예시 ②. 개발 단계별 성공확률·기간, 연도별 매출,
+  경상로열티율 6.72%(= 6% × 70% × 160% × 100%), Front 수입, 기술개발비용, 할인율 9.22%,
+  법인세율(10/20/22/25%, 지방소득세 포함)은 가이드 값을 그대로 쓴다. 기술요소법 입력은 엔진 형식을
+  맞추기 위한 값이며 가이드 예시에 없다.
+hand_calculation: |
+  신약 승인확률: 1년차 임상1상 100%, 2~4년차 임상2상 64.1%, 5~6년차 임상3상 14.743%,
+  7~8년차 NDA 5.0421%, 9년차부터 출시 4.0135%
+  연도별 세전 = 매출 × 6.72% + Front − 개발비용, 법인세는 세전이 양수일 때만 누진세율
+  할인계수 = 1 ÷ 1.0922^t (기말)
+  승인확률 적용 전 현재가치 합계 = 73,336.2
+  위험조정 현재가치 합계 = 338.50 (가이드 339)
+input:
+  meta:
+    name: G8
+    valuation_date: 2020-12-31
+    purpose: tech_transfer
+  economic_life: {method: direct, years: 9, commercialization_lead_years: 8}
+  revenue:
+    method: explicit
+    base_year_revenue: 0
+    values: [0, 0, 0, 0, 0, 0, 0, 0, 33510, 170126, 345488, 526207, 712406, 723368, 550875, 419514, 319477]
+  operating: {cogs_ratio: 0.5, sga_ratio: 0.2}
+  tax:
+    method: progressive
+    brackets:
+      - {lower_won: 0, upper_won: 200000000, rate: 0.10}
+      - {lower_won: 200000000, upper_won: 20000000000, rate: 0.20}
+      - {lower_won: 20000000000, upper_won: 300000000000, rate: 0.22}
+      - {lower_won: 300000000000, rate: 0.25}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.7
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.0922}
+  rnpv:
+    variant: royalty
+    royalty_rate: 0.0672
+    probability_source: 2021 실무가이드 예시 ② 단계별 성공확률
+    stages:
+      - {name: 임상1상, years: 1, success_rate: 0.641}
+      - {name: 임상2상, years: 3, success_rate: 0.230}
+      - {name: 임상3상, years: 2, success_rate: 0.342}
+      - {name: NDA, years: 2, success_rate: 0.796}
+    front_payments:
+      - {period: 5, amount: 16675}
+      - {period: 7, amount: 11621}
+      - {period: 9, amount: 14904}
+    development_costs:
+      - {period: 1, amount: 1300}
+      - {period: 2, amount: 2500}
+      - {period: 3, amount: 2500}
+expected:
+  rnpv:
+    value: 338.5029088687666
+    guide_value: 339
+    unadjusted_value: 73336.21559492528
+    cumulative_probability: 0.04013516376
+tolerance: 1.0e-9

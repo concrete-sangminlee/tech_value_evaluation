@@ -40,6 +40,8 @@ def test_golden_case(path: Path) -> None:
 
     if "royalty" in expected:
         _check_royalty(result, expected["royalty"], tol)
+    if "rnpv" in expected:
+        _check_rnpv(result, expected["rnpv"], tol)
     if "tech_value" not in expected:
         return
     assert _close(result.tech_value, expected["tech_value"], tol)
@@ -79,3 +81,14 @@ def _check_royalty(result: Any, expected: dict[str, Any], tol: float) -> None:
     for row in expected.get("rows", []):
         # 가이드 현가계수는 소수 넷째 자리 반올림
         assert abs(by_year[row["year"]].discount_factor - row["discount_factor"]) < 5e-5
+
+
+def _check_rnpv(result: Any, expected: dict[str, Any], tol: float) -> None:
+    rnpv = result.rnpv
+    assert rnpv is not None
+    for key in ("value", "unadjusted_value", "cumulative_probability"):
+        if key in expected:
+            actual = getattr(rnpv, key)
+            assert _close(actual, expected[key], tol), f"{key}: {actual} != {expected[key]}"
+    if "guide_value" in expected:
+        assert abs(rnpv.value - expected["guide_value"]) < 0.5

@@ -149,6 +149,13 @@ class EconomicLifeInput(StrictModel):
         gt=0,
         description="권리의 법적 잔존기간. 경제적 수명은 이를 넘을 수 없다 (p.72)",
     )
+    term_extension_years: float | None = Field(
+        default=None,
+        ge=0,
+        le=5,
+        description="의약품 특허권 존속기간 연장(최대 5년). 넣으면 현금흐름 추정기간"
+        "(준비기간 + 수명)을 법적 잔존기간 + 연장기간으로 제한한다 (pp.160~161)",
+    )
     final_years: float | None = Field(
         default=None, gt=0, le=50, description="평가자 합의로 확정한 수명. 있으면 계산값보다 우선"
     )
@@ -663,6 +670,55 @@ class RoyaltyInput(StrictModel):
         return self
 
 
+class DevelopmentStage(StrictModel):
+    """신약 개발단계 하나: 기간과 다음 단계로 넘어갈 성공확률 (pp.168~173)."""
+
+    name: str = Field(description="예: 임상1상, 임상2상, 임상3상, NDA")
+    years: int = Field(ge=1, le=10, description="이 단계에 걸리는 기간(년)")
+    success_rate: Ratio = Field(description="이 단계를 통과할 확률 (단계별 성공확률)")
+    source: str | None = None
+
+
+class CashItem(StrictModel):
+    period: int = Field(ge=1, description="몇 번째 기간(1 = 첫해)")
+    amount: float = Field(ge=0)
+    label: str | None = None
+
+
+class RnpvInput(StrictModel):
+    """rNPV (위험조정 순현재가치, 2021 실무가이드 Ⅴ장 pp.149~190).
+
+    - general (일반 rNPV, p.154): Σ 현금흐름 × 기술기여도 × 신약 승인확률ₜ ÷ (1+r)ᵗ.
+      현금흐름·기술기여도는 같은 평가 입력의 기술요소법 값을 쓴다.
+    - royalty (로열티 기반 rNPV, p.156): Σ (Front 수입 + 경상로열티 − 기술개발비용 − 법인세)
+      × 신약 승인확률ₜ ÷ (1+r)ᵗ.
+    신약 승인확률: 현재 단계 동안 100%, 이후 단계마다 앞 단계 성공확률을 곱한다. 출시 후는
+    모든 단계 성공확률의 곱 (pp.172~173).
+    """
+
+    variant: Literal["general", "royalty"]
+    stages: list[DevelopmentStage] = Field(
+        min_length=1, description="현재 단계부터 품목허가(NDA)까지, 순서대로"
+    )
+    royalty_rate: Ratio | None = Field(
+        default=None,
+        description="royalty: 경상로열티율. 비우면 같은 입력의 로열티공제법 최종 로열티율",
+    )
+    front_payments: list[CashItem] = Field(
+        default_factory=list, description="royalty: 계약금·단계별 기술료 (Front 수입)"
+    )
+    development_costs: list[CashItem] = Field(
+        default_factory=list, description="royalty: 기술개발비용 (평가 주체가 부담하는 몫)"
+    )
+    probability_source: str | None = Field(default=None, description="단계별 성공확률 출처")
+
+    @model_validator(mode="after")
+    def _variant_fields(self) -> RnpvInput:
+        if self.variant == "general" and (self.front_payments or self.development_costs):
+            raise ValueError("Front 수입·개발비용은 로열티 기반 rNPV(variant: royalty) 입력입니다")
+        return self
+
+
 class MethodValue(StrictModel):
     method: str = Field(description="예: 거래사례비교법, 원가법 (엔진 밖에서 구한 결과)")
     value: float
@@ -746,6 +802,7 @@ class ValuationInput(StrictModel):
     royalty: RoyaltyInput | None = Field(default=None, description="로열티공제법 (기술이전 등)")
     conclusion: ConclusionInput | None = Field(default=None, description="복수 방법 결론")
     in_kind: InKindInput | None = Field(default=None, description="현물출자 정보")
+    rnpv: RnpvInput | None = Field(default=None, description="rNPV (제약·바이오)")
 
     @model_validator(mode="after")
     def _methodology(self) -> ValuationInput:
@@ -754,6 +811,15 @@ class ValuationInput(StrictModel):
             raise ValueError("2021판 산식에는 contribution.tech_share(기술의 비중)가 필요합니다")
         if self.meta.methodology == Methodology.KR_GUIDE_2014 and share is not None:
             raise ValueError("2014판 산식에는 기술의 비중이 없습니다. tech_share를 빼세요")
+        if (
+            self.rnpv is not None
+            and self.rnpv.variant == "royalty"
+            and self.rnpv.royalty_rate is None
+            and self.royalty is None
+        ):
+            raise ValueError(
+                "로열티 기반 rNPV에는 rnpv.royalty_rate 또는 royalty 입력이 필요합니다"
+            )
         names = [s.name for s in self.scenarios]
         if len(names) != len(set(names)):
             raise ValueError("시나리오 이름이 중복됩니다")
@@ -910,6 +976,30 @@ class RoyaltyResult(StrictModel):
     sensitivity: list[OneWaySensitivity] = Field(default_factory=list)
 
 
+class RnpvYear(StrictModel):
+    period: Period
+    stage: str = Field(description="이 기간의 개발단계 (또는 출시)")
+    approval_probability: float
+    revenue: float = 0.0
+    running_royalty: float = 0.0
+    front: float = 0.0
+    development_cost: float = 0.0
+    tax: float = 0.0
+    cash_flow: float = Field(description="general: 기술 현금흐름 / royalty: 세후 현금흐름")
+    discount_factor: float
+    pv: float
+    risk_adjusted_pv: float
+
+
+class RnpvResult(StrictModel):
+    variant: str
+    value: float
+    unadjusted_value: float = Field(description="승인확률 적용 전 현재가치 합계")
+    cumulative_probability: float = Field(description="출시까지 누적 성공확률")
+    royalty_rate: float | None = None
+    table: list[RnpvYear]
+
+
 class MethodOutcome(StrictModel):
     method: str
     value: float
@@ -967,6 +1057,7 @@ class ValuationResult(StrictModel):
     royalty: RoyaltyResult | None = None
     conclusion: ConclusionResult | None = None
     in_kind: InKindResult | None = None
+    rnpv: RnpvResult | None = None
 
     @property
     def concluded_value(self) -> float:
