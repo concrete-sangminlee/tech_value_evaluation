@@ -2,7 +2,7 @@
 
 지정 평가기관의 평가자가 **공식 기술가치평가 보고서**를 빠르고 방어 가능하게 만들도록 돕는 AI 워크벤치입니다. 자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토를 지원합니다.
 
-> 현재 단계: **Phase B 제품 코어 완료** ([기록](docs/PHASE_B.md)): IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서·엑셀까지 처리. 다음은 실제 키 전환 검증과 파일럿 ([ROADMAP](docs/ROADMAP.md))
+> 현재 단계: **Phase B 제품 코어 완료** ([기록](docs/PHASE_B.md)): IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서·엑셀까지 처리. 다음은 [Phase C 고도화](docs/PHASE_C.md)
 > 평가 목적 지원 순서: IP 담보 → 기술이전 → 현물출자
 
 ## 구성
@@ -28,6 +28,7 @@
 | [docs/PLAN.md](docs/PLAN.md) | 사업·제품 계획 (v0.2) |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 마일스톤별 완료 정의, 의사결정 체크포인트 |
 | [docs/PHASE_B.md](docs/PHASE_B.md) | Phase B(M2~M9) 실행 계획과 진행 기록 |
+| [docs/PHASE_C.md](docs/PHASE_C.md) | Phase C 고도화 계획 (파일럿 준비 → 파일럿 → 확장) |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
 | [docs/architecture/security.md](docs/architecture/security.md) | 보안 아키텍처 |
 | [docs/domain/purposes.md](docs/domain/purposes.md) | 평가 목적별 요건 (IP 담보, 기술이전, 현물출자) |
