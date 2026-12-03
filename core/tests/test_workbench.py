@@ -87,6 +87,8 @@ def service(tmp_path: Path) -> ProjectService:
         blob_dir=str(tmp_path / "blobs"),
         secret_key="test-secret",
         profile="A",
+        mfa_required_roles=[],
+        force_password_change=False,
         blob_key=BLOB_KEY,
     )
     svc = ProjectService(settings, gateway=gateway)

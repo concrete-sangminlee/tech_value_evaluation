@@ -30,6 +30,8 @@ def _settings(tmp_path: Path, **kw: object) -> Settings:
         blob_dir=str(tmp_path / "blobs"),
         secret_key="test",
         profile="A",
+        mfa_required_roles=[],
+        force_password_change=False,
         **kw,  # type: ignore[arg-type]
     )
 

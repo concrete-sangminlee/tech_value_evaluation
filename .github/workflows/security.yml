@@ -1,0 +1,55 @@
+name: security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"  # 매주 월요일: 새로 공개된 취약점 확인
+
+permissions:
+  contents: read
+
+jobs:
+  # 의존성 취약점 (PyPI 권고 DB)
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        # setup-uv가 저장소 루트에 .venv를 이미 만들므로 별도 경로를 쓴다
+        run: |
+          uv venv .audit-venv
+          uv pip install --python .audit-venv/bin/python -e engine -e "core[postgres,anthropic]" pip-audit
+      - name: Audit
+        # 우리 패키지(편집 설치)는 PyPI에 없으므로 건너뛰고, 의존성의 취약점만 실패로 본다
+        run: PIPAPI_PYTHON_LOCATION=.audit-venv/bin/python .audit-venv/bin/pip-audit --skip-editable
+
+  # 저장소 전체 이력에서 비밀정보 검사
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan history
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            detect --source /repo --config /repo/.gitleaks.toml --no-banner --redact -v
+
+  # 컨테이너 이미지 SBOM (납품 문서용)
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -f deploy/Dockerfile -t tve-workbench:sbom .
+      - name: Generate SBOM (SPDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: tve-workbench:sbom
+          format: spdx-json
+          output-file: tve-workbench.spdx.json
+          upload-artifact: true

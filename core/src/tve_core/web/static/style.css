@@ -64,3 +64,4 @@ h3 { font-size: 15px; margin: 16px 0 6px; }
 .doc .loc { color: var(--muted); font-size: 11px; margin-right: 8px; font-family: ui-monospace, monospace; }
 .doc .cells span { display: inline-block; min-width: 80px; padding-right: 10px; }
 .doc .page-mark { color: var(--muted); font-size: 12px; border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 4px; }
+pre.codes { background: var(--chip); padding: 8px 12px; border-radius: 6px; font-size: 15px; letter-spacing: 1px; }

@@ -1,13 +1,32 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>사용자 관리</h1>
+<section class="card">
+  <h2>사용자</h2>
+  <table>
+    <tr><th>아이디</th><th>이름</th><th>역할</th><th>2단계 인증</th><th>상태</th><th>관리</th></tr>
+    {% for u in users %}
+    <tr><td>{{ u.username }}</td><td>{{ u.display_name }}</td><td>{{ u.roles | join(', ') }}</td>
+      <td>{{ 'SSO' if u.sso else ('사용' if u.mfa else '미사용') }}</td>
+      <td>{{ '비활성' if not u.active else ('비밀번호 변경 대기' if u.must_change else '정상') }}</td>
+      <td>{% if not u.sso %}
+        <form class="inline" method="post" action="/admin/users/{{ u.username }}/reset-password">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="password" name="temporary" placeholder="임시 비밀번호" required minlength="10" style="width:150px;display:inline-block" aria-label="{{ u.username }} 임시 비밀번호">
+          <button class="secondary">비밀번호 초기화</button></form>
+        {% if u.mfa %}<form class="inline" method="post" action="/admin/users/{{ u.username }}/reset-mfa"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">2단계 인증 초기화</button></form>{% endif %}
+      {% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
 <section class="card" style="max-width:560px">
   <h2>사용자 추가</h2>
   <form method="post" action="/admin/users">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label>아이디<input type="text" name="username" required></label></p>
     <p><label>이름<input type="text" name="display_name" required></label></p>
-    <p><label>비밀번호 (10자 이상)<input type="password" name="password" required minlength="10"></label></p>
+    <p><label>임시 비밀번호 (10자 이상, 영문자·숫자 포함)<input type="password" name="password" required minlength="10"></label></p>
+    <p class="muted">사용자는 첫 로그인 때 비밀번호를 바꿔야 합니다.</p>
     <p>역할:
       {% for r in roles %}<label style="margin-right:10px"><input type="checkbox" name="roles" value="{{ r.value }}"> {{ r.label }}</label>{% endfor %}
     </p>
