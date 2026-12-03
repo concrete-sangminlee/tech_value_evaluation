@@ -1668,6 +1668,65 @@ class ProjectService:
                 self._row(s, user, pid)
         return [e.model_dump(mode="json") for e in self.audit.query(pid)]
 
+    def usage(self, user: User, pid: str | None = None) -> dict[str, Any]:
+        """AI 사용량·비용 집계 (감사 기록 기준). 평가 1건의 원가 산정에 쓴다 (C4).
+
+        비용은 LLM 설정의 price_per_mtok가 있을 때만 계산하고, 없는 호출 수를 따로 센다.
+        """
+        if pid is None:
+            require(user, Role.ADMIN)
+        else:
+            with self.db.session() as s:
+                self._row(s, user, pid)
+        events = self.audit.query(pid)
+        llm = [e.data for e in events if e.action == "llm.call"]
+        by_step: dict[str, dict[str, Any]] = {}
+        for c in llm:
+            key = str(c.get("step") or "-")
+            row = by_step.setdefault(
+                key,
+                {
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cost_usd": 0.0,
+                    "latency_ms": 0,
+                },
+            )
+            row["calls"] += 1
+            row["input_tokens"] += int(c.get("input_tokens") or 0)
+            row["output_tokens"] += int(c.get("output_tokens") or 0)
+            row["cost_usd"] += float(c.get("cost_usd") or 0.0)
+            row["latency_ms"] += int(c.get("latency_ms") or 0)
+        models = sorted({f"{c.get('backend')}/{c.get('model')}" for c in llm})
+        with self.db.session() as s:
+            stmt = select(JobRow).where(JobRow.status.in_(["done", "failed"]))
+            if pid is not None:
+                stmt = stmt.where(JobRow.project_id == pid)
+            jobs = [
+                (_utc(j.finished_at) - _utc(j.started_at)).total_seconds()
+                for j in s.scalars(stmt)
+                if j.started_at and j.finished_at
+            ]
+        return {
+            "project": pid,
+            "llm": {
+                "calls": len(llm),
+                "input_tokens": sum(r["input_tokens"] for r in by_step.values()),
+                "output_tokens": sum(r["output_tokens"] for r in by_step.values()),
+                "cost_usd": round(sum(r["cost_usd"] for r in by_step.values()), 6),
+                "calls_without_price": sum(1 for c in llm if c.get("cost_usd") is None),
+                "blocked": sum(1 for e in events if e.action == "llm.blocked"),
+                "models": models,
+                "by_step": by_step,
+            },
+            "external": {
+                "requests": sum(1 for e in events if e.action == "egress.request"),
+                "blocked": sum(1 for e in events if e.action.startswith("egress.blocked")),
+            },
+            "jobs": {"count": len(jobs), "seconds": round(sum(jobs), 1)},
+        }
+
     # ------------------------------------------------------------------ 작업 큐
 
     def enqueue(self, user: User, pid: str, kind: str, payload: dict[str, Any]) -> int:

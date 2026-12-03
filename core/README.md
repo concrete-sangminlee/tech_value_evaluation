@@ -26,6 +26,7 @@
 | `logs` | 구조화 로그 (JSON, 요청 ID) | C1 |
 | `web/forms` | 평가 입력 화면: 섹션별 폼, 점수표(표 17·24·29·31), 기술구성표, 거래사례·시나리오, 근거 메모, 미리 계산. 저장해도 입력이 바뀌지 않는지 왕복 테스트 | C2 |
 | `policy`, `sso`, `scanning` | 비밀번호 정책·2단계 인증(TOTP)·복구 코드, 기관 통합 로그인(OIDC), 백신 연동·개인정보 탐지 | C3 |
+| `livecheck`, `scenarios` | 실호출 점검(`tve-admin live-check`), 가상 평가 시나리오 3건(에이전트 eval 기준선), 사용량·비용 집계(`tve-admin usage`) | C4 |
 | `admin` | 운영 명령 `tve-admin`: 설정 점검, 키 생성, 첫 관리자, 감사 로그 검증·내보내기 | M7 |
 | `worker` | 분석 작업 워커 (SIGTERM 시 처리 중 작업을 끝내고 종료) | M6·M7 |
 

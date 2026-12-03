@@ -5,6 +5,9 @@
 
 ## 1. 일상 점검
 
+> 키를 처음 넣거나 바꿨을 때는 `tve-admin live-check`로 실제 연결을 확인한다 ([실사용 전환 절차](live-rollout.md)).
+
+
 | 주기 | 할 일 | 명령 |
 |---|---|---|
 | 매일 | 상태 확인 | `curl -fsS https://<주소>/healthz` |
