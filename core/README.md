@@ -27,6 +27,7 @@
 | `web/forms` | 평가 입력 화면: 섹션별 폼, 점수표(표 17·24·29·31), 기술구성표, 거래사례·시나리오, 근거 메모, 미리 계산. 저장해도 입력이 바뀌지 않는지 왕복 테스트 | C2 |
 | `policy`, `sso`, `scanning` | 비밀번호 정책·2단계 인증(TOTP)·복구 코드, 기관 통합 로그인(OIDC), 백신 연동·개인정보 탐지 | C3 |
 | `livecheck`, `scenarios` | 실호출 점검(`tve-admin live-check`), 가상 평가 시나리오 3건(에이전트 eval 기준선), 사용량·비용 집계(`tve-admin usage`) | C4 |
+| `refpack` | 기준 데이터 팩(Ed25519 서명·해시 확인 설치), 기관 보유 기준표, 산정에 설치 표 반영 | C6 |
 | `admin` | 운영 명령 `tve-admin`: 설정 점검, 키 생성, 첫 관리자, 감사 로그 검증·내보내기 | M7 |
 | `worker` | 분석 작업 워커 (SIGTERM 시 처리 중 작업을 끝내고 종료) | M6·M7 |
 
@@ -166,6 +167,7 @@ export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs TVE_SE
 | `TVE_OIDC_*` | 기관 통합 로그인 (ISSUER, CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, USERNAME_CLAIM) | 없음 |
 | `TVE_AV_URL`, `TVE_AV_FAIL_OPEN` | 백신 주소(`clamd://호스트:3310`), 검사 불가 시 허용 여부 | 없음, `0` |
 | `TVE_PII_MASK` | 추출 텍스트의 개인정보 가림 | `0` |
+| `TVE_REFPACK_TRUSTED_KEYS` | 기준 데이터 팩 서명 공개키 (base64, 쉼표 구분) | 없음 |
 
 운영 배포는 [설치 안내](../docs/ops/deployment.md)를 따른다. `tve-admin check`가 운영 설정 미비(키 미설정, SQLite, 인라인 작업 등)를 잡아낸다.
 

@@ -41,7 +41,7 @@ operating:
 
 tax:
   method: progressive
-  table: kr-corporate-tax-2023
+  table: kr-corporate-tax-2026
 
 contribution:
   industry_factor:

@@ -25,7 +25,15 @@ class ReferenceTable(StrictModel):
     status: VerificationStatus
     source: str
     effective_from: date | None = None
+    effective_to: date | None = None
     notes: str | None = None
+
+    def covers(self, year: int) -> bool:
+        """그 연도(1/1~12/31 사업연도 가정)에 적용되는 표인가."""
+        if self.effective_from is not None and year < self.effective_from.year:
+            return False
+        return not (self.effective_to is not None and year > self.effective_to.year)
+
     data: dict[str, Any] = Field(default_factory=dict)
 
     def usage(self) -> ReferenceUsage:

@@ -80,7 +80,11 @@ class TaxSchedule:
 
 
 def resolve_tax(
-    inp: TaxInput, unit: CurrencyUnit, store: ReferenceStore, rec: Recorder
+    inp: TaxInput,
+    unit: CurrencyUnit,
+    store: ReferenceStore,
+    rec: Recorder,
+    years: Sequence[int] = (),
 ) -> TaxSchedule:
     if inp.method == "flat":
         assert inp.rate is not None
@@ -91,6 +95,12 @@ def resolve_tax(
     if inp.table:
         table = store.get(inp.table)
         rec.reference(table.usage())
+        uncovered = [y for y in years if not table.covers(y)]
+        if uncovered:
+            rec.warn(
+                f"세율표 {table.id}의 적용 기간이 추정 연도 {uncovered[0]}~{uncovered[-1]}를 "
+                "포함하지 않습니다. 해당 연도 세율표를 쓰세요"
+            )
         raw = [
             (
                 float(b["lower_won"]),
