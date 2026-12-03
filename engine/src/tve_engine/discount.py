@@ -42,9 +42,20 @@ def resolve_discount_rate(
         "기술사업화 위험프리미엄",
         b.tech_risk_premium,
         "비율",
-        note=f"평가 점수 {b.tech_risk_scores}" if b.tech_risk_scores else None,
+        formula=(
+            "−0.071 × ln(평점 합계/10 − 1) + 0.1001 (실무가이드 p.102)"
+            if b.tech_risk_method == "scores"
+            else None
+        ),
+        note=(
+            f"평가 점수 {b.tech_risk_scores} (합계 {sum(b.tech_risk_scores)})"
+            if b.tech_risk_scores
+            else None
+        ),
         source=src,
     )
+    if b.tech_risk_method == "scores":
+        rec.assume("discount.tech_risk_scores")
     premium_on_equity = b.tech_risk_premium if b.tech_risk_premium_target == "equity" else 0.0
     cost_of_equity = rec.step(
         "discount.cost_of_equity",

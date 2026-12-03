@@ -73,7 +73,7 @@
         <details><summary>근거 {{ p.evidence | length }}건</summary>
           <p class="muted">{{ p.rationale }}</p>
           {% for e in p.evidence %}
-          <blockquote>[{{ e.reliability.value }}] {{ e.title or e.database or e.url }} {{ e.anchor.locator if e.anchor else '' }}<br>{{ e.quote }}</blockquote>
+          <blockquote>[{{ e.reliability.value }}] {% if e.document_id %}<a href="/projects/{{ project.id }}/documents/{{ e.document_id }}?at={{ (e.anchor.locator if e.anchor else '') | urlencode }}">{{ e.title or e.document_id }} {{ e.anchor.locator if e.anchor else '' }}</a>{% else %}{{ e.title or e.database or e.url }}{% endif %}<br>{{ e.quote }}</blockquote>
           {% endfor %}
         </details>
       </td>
@@ -96,11 +96,15 @@
   <p class="issue-warning">미완성 항목 {{ input_errors | length }}개</p>
   <details><summary>항목 보기</summary><ul>{% for e in input_errors %}<li class="muted">{{ e }}</li>{% endfor %}</ul></details>
   {% else %}<p class="issue-info">입력 검증 통과</p>{% endif %}
+  <p><a class="btn" href="/projects/{{ project.id }}/inputs">입력 화면 열기</a>
+     <span class="muted">섹션별 폼, 점수표, 기술구성표, 미리 계산</span></p>
+  <details><summary>고급: YAML로 직접 편집</summary>
   <form method="post" action="/projects/{{ project.id }}/input">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <textarea class="code" name="input_yaml">{{ input_yaml }}</textarea>
     <button {% if locked %}disabled{% endif %}>저장</button>
   </form>
+  </details>
   <form method="post" action="/projects/{{ project.id }}/confirm" style="margin-top:8px">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button {% if locked or input_errors %}disabled{% endif %}>파라미터 확정</button>
@@ -119,6 +123,7 @@
   {% for w in valuation.warnings %}<p class="issue-warning">{{ w }}</p>{% endfor %}
   <p><a href="/projects/{{ project.id }}/model.xlsx">엑셀 모델 내려받기</a></p>
   {% endif %}
+  <p class="muted"><a href="/projects/{{ project.id }}/history">산정 이력·입력 변경 보기</a></p>
   <form method="post" action="/projects/{{ project.id }}/valuation">
     <input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>가치 산정 실행</button>
   </form>

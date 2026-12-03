@@ -28,6 +28,7 @@ from ..graph import GraphLockedError, GraphOrderError
 from ..institution import InstitutionProfile, Qualification
 from ..logs import request_id, setup_logging
 from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
+from . import forms
 
 HERE = Path(__file__).parent
 EMPTY_FORM = Form("")
@@ -511,6 +512,77 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         service.issue(user_of(request), pid)
         flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
         return back(pid, "#gates")
+
+    @app.get("/projects/{pid}/inputs", response_class=HTMLResponse)
+    async def inputs_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        project = service.project(user, pid)
+        draft, errors = service.input_draft(user, pid)
+        return page(
+            request,
+            "inputs.html",
+            project=project,
+            draft=draft,
+            errors=errors,
+            notes=service.input_notes(user, pid),
+            sections=forms.sections_for(project.purpose),
+            preview=service.preview(user, pid),
+            locked=next(n for n in project.graph if n["id"] == "issued")["status"] == "done",
+            f=forms,
+        )
+
+    @app.post("/projects/{pid}/inputs/{section_id}")
+    async def save_inputs(request: Request, pid: str, section_id: str) -> Response:
+        await check_csrf(request)
+        user = user_of(request)
+        section = forms.SECTION_BY_ID.get(section_id)
+        if section is None:
+            raise HTTPException(404, "알 수 없는 입력 섹션입니다")
+        form = await request.form()
+        values = {k: str(v) for k, v in form.items()}
+        draft, _ = service.input_draft(user, pid)
+        try:
+            draft, notes = forms.apply_section(
+                section,
+                draft,
+                service.input_notes(user, pid),
+                values,
+                lambda key: [str(v) for v in form.getlist(key)],
+            )
+        except forms.FormError as exc:
+            flash(request, str(exc), "error")
+            return RedirectResponse(f"/projects/{pid}/inputs#{section_id}", status_code=303)
+        errors = service.save_input_section(user, pid, draft, notes, section_id)
+        mine = forms.section_errors(section, errors)
+        if mine:
+            flash(request, f"{section.title}: 확인할 항목 {len(mine)}개", "error")
+        else:
+            flash(request, f"{section.title}을(를) 저장했습니다")
+        return RedirectResponse(f"/projects/{pid}/inputs#{section_id}", status_code=303)
+
+    @app.get("/projects/{pid}/documents/{doc_id}", response_class=HTMLResponse)
+    async def document_page(request: Request, pid: str, doc_id: str, at: str = "") -> Response:
+        user = user_of(request)
+        doc = service.document(user, pid, doc_id)
+        target = next((b.index for b in doc.blocks if b.anchor.locator == at), None)
+        return page(
+            request,
+            "document.html",
+            project=service.project(user, pid),
+            doc=doc,
+            at=at,
+            target=target,
+        )
+
+    @app.get("/projects/{pid}/history", response_class=HTMLResponse)
+    async def history_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        return page(
+            request,
+            "history.html",
+            project=service.project(user, pid),
+            history=service.valuation_history(user, pid),
+        )
 
     @app.post("/projects/{pid}/retention")
     async def set_retention(request: Request, pid: str, until: str = Form("")) -> Response:

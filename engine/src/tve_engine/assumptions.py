@@ -108,6 +108,15 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "(2021 실무가이드 p.96, 표 23). 자산 부분이 음수이면 0 (구현상 가정)",
         S.VERIFIED,
     ),
+    "discount.tech_risk_scores": (
+        "기술사업화 위험프리미엄 = −0.071 × ln(평점 합계/10 − 1) + 0.1001, 평가 10항목 1~5점 "
+        "(2021 실무가이드 p.102, 표 24·25). 20점 미만은 20점으로 봄 (표 25 범위)",
+        S.VERIFIED,
+    ),
+    "contribution.composition": (
+        "기술의 비중 = Σ 구성기술 비중 × 대상 요소기술 비중 (2021 실무가이드 표 28)",
+        S.VERIFIED,
+    ),
     "life.round": ("소수 수명은 반올림 (2021 실무가이드 p.72)", S.VERIFIED),
     "life.floor": ("소수 수명은 내림 (가이드 외 방식: 가이드는 반올림)", S.UNVERIFIED),
 }

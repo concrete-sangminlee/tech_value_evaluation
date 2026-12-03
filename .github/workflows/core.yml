@@ -67,3 +67,40 @@ jobs:
         env:
           TVE_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/tve_test
         run: .venv/bin/pytest tests/test_workbench.py tests/test_operations.py
+
+  # 브라우저 E2E: 시연 데이터로 서버를 띄우고 입력 화면만으로 평가 1건을 입력·확정·산정
+  e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    env:
+      TVE_DATABASE_URL: sqlite:////tmp/tve-e2e/tve.db
+      TVE_BLOB_DIR: /tmp/tve-e2e/blobs
+      TVE_SECRET_KEY: e2e
+      TVE_PROFILE: A
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        run: uv venv .venv && uv pip install --python .venv/bin/python -e ../engine -e .
+      - name: Start server with demo data
+        run: |
+          mkdir -p /tmp/tve-e2e
+          .venv/bin/python -m tve_core.demo
+          nohup .venv/bin/uvicorn tve_core.web.app:create_app --factory --port 8765 > /tmp/tve-e2e/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/healthz && break; sleep 1; done
+      - name: Install Playwright
+        working-directory: core/e2e
+        run: npm install && npx playwright install --with-deps chromium
+      - name: Run E2E
+        working-directory: core/e2e
+        run: node inputs.e2e.mjs
+      - name: Server log on failure
+        if: failure()
+        run: tail -100 /tmp/tve-e2e/server.log

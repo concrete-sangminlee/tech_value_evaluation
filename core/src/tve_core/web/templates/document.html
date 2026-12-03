@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.filename }}{% endblock %}
+{% block content %}
+<p class="muted"><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
+<h1>{{ doc.filename }}</h1>
+<p class="muted">{{ doc.doc_type.label }} · {{ doc.format.value }} · 데이터 등급 {{ doc.data_class.value }}{% if at %} · 인용 위치 <strong>{{ at }}</strong>{% if target is none %} <span class="issue-warning">(이 위치를 찾지 못했습니다)</span>{% endif %}{% endif %}</p>
+{% if target is not none %}<p><a class="btn" href="#b{{ target }}">인용 위치로 이동</a></p>{% endif %}
+<section class="card doc">
+  {% set ns = namespace(page=-1) %}
+  {% for b in doc.blocks %}
+    {% if b.anchor.page != ns.page and b.anchor.page is not none %}{% set ns.page = b.anchor.page %}<div class="page-mark">{{ b.anchor.page }}쪽</div>{% endif %}
+    <div id="b{{ b.index }}" class="block {{ b.kind }}{% if b.index == target %} hit{% endif %}">
+      <span class="loc">{{ b.anchor.locator }}</span>
+      {% if b.cells %}<span class="cells">{% for c in b.cells %}<span>{{ c }}</span>{% endfor %}</span>{% else %}{{ b.text }}{% endif %}
+    </div>
+  {% endfor %}
+</section>
+{% endblock %}
