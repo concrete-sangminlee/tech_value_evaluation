@@ -15,4 +15,14 @@
     <button>추가</button>
   </form>
 </section>
+<section class="card">
+  <h2>로그인 중인 세션</h2>
+  <table>
+    <tr><th>사용자</th><th>시작</th><th>마지막 사용</th><th>브라우저</th><th></th></tr>
+    {% for s in sessions %}
+    <tr><td>{{ s.username }}</td><td>{{ s.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ s.last_seen_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="muted">{{ (s.client or '')[:60] }}</td>
+      <td><form class="inline" method="post" action="/admin/users/{{ s.username }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">이 사용자 세션 모두 끊기</button></form></td></tr>
+    {% else %}<tr><td colspan="5" class="muted">없음</td></tr>{% endfor %}
+  </table>
+</section>
 {% endblock %}

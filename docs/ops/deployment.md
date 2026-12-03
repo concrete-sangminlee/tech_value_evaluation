@@ -125,7 +125,7 @@ sha256sum tve-images.tar.gz > tve-images.tar.gz.sha256
 3. `docker compose ... up -d`로 교체한다. 워커는 SIGTERM을 받으면 처리 중인 작업을 끝내고 멈춘다.
 4. `tve-admin check`와 `tve-admin verify-audit`를 돌린다.
 
-DB 구조 변경은 현재 시작 시 테이블 생성만 한다. 기존 테이블을 바꾸는 변경이 생기면 마이그레이션 도구(Alembic)를 도입하고 이 절에 절차를 추가한다.
+DB 스키마는 Alembic 마이그레이션으로 관리한다. 앱·워커가 시작할 때 최신 버전으로 자동으로 올린다. 여러 컨테이너가 동시에 시작해도 PostgreSQL 잠금으로 한 번만 실행된다. 수동 실행은 `tve-admin migrate`다. 업그레이드 전에는 반드시 백업한다 (되돌리기는 백업 복원으로 한다).
 
 ---
 

@@ -22,6 +22,8 @@
 | `service` | 프로젝트 생성 → 문서 → 분석 → 제안 결정 → 입력 확정 → 가치 산정 → 보고서·QA → 검토·승인 → 발행, 작업 큐 | M6 |
 | `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션, 보안 헤더, `/healthz` | M6·M7 |
 | `institution` | 평가기관 정보·자격 (기술이전법 제35조, 벤처기업법 시행령 제4조 등), 현물출자 감정 간주 근거 | M9 |
+| `migrate`, `migrations/` | DB 스키마 마이그레이션 (Alembic, 시작 시 자동 적용) | C1 |
+| `logs` | 구조화 로그 (JSON, 요청 ID) | C1 |
 | `admin` | 운영 명령 `tve-admin`: 설정 점검, 키 생성, 첫 관리자, 감사 로그 검증·내보내기 | M7 |
 | `worker` | 분석 작업 워커 (SIGTERM 시 처리 중 작업을 끝내고 종료) | M6·M7 |
 
@@ -152,6 +154,10 @@ export TVE_DATABASE_URL=sqlite:///./demo/tve.db TVE_BLOB_DIR=./demo/blobs TVE_SE
 | `TVE_INLINE_JOBS` | `0`이면 분석 작업을 큐에 넣고 `python -m tve_core.worker`가 처리 | `1` |
 | `TVE_BLOB_KEY` | 원문 파일 암호화 마스터 키 (base64 32바이트, `tve-admin gen-key`). 운영 필수 | 없음 (암호화 안 함) |
 | `TVE_SECURE_COOKIES` | `1`이면 HTTPS 전용 쿠키와 HSTS | `0` (이미지 기본값 `1`) |
+| `TVE_SESSION_IDLE_MINUTES`, `TVE_SESSION_MAX_HOURS` | 로그인 세션 유휴·최대 시간 | 60분, 8시간 |
+| `TVE_JOB_STALE_SECONDS`, `TVE_JOB_MAX_ATTEMPTS` | 하트비트가 끊긴 작업을 다시 대기시키는 기준, 재시도 한도 | 300초, 3회 |
+| `TVE_RETENTION_DAYS` | 새 프로젝트의 기본 보존 기간(일) | 없음 |
+| `TVE_LOG_FORMAT`, `TVE_LOG_LEVEL` | 로그 형식(`json`/`text`), 수준 | `json`, `INFO` |
 
 운영 배포는 [설치 안내](../docs/ops/deployment.md)를 따른다. `tve-admin check`가 운영 설정 미비(키 미설정, SQLite, 인라인 작업 등)를 잡아낸다.
 

@@ -66,4 +66,4 @@ jobs:
       - name: Test on PostgreSQL
         env:
           TVE_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/tve_test
-        run: .venv/bin/pytest tests/test_workbench.py
+        run: .venv/bin/pytest tests/test_workbench.py tests/test_operations.py

@@ -5,6 +5,9 @@ tve-admin gen-key                   TVE_SECRET_KEY·TVE_BLOB_KEY용 무작위 �
 tve-admin create-admin <아이디> <이름>   첫 관리자 계정 (비밀번호는 TVE_ADMIN_PASSWORD 또는 입력)
 tve-admin verify-audit              감사 로그 해시 체인 검증 (위변조 시 종료 코드 2)
 tve-admin export-audit <파일>        감사 로그를 JSON Lines로 내보내기 (외부 보관용)
+tve-admin migrate                   DB 스키마를 최신 버전으로 (앱·워커 시작 시에도 자동 실행)
+tve-admin purge-expired [--apply]   보존 기한이 지난 프로젝트 삭제 (기본은 목록만)
+tve-admin revoke-sessions <아이디>   사용자의 로그인 세션을 모두 끊기
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from .auth import Role
+from .auth import Role, User
 from .service import ProjectService, Settings
 
 
@@ -81,6 +84,43 @@ def cmd_export_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+SYSTEM = User(username="system", display_name="운영 명령", roles=[Role.ADMIN])
+
+
+def cmd_migrate(_: argparse.Namespace) -> int:
+    from sqlalchemy import create_engine
+
+    from . import migrate
+
+    engine = create_engine(Settings.from_env().database_url)
+    result = migrate.upgrade(engine)
+    note = " (마이그레이션 도입 전 DB를 기준 버전으로 표시)" if result["stamped"] else ""
+    print(f"스키마: {result['before'] or '없음'} → {result['after']}{note}")
+    return 0
+
+
+def cmd_purge_expired(args: argparse.Namespace) -> int:
+    service = _service()
+    expired = service.expired_projects()
+    for p in expired:
+        print(f"{p['id']}  {p['retain_until']}  {p['name']}")
+    if not expired:
+        print("보존 기한이 지난 프로젝트가 없습니다")
+        return 0
+    if not args.apply:
+        print(f"{len(expired)}건. 삭제하려면 --apply를 붙이세요")
+        return 0
+    purged = service.purge_expired(SYSTEM)
+    print(f"{len(purged)}건을 삭제했습니다 (데이터 키 파기 포함)")
+    return 0
+
+
+def cmd_revoke_sessions(args: argparse.Namespace) -> int:
+    count = _service().revoke_sessions(SYSTEM, args.username, "운영 명령")
+    print(f"{args.username}: 세션 {count}개를 끊었습니다")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tve-admin", description="기술가치평가 워크벤치 운영 명령"
@@ -96,6 +136,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("export-audit", help="감사 로그 내보내기")
     p.add_argument("path")
     p.set_defaults(func=cmd_export_audit)
+    sub.add_parser("migrate", help="DB 스키마 업그레이드").set_defaults(func=cmd_migrate)
+    p = sub.add_parser("purge-expired", help="보존 기한 지난 프로젝트 삭제")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_purge_expired)
+    p = sub.add_parser("revoke-sessions", help="사용자 세션 모두 끊기")
+    p.add_argument("username")
+    p.set_defaults(func=cmd_revoke_sessions)
     args = parser.parse_args(argv)
     code: int = args.func(args)
     return code

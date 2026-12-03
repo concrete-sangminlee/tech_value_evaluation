@@ -101,12 +101,14 @@ def _database_url(tmp_path: Path) -> str:
     url = os.environ.get("TVE_TEST_DATABASE_URL")
     if not url:
         return f"sqlite:///{tmp_path}/tve.db"
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, text
 
     from tve_core.storage import Base
 
     engine = create_engine(url)
     Base.metadata.drop_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("drop table if exists alembic_version"))
     engine.dispose()
     return url
 

@@ -53,6 +53,19 @@ class UserRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class SessionRow(Base):
+    """서버 쪽 로그인 세션. 쿠키에는 무작위 토큰만, DB에는 토큰의 해시만 둔다."""
+
+    __tablename__ = "sessions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256(토큰)
+    username: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    client: Mapped[str | None] = mapped_column(String(256), nullable=True)
+
+
 class SettingRow(Base):
     """기관 설정 (키-값). 예: institution → 평가기관 정보·자격."""
 
@@ -72,6 +85,7 @@ class ProjectRow(Base):
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    retain_until: Mapped[date | None] = mapped_column(Date, nullable=True)
     input_draft: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     confirmed_input: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     confidential_terms: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -134,6 +148,10 @@ class JobRow(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    worker: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class AuditRow(Base):
@@ -149,13 +167,16 @@ class AuditRow(Base):
 
 
 class Database:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, migrate: bool = True) -> None:
         kwargs: dict[str, Any] = {}
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
         self.engine: Engine = create_engine(url, **kwargs)
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
-        Base.metadata.create_all(self.engine)
+        if migrate:
+            from .migrate import upgrade
+
+            self.migration = upgrade(self.engine)
 
     def session(self) -> Session:
         return self.Session()

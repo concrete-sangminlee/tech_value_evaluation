@@ -7,11 +7,15 @@ SIGTERM·SIGINT를 받으면 처리 중인 작업을 끝낸 뒤 멈춘다 (컨�
 
 from __future__ import annotations
 
+import logging
 import signal
 import time
 from types import FrameType
 
+from .logs import setup_logging
 from .service import ProjectService, Settings
+
+log = logging.getLogger("tve.worker")
 
 
 class _Stop:
@@ -22,20 +26,25 @@ class _Stop:
 
 
 def main(poll_seconds: float = 2.0, *, once: bool = False) -> int:
+    setup_logging()
     service = ProjectService(Settings.from_env())
     stop = _Stop()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print("워커 시작", flush=True)
+    log.info("worker started")
+    last_recovery = 0.0
     while not stop.requested:
+        if time.monotonic() - last_recovery > service.settings.job_stale_seconds / 2:
+            recovered = service.recover_stale_jobs()
+            if recovered["requeued"] or recovered["failed"]:
+                log.warning("stale jobs recovered", extra=recovered)
+            last_recovery = time.monotonic()
         job_id = service.process_next()
-        if job_id is not None:
-            print(f"작업 {job_id} 처리", flush=True)
         if once:
             return 0
         if job_id is None:
             time.sleep(poll_seconds)
-    print("워커 종료", flush=True)
+    log.info("worker stopped")
     return 0
 
 
