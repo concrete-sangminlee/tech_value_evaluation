@@ -8,6 +8,8 @@ tve-admin export-audit <파일>        감사 로그를 JSON Lines로 내보내�
 tve-admin migrate                   DB 스키마를 최신 버전으로 (앱·워커 시작 시에도 자동 실행)
 tve-admin purge-expired [--apply]   보존 기한이 지난 프로젝트 삭제 (기본은 목록만)
 tve-admin revoke-sessions <아이디>   사용자의 로그인 세션을 모두 끊기
+tve-admin live-check [--out 파일]    실제 LLM·공공 데이터 연결 점검 (키 확보 후)
+tve-admin usage [프로젝트]            AI 사용량·비용 집계
 tve-admin rotate-blob-key           마스터 키 교체 (TVE_BLOB_KEY → TVE_BLOB_KEY_NEW, 앱 중지 후)
 """
 
@@ -139,6 +141,36 @@ def cmd_rotate_blob_key(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_live_check(args: argparse.Namespace) -> int:
+    from .connectors.base import EgressProxy
+    from .livecheck import run_live_check
+    from .llm.gateway import GatewayConfig
+
+    service = _service()
+    settings = service.settings
+    report = run_live_check(
+        profile=settings.profile,
+        llm_config=GatewayConfig.load(settings.llm_config) if settings.llm_config else None,
+        egress=EgressProxy(settings.egress_policy(), audit=service.audit),
+    )
+    print(report.to_text())
+    if args.out:
+        Path(args.out).write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    service.audit.append(
+        SYSTEM.actor,
+        "live_check",
+        None,
+        {r.target: r.status for r in report.results},
+    )
+    return 1 if report.failed else 0
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    usage = _service().usage(SYSTEM, args.project)
+    print(json.dumps(usage, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tve-admin", description="기술가치평가 워크벤치 운영 명령"
@@ -162,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("username")
     p.set_defaults(func=cmd_revoke_sessions)
     sub.add_parser("rotate-blob-key", help="마스터 키 교체").set_defaults(func=cmd_rotate_blob_key)
+    p = sub.add_parser("live-check", help="실제 외부 연결 점검")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_live_check)
+    p = sub.add_parser("usage", help="AI 사용량·비용 집계")
+    p.add_argument("project", nargs="?")
+    p.set_defaults(func=cmd_usage)
     args = parser.parse_args(argv)
     code: int = args.func(args)
     return code

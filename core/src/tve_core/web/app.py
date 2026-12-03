@@ -498,6 +498,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             qa=report[2] if report else None,
             terms=service.terms(user, pid),
             llm_ready=service.gateway is not None,
+            usage=service.usage(user, pid),
         )
 
     @app.post("/projects/{pid}/documents")
@@ -792,6 +793,10 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     @app.get("/api/projects/{pid}/audit")
     async def api_audit(request: Request, pid: str) -> Any:
         return service.audit_events(user_of(request), pid)
+
+    @app.get("/api/projects/{pid}/usage")
+    async def api_usage(request: Request, pid: str) -> Any:
+        return service.usage(user_of(request), pid)
 
     @app.get("/api/jobs/{job_id}")
     async def api_job(request: Request, job_id: int) -> Any:
