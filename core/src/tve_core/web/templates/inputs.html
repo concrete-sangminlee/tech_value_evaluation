@@ -164,6 +164,22 @@
     {% endif %}
     {% endif %}
 
+    {% if 'cost_rows' in s.special and draft.cost %}
+    {% set items = draft.cost['items'] or [] %}
+    <h3>원가 항목</h3>
+    <table>
+      <tr><th>항목</th><th>금액 ({{ draft.meta.currency_unit }})</th><th>대상기술 비중 (%)</th><th>환산 배수</th><th>투입 연도</th><th>출처</th></tr>
+      {% for i in range([items|length + 1, 5]|max) %}{% set r = items[i] if i < items|length else None %}
+      <tr><td><input type="text" name="cst.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="원가 항목 {{ i + 1 }}" placeholder="예: 인건비"></td>
+        <td><input type="text" inputmode="decimal" name="cst.{{ i }}.amount" value="{{ '%g' % r.amount if r else '' }}" aria-label="원가 항목 {{ i + 1 }} 금액"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="cst.{{ i }}.share" value="{{ '%g' % (r.get('target_share') * 100) if r and r.get('target_share') is not none else '' }}" aria-label="원가 항목 {{ i + 1 }} 대상기술 비중" placeholder="100"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="cst.{{ i }}.restatement" value="{{ '%g' % r.get('restatement') if r and r.get('restatement') is not none else '' }}" aria-label="원가 항목 {{ i + 1 }} 환산 배수" placeholder="1"></td>
+        <td><input class="w" type="text" inputmode="numeric" name="cst.{{ i }}.year" value="{{ r.get('year') or '' if r else '' }}" aria-label="원가 항목 {{ i + 1 }} 투입 연도"></td>
+        <td><input type="text" name="cst.{{ i }}.source" value="{{ r.get('source') or '' if r else '' }}" aria-label="원가 항목 {{ i + 1 }} 출처"></td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+
     {% if 'external' in s.special %}
     {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
     <h3>방법별 가중치 (가중평균 방식일 때)와 엔진 밖 방법</h3>

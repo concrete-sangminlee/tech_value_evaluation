@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from pycel import ExcelCompiler
 
 from tve_engine import ValuationInput, evaluate_full, load_input
-from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, RNPV, ROYALTY, export_xlsx
+from tve_engine.xlsx import CALC, COST, FIRST_PERIOD_COL, RNPV, ROYALTY, export_xlsx
 
 from .conftest import EXAMPLE, GOLDEN_DIR, make_input
 from .test_golden import _load
@@ -45,6 +45,23 @@ CASES += [
                         {"name": "임상3상", "years": 1, "success_rate": 0.6},
                     ],
                 },
+            }
+        ),
+    ),
+    (
+        "cost_rates",
+        make_input(
+            {
+                "cost": {
+                    "method": "reproduction",
+                    "items": [
+                        {"name": "인건비", "amount": 300, "target_share": 0.5},
+                        {"name": "장비", "amount": 120, "restatement": 1.1},
+                    ],
+                    "opportunity_cost": {"rate": 0.05, "years": 3},
+                    "functional_obsolescence": {"rate": 0.1},
+                    "economic_obsolescence": {"elapsed_years": 2, "useful_life_years": 8},
+                }
             }
         ),
     ),
@@ -133,6 +150,16 @@ def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_
         total = xl.evaluate(f"{ROYALTY}!{_addr(FIRST_PERIOD_COL, roy_rows[label])}")
         assert _close(total, result.royalty.value), (total, result.royalty.value)
         assert _close(xl.evaluate(f"{ROYALTY}!B7"), result.royalty.final_rate)
+
+    if result.cost is not None:
+        sheet = wb[COST]
+        row = next(
+            r
+            for r in range(1, sheet.max_row + 1)
+            if sheet.cell(r, 1).value == "기술가치 (원가접근법)"
+        )
+        total = xl.evaluate(f"{COST}!E{row}")
+        assert _close(total, result.cost.value), (total, result.cost.value)
 
     if result.rnpv is not None:
         sheet = wb[RNPV]

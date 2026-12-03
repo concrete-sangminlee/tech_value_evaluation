@@ -22,6 +22,7 @@ from .valuation import Evaluation, Resolved
 SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
 ROYALTY = "로열티공제법"
 RNPV = "rNPV"
+COST = "원가접근법"
 FIRST_PERIOD_COL = 3  # C열부터 추정 기간
 
 INPUT_FILL = PatternFill("solid", fgColor="FFF4CC")
@@ -100,6 +101,10 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws_rnpv = wb.create_sheet(RNPV, 3 + (result.royalty is not None))
         totals["rnpv_value"] = _write_rnpv(ws_rnpv, inp, result, refs, totals)
         sheets.append(ws_rnpv)
+    if result.cost is not None:
+        ws_cost = wb.create_sheet(COST, len(wb.sheetnames) - 2)
+        totals["cost_value"] = _write_cost(ws_cost, inp, result)
+        sheets.append(ws_cost)
     _write_summary(summary, inp, result, refs, totals)
     _write_sensitivity(ws_sens, result)
     _write_notes(ws_notes, result)
@@ -694,6 +699,78 @@ def _write_rnpv(
     return ref(RNPV, FIRST_PERIOD_COL, total_row)
 
 
+def _write_cost(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> str:
+    """원가접근법 시트. 항목 금액·비중·환산 배수와 조정 입력을 바꾸면 다시 계산된다."""
+    cost, spec = result.cost, inp.cost
+    assert cost is not None and spec is not None
+    from .cost import METHOD_LABEL
+
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, f"원가접근법 ({METHOD_LABEL[cost.method]}) — 노란 칸은 입력").font = TITLE_FONT
+    for c, h in enumerate(("항목", "금액", "대상기술 비중", "환산 배수", "원가"), start=1):
+        ws.cell(3, c, h).font = HEADER_FONT
+    first = 4
+    for i, item in enumerate(spec.items):
+        r = first + i
+        ws.cell(r, 1, item.name)
+        for c, (v, fmt) in enumerate(
+            (
+                (item.amount, FMT_MONEY),
+                (item.target_share, FMT_RATIO),
+                (item.restatement, "0.0000"),
+            ),
+            start=2,
+        ):
+            cell = ws.cell(r, c, v)
+            cell.number_format, cell.fill = fmt, INPUT_FILL
+        ws.cell(r, 5, f"=B{r}*C{r}*D{r}").number_format = FMT_MONEY
+    last = first + len(spec.items) - 1
+    r = last + 2
+    ws.cell(r, 1, "원가").font = HEADER_FONT
+    ws.cell(r, 5, f"=SUM(E{first}:E{last})").number_format = FMT_MONEY
+    base = f"$E${r}"
+    rows: dict[str, int] = {}
+    for key, label, adj in (
+        ("opportunity", "기회비용", spec.opportunity_cost),
+        ("functional", "기능적 진부화", spec.functional_obsolescence),
+        ("economic", "경제적 진부화", spec.economic_obsolescence),
+    ):
+        r += 1
+        rows[key] = r
+        ws.cell(r, 1, label)
+        formula: object = 0
+        if adj is not None and adj.amount is not None:
+            cell = ws.cell(r, 2, adj.amount)
+            cell.number_format, cell.fill = FMT_MONEY, INPUT_FILL
+            formula = f"=B{r}"
+        elif adj is not None and adj.rate is not None:
+            cell = ws.cell(r, 3, adj.rate)
+            cell.number_format, cell.fill = FMT_RATIO, INPUT_FILL
+            if adj.years is not None:
+                yc = ws.cell(r, 4, adj.years)
+                yc.fill = INPUT_FILL
+                formula = f"={base}*((1+C{r})^D{r}-1)"
+            else:
+                formula = f"={base}*C{r}"
+        elif adj is not None and adj.elapsed_years is not None:
+            assert adj.useful_life_years is not None
+            for c, v in ((3, adj.elapsed_years), (4, adj.useful_life_years)):
+                ws.cell(r, c, v).fill = INPUT_FILL
+            formula = f"={base}*MIN(C{r}/D{r},1)"
+        ws.cell(r, 5, formula).number_format = FMT_MONEY
+    r += 2
+    ws.cell(r, 1, "기술가치 (원가접근법)").font = HEADER_FONT
+    ws.cell(r, 2, unit)
+    total = ws.cell(
+        r,
+        5,
+        f"=MAX(0,{base}+E{rows['opportunity']}-E{rows['functional']}-E{rows['economic']})",
+    )
+    total.number_format, total.font = FMT_MONEY, HEADER_FONT
+    ws.cell(r + 2, 1, cost.limitation)
+    return ref(COST, 5, r)
+
+
 def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
     if spec[0] == "flat":
         return f"=MAX(0,{ebit})*{spec[1]}"
@@ -746,6 +823,10 @@ def _write_summary(
         )
     if "rnpv_value" in totals:
         rows.append(("기술가치 — rNPV (엑셀 재계산)", f"={totals['rnpv_value']}", unit, FMT_MONEY))
+    if "cost_value" in totals:
+        rows.append(
+            ("기술가치 — 원가접근법 (엑셀 재계산)", f"={totals['cost_value']}", unit, FMT_MONEY)
+        )
     if result.conclusion is not None:
         rows.append(
             ("최종 평가액 (복수 방법 결론, 엔진값)", result.conclusion.value, unit, FMT_MONEY)

@@ -1,0 +1,39 @@
+name: 원가접근법, 역사적원가법 손계산
+origin: hand
+description: >-
+  역사적원가법. R&D 과제 투입비 일부만 대상기술(비중 60%), 장비는 평가시점 환산 배수 1.05.
+  기회비용·진부화는 금액으로 직접 넣는다 (가이드 표 5, p.34). 기술요소법 입력은 엔진 형식을 맞추기 위한 값이다.
+hand_calculation: |
+  인건비 500 × 60% = 300
+  재료비 200 × 60% = 120
+  장비   100 × 100% × 1.05 = 105
+  원가 = 525
+  기술의 가치 = 525 + 기회비용 40 − 기능적 진부화 30 − 경제적 진부화 35 = 500
+input:
+  meta:
+    name: G9
+    valuation_date: 2025-12-31
+    purpose: ip_collateral
+  economic_life: {method: direct, years: 3}
+  revenue: {method: explicit, base_year_revenue: 1000, values: [1000, 1100, 1200]}
+  operating: {cogs_ratio: 0.6, sga_ratio: 0.2}
+  tax: {method: flat, rate: 0.2}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.8
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.1}
+  cost:
+    method: historical
+    items:
+      - {name: 인건비, amount: 500, target_share: 0.6, year: 2023}
+      - {name: 재료비, amount: 200, target_share: 0.6, year: 2023}
+      - {name: 장비, amount: 100, restatement: 1.05, year: 2024}
+    opportunity_cost: {amount: 40}
+    functional_obsolescence: {amount: 30}
+    economic_obsolescence: {amount: 35}
+expected:
+  cost:
+    cost_base: 525
+    value: 500
+tolerance: 1.0e-9

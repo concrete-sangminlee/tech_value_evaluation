@@ -362,6 +362,30 @@ def rnpv_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBl
     )
 
 
+def cost_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    if result.cost is None:
+        raise ValueError("원가접근법 결과가 없습니다. 평가 입력에 cost를 넣으세요")
+    c = result.cost
+    rows = [
+        [i.name, money(i.amount), pct(i.target_share), f"{i.restatement:g}", money(i.cost)]
+        for i in c.items
+    ]
+    rows += [
+        ["원가", "", "", "", money(c.cost_base)],
+        ["(+) 기회비용", "", "", "", money(c.opportunity_cost)],
+        ["(−) 기능적 진부화", "", "", "", money(c.functional_obsolescence)],
+        ["(−) 경제적 진부화", "", "", "", money(c.economic_obsolescence)],
+        ["기술가치", "", "", "", money(c.value)],
+    ]
+    return TableBlock(
+        id="cost",
+        title=f"원가접근법 산정 (단위: {inp.meta.currency_unit.value})",
+        columns=["항목", "금액", "대상기술 비중", "환산 배수", "원가"],
+        rows=rows,
+        source="engine",
+    )
+
+
 def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     if result.conclusion is None:
         raise ValueError("복수 방법 결론이 없습니다. 평가 입력에 conclusion을 넣으세요")
@@ -470,6 +494,7 @@ BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "royalty_sensitivity": royalty_sensitivity_table,
     "rnpv_probability": rnpv_probability_table,
     "rnpv_cashflow": rnpv_cashflow_table,
+    "cost": cost_table,
     "conclusion": conclusion_table,
     "in_kind_summary": in_kind_summary_table,
     "in_kind_checks": in_kind_checks_table,
