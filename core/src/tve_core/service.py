@@ -28,6 +28,9 @@ from tve_engine.xlsx import export_xlsx
 from .agents.context import AgentContext
 from .agents.proposals import Finding, Proposal, apply_proposals
 from .agents.registry import ANALYSIS_ORDER, run_analysis
+from .archive import ArchiveHit, ArchiveQuery
+from .archive import entry_from as archive_entry
+from .archive import search as archive_search
 from .auth import AuthorizationError, Role, User, hash_password, require, verify_password
 from .confidential import ConfidentialTerms
 from .connectors.base import EgressPolicy
@@ -772,6 +775,45 @@ class ProjectService:
             except AuthorizationError:
                 continue
         return views
+
+    def search_archive(self, user: User, query: ArchiveQuery) -> list[ArchiveHit]:
+        """기관 안의 과거 평가 검색. 이 사용자가 볼 수 있는 프로젝트만 대상이다."""
+        reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
+        sees_all = bool(reviewers & set(user.roles))
+        entries = []
+        with self.db.session() as s:
+            for row in s.scalars(select(ProjectRow)):
+                if not sees_all and user.username not in row.members:
+                    continue
+                v = s.scalars(
+                    select(ValuationRow)
+                    .where(ValuationRow.project_id == row.id)
+                    .order_by(ValuationRow.id.desc())
+                ).first()
+                rep = s.scalars(
+                    select(ReportRow)
+                    .where(ReportRow.project_id == row.id)
+                    .order_by(ReportRow.id.desc())
+                ).first()
+                draft = row.confirmed_input or row.input_draft or {}
+                entries.append(
+                    archive_entry(row, draft, v.result if v else None, rep.draft if rep else None)
+                )
+        hits = archive_search(entries, query)
+        # 검색어는 의뢰기업명 등 기밀일 수 있어 감사 기록에는 길이만 남긴다
+        self.audit.append(
+            user.actor,
+            "archive.search",
+            None,
+            {
+                "query_chars": len(query.text),
+                "filters": query.model_dump(
+                    mode="json", exclude={"text", "limit"}, exclude_none=True
+                ),
+                "hits": len(hits),
+            },
+        )
+        return hits
 
     def project(self, user: User, pid: str) -> ProjectView:
         with self.db.session() as s:
@@ -1944,6 +1986,27 @@ class ProjectService:
             data = path.read_bytes()
         self.audit.append(
             user.actor, "export.report", pid, {"report_id": draft.id, "status": draft.status}
+        )
+        return data
+
+    def report_hwpx(self, user: User, pid: str) -> bytes:
+        """HWPX (시험용, 구조 검증만). 한글에서 열리는지는 기관 환경에서 확인한다."""
+        from .reports.hwpx import render_hwpx
+
+        rep = self.latest_report(user, pid)
+        latest = self.latest_valuation(user, pid)
+        if rep is None or latest is None:
+            raise StateError("보고서 초안이 없습니다")
+        _, draft, _ = rep
+        _, inp, result = latest
+        data = render_hwpx(
+            draft, self._spec(inp.meta.purpose.value), inp, result, self.report_meta(inp)
+        )
+        self.audit.append(
+            user.actor,
+            "export.report",
+            pid,
+            {"report_id": draft.id, "status": draft.status, "format": "hwpx"},
         )
         return data
 

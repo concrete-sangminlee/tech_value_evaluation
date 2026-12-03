@@ -760,6 +760,47 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             target=target,
         )
 
+    @app.get("/archive", response_class=HTMLResponse)
+    async def archive_page(request: Request) -> Response:
+        from ..archive import METHOD_LABELS, ArchiveQuery
+
+        user = user_of(request)
+        params = request.query_params
+
+        def opt(key: str) -> str | None:
+            value = params.get(key, "").strip()
+            return value[:64] or None
+
+        def day(key: str) -> date | None:
+            value = opt(key)
+            try:
+                return date.fromisoformat(value) if value else None
+            except ValueError:
+                return None
+
+        searched = any(
+            params.get(k) for k in ("q", "purpose", "method", "ipc", "industry", "from", "to")
+        )
+        query = ArchiveQuery(
+            text=params.get("q", "")[:200],
+            purpose=opt("purpose"),
+            method=opt("method"),
+            ipc=opt("ipc"),
+            industry=opt("industry"),
+            date_from=day("from"),
+            date_to=day("to"),
+        )
+        hits = service.search_archive(user, query) if searched else []
+        return page(
+            request,
+            "archive.html",
+            query=query,
+            searched=searched,
+            hits=hits,
+            methods=METHOD_LABELS,
+            purposes=PURPOSES,
+        )
+
     @app.get("/projects/{pid}/history", response_class=HTMLResponse)
     async def history_page(request: Request, pid: str) -> Response:
         user = user_of(request)
@@ -810,6 +851,15 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             data,
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": f'attachment; filename="{pid}-report.docx"'},
+        )
+
+    @app.get("/projects/{pid}/report.hwpx")
+    async def report_hwpx(request: Request, pid: str) -> Response:
+        data = service.report_hwpx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/hwp+zip",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-report.hwpx"'},
         )
 
     @app.get("/projects/{pid}/model.xlsx")

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}과거 평가 검색{% endblock %}
+{% block content %}
+<p class="muted"><a href="/">← 프로젝트 목록</a></p>
+<h1>과거 평가 검색</h1>
+<p class="muted">볼 권한이 있는 평가만 검색합니다 (참여 평가자, 검토·승인·감사·관리 역할). 이전 평가의 가정을 참고할 때 쓰고, 값은 이번 평가의 근거로 다시 확인하세요.</p>
+<form method="get" action="/archive" class="card">
+  <div class="fields">
+    <div class="field wide"><label>검색어 (평가명·보고서 문장)<input type="text" name="q" value="{{ query.text }}" maxlength="200"></label></div>
+    <div class="field"><label>평가 목적
+      <select name="purpose"><option value="">(전체)</option>
+        {% for k, v in purposes.items() %}<option value="{{ k }}" {% if query.purpose == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select></label></div>
+    <div class="field"><label>평가방법
+      <select name="method"><option value="">(전체)</option>
+        {% for k, v in methods.items() %}<option value="{{ k }}" {% if query.method == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select></label></div>
+    <div class="field"><label>IPC (앞부분)<input type="text" name="ipc" value="{{ query.ipc or '' }}" placeholder="예: A61K"></label></div>
+    <div class="field"><label>업종 코드 (앞부분)<input type="text" name="industry" value="{{ query.industry or '' }}" placeholder="예: C21"></label></div>
+    <div class="field"><label>평가기준일 부터<input type="date" name="from" value="{{ query.date_from or '' }}"></label></div>
+    <div class="field"><label>까지<input type="date" name="to" value="{{ query.date_to or '' }}"></label></div>
+  </div>
+  <button>검색</button>
+</form>
+{% if searched %}
+<h2>결과 {{ hits|length }}건</h2>
+{% if hits %}
+<table>
+  <tr><th>평가</th><th>목적</th><th>기준일</th><th>방법</th><th>IPC·업종</th><th>수명</th><th>할인율</th><th>기여도</th><th>로열티율</th><th>평가액</th><th>보고서</th></tr>
+  {% for h in hits %}{% set e = h.entry %}
+  <tr>
+    <td><a href="/projects/{{ e.project_id }}">{{ e.name }}</a>{% if h.snippet %}<br><span class="muted">{{ h.snippet }}</span>{% endif %}</td>
+    <td>{{ purposes.get(e.purpose, e.purpose) }}</td>
+    <td>{{ e.valuation_date }}</td>
+    <td>{% for m in e.methods %}{{ methods[m] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td>{{ (e.ipc + e.industries)|join(', ') or '—' }}</td>
+    <td>{{ '%.2f년' % e.economic_life if e.economic_life is not none else '—' }}</td>
+    <td>{{ '%.2f%%' % (e.discount_rate * 100) if e.discount_rate is not none else '—' }}</td>
+    <td>{{ '%.2f%%' % (e.contribution * 100) if e.contribution is not none else '—' }}</td>
+    <td>{{ '%.2f%%' % (e.royalty_rate * 100) if e.royalty_rate is not none else '—' }}</td>
+    <td>{{ '{:,.1f}'.format(e.concluded_value) if e.concluded_value is not none else '미산정' }}</td>
+    <td>{{ {'issued': '발행', 'reviewed': '검토 완료', 'draft': '초안'}.get(e.report_status, e.report_status or '—') }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p class="muted">조건에 맞는 평가가 없습니다.</p>{% endif %}
+{% endif %}
+{% endblock %}
