@@ -1528,8 +1528,14 @@ class ProjectService:
             if data is None:
                 raise NotFoundError(f"제안을 찾을 수 없습니다: {proposal_id}")
             proposal = Proposal.model_validate(data)
-            if accept and proposal.key.startswith("royalty.") and row.purpose != "tech_transfer":
-                raise StateError("로열티공제법 제안은 기술이전 평가에서만 수용할 수 있습니다")
+            if (
+                accept
+                and proposal.key.startswith("royalty.")
+                and not isinstance((row.input_draft or {}).get("royalty"), dict)
+            ):
+                raise StateError(
+                    "로열티공제법 입력이 없는 평가입니다. 입력 화면에서 로열티공제법을 먼저 켜세요"
+                )
             if proposal.status not in ("proposed", "accepted", "rejected"):
                 raise StateError(f"'{proposal.status}' 상태의 제안은 결정할 수 없습니다")
             proposal.status = "accepted" if accept else "rejected"

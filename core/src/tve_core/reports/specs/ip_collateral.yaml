@@ -71,6 +71,23 @@ sections:
       - text: "추정 현금흐름에 기술기여도를 곱한 기술 현금흐름을 현재가치로 할인한 결과, 기술가치는 {{v:tech_value}}이다."
     tables: [life, discount, contribution, cashflow]
 
+  - id: royalty
+    title: 가치 산정 — 로열티공제법 (교차 검증)
+    kind: tables
+    requires_result: [royalty]
+    template:
+      - text: "{{v:royalty_rate_text}}"
+      - text: "{{v:royalty_value_text}}"
+    tables: [royalty_rate, royalty_cashflow]
+
+  - id: conclusion
+    title: 평가 결론
+    kind: tables
+    requires_result: [conclusion]
+    template:
+      - text: "평가방법별 결과와 결론 근거는 다음 표와 같으며, 최종 평가액은 {{v:concluded_value}}이다."
+    tables: [conclusion]
+
   - id: sensitivity
     title: 민감도 분석
     kind: tables

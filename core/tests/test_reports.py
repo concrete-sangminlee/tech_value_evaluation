@@ -186,7 +186,8 @@ def test_clean_draft_has_no_errors(setup: dict[str, Any]) -> None:
 
 def test_draft_structure_and_evidence_numbering(setup: dict[str, Any]) -> None:
     draft = _build(setup)
-    assert [s.id for s in draft.sections] == [s.id for s in SPEC.sections]
+    # 로열티공제법·결론 섹션은 해당 결과가 있을 때만 들어간다
+    assert [s.id for s in draft.sections] == [s.id for s in SPEC.sections if not s.requires_result]
     assert {x.clause for _, x in draft.sentences() if x.clause} == {
         "usage_restriction",
         "validity",

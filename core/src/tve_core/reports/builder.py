@@ -95,7 +95,8 @@ def build_report(
     warnings: list[str] = []
 
     sections: list[SectionDraft] = []
-    for sec in spec.sections:
+    specs = [sec for sec in spec.sections if sec.applies(result)]
+    for sec in specs:
         draft = SectionDraft(id=sec.id, title=sec.title, requires_evaluator=sec.requires_evaluator)
         for line in sec.template:
             draft.sentences.append(
@@ -129,7 +130,7 @@ def build_report(
     cited = _citation_order(sections)
     used = {eid: known[eid] for eid in cited if eid in known}
     numbered = [(i, used[eid]) for i, eid in enumerate(cited, start=1) if eid in used]
-    for sec_spec, draft in zip(spec.sections, sections, strict=True):
+    for sec_spec, draft in zip(specs, sections, strict=True):
         if "evidence" in sec_spec.tables:
             draft.tables.append(evidence_table(numbered))
 

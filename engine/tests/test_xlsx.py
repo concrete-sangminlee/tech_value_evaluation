@@ -113,9 +113,8 @@ def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_
     if result.royalty is not None:
         roy = wb[ROYALTY]
         roy_rows = {roy.cell(r, 1).value: r for r in range(1, roy.max_row + 1)}
-        total = xl.evaluate(
-            f"{ROYALTY}!{_addr(FIRST_PERIOD_COL, roy_rows['기술가치 (로열티공제법)'])}"
-        )
+        label = next(k for k in roy_rows if str(k).startswith("기술가치 (로열티공제법"))
+        total = xl.evaluate(f"{ROYALTY}!{_addr(FIRST_PERIOD_COL, roy_rows[label])}")
         assert _close(total, result.royalty.value), (total, result.royalty.value)
         assert _close(xl.evaluate(f"{ROYALTY}!B7"), result.royalty.final_rate)
 

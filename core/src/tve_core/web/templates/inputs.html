@@ -71,7 +71,7 @@
     {% endfor %}
     </div>
 
-    {% for sheet in s.sheets %}
+    {% for sheet in s.sheets if f.visible(sheet, draft) %}
     {% set scores = f.sheet_scores(sheet, draft) %}
     {% set weights = f.sheet_weights(sheet, draft) %}
     {% set memos = notes.get(sheet.id, {}) %}
@@ -85,14 +85,14 @@
         <td class="muted">{{ item.group }}</td>
         <td title="{{ item.help }}">{{ item.name }}{% if item.help %} <span class="muted">ⓘ</span>{% endif %}</td>
         {% if sheet.weights %}<td><input class="w" type="text" inputmode="decimal" name="weight.{{ sheet.id }}.{{ i }}" value="{{ '%g' % weights[i] }}" aria-label="{{ item.name }} 가중치"></td>{% endif %}
-        {% for score in range(sheet.low, sheet.high + 1) %}
+        {% for score in sheet.values %}
         <td class="score"><input type="radio" name="sheet.{{ sheet.id }}.{{ i }}" value="{{ score }}" {% if scores[i] == score %}checked{% endif %} aria-label="{{ item.name }} {{ score }}"></td>
         {% endfor %}
         <td><input type="text" name="memo.{{ sheet.id }}.{{ i }}" value="{{ memos.get(i|string, '') }}" aria-label="{{ item.name }} 근거"></td>
       </tr>
       {% endfor %}
       {% set done = scores | reject('none') | list %}
-      <tr><td></td><td><strong>합계</strong></td>{% if sheet.weights %}<td></td>{% endif %}<td colspan="{{ sheet.high - sheet.low + 2 }}">
+      <tr><td></td><td><strong>합계</strong></td>{% if sheet.weights %}<td></td>{% endif %}<td colspan="{{ sheet.values|length + 1 }}">
         {% if done|length == scores|length %}{{ done | sum }}점{% else %}{{ done|length }}/{{ scores|length }} 항목 입력{% endif %}</td></tr>
     </table>
     {% endfor %}
@@ -118,7 +118,7 @@
     {% endfor %}
     {% endif %}
 
-    {% if 'comparables' in s.special %}
+    {% if 'comparables' in s.special and draft.royalty %}
     {% set rows = draft.royalty.base_rate.comparables or [] %}
     <h3>유사 거래사례</h3>
     <table>

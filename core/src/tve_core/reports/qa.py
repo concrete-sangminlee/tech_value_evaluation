@@ -106,7 +106,7 @@ def check_report(
     # 2. 필수 섹션·문구
     present = {s.id: s for s in draft.sections}
     for sec in spec.sections:
-        if not sec.required:
+        if not sec.required or not sec.applies(result):
             continue
         s = present.get(sec.id)
         if s is None:

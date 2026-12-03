@@ -13,7 +13,9 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from tve_engine.scoring import (
+    IP_VALIDITY_ITEMS,
     LIFE_FACTORS,
+    ROYALTY_ADJUSTMENT2_ITEMS,
     ROYALTY_ADJUSTMENT_ITEMS,
     TECH_RISK_ITEMS,
     TECH_STRENGTH_BUSINESS,
@@ -50,6 +52,13 @@ class Sheet:
     labels: tuple[str, ...]
     help: str = ""
     weights: bool = False
+    step: float = 1  # 점수 간격 (지식재산 유효성은 0.5점 단위)
+    show: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def values(self) -> list[float | int]:
+        n = round((self.high - self.low) / self.step)
+        return [_clean(self.low + i * self.step) for i in range(n + 1)]
 
 
 @dataclass(frozen=True)
@@ -114,7 +123,46 @@ ADJ_SHEET = Sheet(
     ADJ,
     help="조정계수1 = 1 + 총점 ÷ 30 (0~2배)",
 )
-SHEETS = {s.id: s for s in (LIFE_SHEET, STRENGTH_SHEET, RISK_SHEET, ADJ_SHEET)}
+MODEL_1: dict[str, tuple[str, ...]] = {"royalty.model": ("model_1", "None")}
+MODEL_2: dict[str, tuple[str, ...]] = {"royalty.model": ("model_2",)}
+ADJ_SHEET = Sheet(
+    ADJ_SHEET.id,
+    ADJ_SHEET.title,
+    ADJ_SHEET.items,
+    ADJ_SHEET.paths,
+    ADJ_SHEET.low,
+    ADJ_SHEET.high,
+    ADJ_SHEET.labels,
+    help=ADJ_SHEET.help,
+    show=MODEL_1,
+)
+ADJ2_SHEET = Sheet(
+    "adjustment2",
+    "조정계수2 (모델 Ⅱ, 표 35, 10개 항목)",
+    ROYALTY_ADJUSTMENT2_ITEMS,
+    (("royalty.adjustment2.scores", 0, 10),),
+    1,
+    5,
+    FIVE_GOOD,
+    help="획득값(합계 10~50)이 30점이면 업종 중앙값, 50점이면 Q3, 10점이면 Q1로 보간해 "
+    "합리적 로열티율을 구한다 (p.139). 권리성은 지식재산 유효성에서 따로 본다",
+    show=MODEL_2,
+)
+IPV_SHEET = Sheet(
+    "ip_validity",
+    "지식재산 유효성 (모델 Ⅱ, 표 39, 8개 항목)",
+    IP_VALIDITY_ITEMS,
+    (("royalty.ip_validity.scores", 0, 8),),
+    1,
+    5,
+    ("1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"),
+    help="유효성 = 점수 합계 ÷ 40. 담보 평가에서 권리로서 유효한지·거래될 수 있는지를 본다",
+    step=0.5,
+    show=MODEL_2,
+)
+SHEETS = {
+    s.id: s for s in (LIFE_SHEET, STRENGTH_SHEET, RISK_SHEET, ADJ_SHEET, ADJ2_SHEET, IPV_SHEET)
+}
 
 SECTIONS: tuple[Section, ...] = (
     Section(
@@ -470,6 +518,21 @@ SECTIONS: tuple[Section, ...] = (
         "로열티공제법",
         (
             Field(
+                "royalty",
+                "로열티공제법을 함께 적용 (IP 담보는 모델 Ⅱ로 교차 검증)",
+                "checkbox",
+                show={"meta.purpose": ("ip_collateral", "in_kind_contribution")},
+            ),
+            Field(
+                "royalty.model",
+                "모델",
+                "select",
+                options=(
+                    ("model_1", "모델 Ⅰ (기술 기준, 조정계수1·개척률)"),
+                    ("model_2", "모델 Ⅱ (IP 기준, 조정계수2·지식재산 유효성, 담보용)"),
+                ),
+            ),
+            Field(
                 "royalty.base_rate.method",
                 "기준 로열티율 방법",
                 "select",
@@ -526,18 +589,33 @@ SECTIONS: tuple[Section, ...] = (
             Field(
                 "royalty.base_rate.skipped_steps_reason", "앞 순서 방법을 쓰지 않은 사유", "text"
             ),
-            Field("royalty.tech_share", "기술의 비중 (비우면 기술기여도와 같은 값)", "percent"),
+            Field(
+                "royalty.tech_share",
+                "기술의 비중 (모델 Ⅱ: 지식재산 보호비중, 비우면 기술기여도의 기술의 비중)",
+                "percent",
+            ),
             Field(
                 "royalty.pioneering_rate",
                 "개척률",
                 "percent",
                 help="원칙 100%, 특수 상황 50~100% (사유 필요)",
+                show=MODEL_1,
             ),
-            Field("royalty.pioneering_reason", "개척률 사유", "text"),
+            Field("royalty.pioneering_reason", "개척률 사유", "text", show=MODEL_1),
+            Field(
+                "royalty.adjustment2.rational_rate",
+                "합리적 로열티율 직접 입력 (업종 통계가 없거나 기관 산정표를 쓸 때)",
+                "percent",
+                help="비우면 조정계수2 점수로 보간한다",
+                show=MODEL_2,
+            ),
+            Field(
+                "royalty.adjustment2.rationale", "합리적 로열티율 산정 근거", "text", show=MODEL_2
+            ),
         ),
-        sheets=(ADJ_SHEET,),
+        sheets=(ADJ_SHEET, ADJ2_SHEET, IPV_SHEET),
         special=("comparables",),
-        purposes=("tech_transfer",),
+        purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
         error_prefixes=("royalty",),
     ),
     Section(
@@ -651,9 +729,12 @@ def del_path(data: dict[str, Any], path: str) -> None:
         node.pop(parts[-1], None)
 
 
-def visible(f: Field | Section, draft: Mapping[str, Any]) -> bool:
+def visible(f: Field | Section | Sheet, draft: Mapping[str, Any]) -> bool:
     if isinstance(f, Section):
         return True
+    paths = [p for p, _, _ in f.paths] if isinstance(f, Sheet) else [f.path]
+    if any(p.startswith("royalty.") for p in paths) and not isinstance(draft.get("royalty"), dict):
+        return False  # 로열티공제법을 켜지 않은 평가
     return all(str(get_path(draft, p)) in vals for p, vals in f.show.items())
 
 
@@ -712,12 +793,12 @@ def display_value(f: Field, draft: Mapping[str, Any]) -> Any:
     return _fmt(value, f.kind == "percent")
 
 
-def sheet_scores(sheet: Sheet, draft: Mapping[str, Any]) -> list[int | None]:
-    scores: list[int | None] = [None] * len(sheet.items)
+def sheet_scores(sheet: Sheet, draft: Mapping[str, Any]) -> list[float | int | None]:
+    scores: list[float | int | None] = [None] * len(sheet.items)
     for path, start, end in sheet.paths:
         values = get_path(draft, path) or []
         for i, v in enumerate(values[: end - start]):
-            scores[start + i] = int(v)
+            scores[start + i] = _clean(float(v))
     return scores
 
 
@@ -762,21 +843,57 @@ def apply_section(
     getlist: Callable[[str], list[str]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """섹션 폼 값을 입력 초안·근거 메모에 반영한 새 사본을 돌려준다. 형식 오류는 FormError."""
+    shown = copy.deepcopy(draft)  # 화면을 그릴 때의 상태: 보이지 않던 칸은 건드리지 않는다
     draft = copy.deepcopy(draft)
     notes = copy.deepcopy(notes)
+    if section.id == "royalty" and not _royalty_toggle(section, shown, draft, form):
+        return draft, notes
     for f in section.fields:
+        if f.kind == "checkbox" and not visible(f, shown):
+            continue
         _apply_field(f, draft, form, getlist)
     for sheet in section.sheets:
-        _apply_sheet(sheet, draft, notes, form)
+        if visible(sheet, shown):
+            _apply_sheet(sheet, draft, notes, form)
     for special in section.special:
         SPECIALS[special](draft, form)
     _post_process(section, draft)
     return draft, notes
 
 
+# 목적이 기술이전이 아닌 평가에서 로열티공제법을 켤 때의 초안 (IP 담보: 모델 Ⅱ)
+ROYALTY_MODEL2_TEMPLATE: dict[str, Any] = {
+    "model": "model_2",
+    "base_rate": {
+        "method": "industry_stats",
+        "industry": {"industry_code": None, "q1": None, "median": None, "q3": None},
+        "point": "median",
+    },
+    "adjustment2": {"scores": []},
+    "ip_validity": {"scores": []},
+}
+
+
+def _royalty_toggle(
+    section: Section, shown: Mapping[str, Any], draft: dict[str, Any], form: Mapping[str, str]
+) -> bool:
+    """'로열티공제법 적용' 체크. 끄면 royalty를 지우고 False(나머지 칸 무시)를 돌려준다."""
+    toggle = next((f for f in section.fields if f.path == "royalty"), None)
+    if toggle is None or not visible(toggle, shown):
+        return True
+    if form.get("royalty") not in ("on", "true", "1"):
+        draft.pop("royalty", None)
+        return False
+    if not isinstance(draft.get("royalty"), dict):
+        draft["royalty"] = copy.deepcopy(ROYALTY_MODEL2_TEMPLATE)
+    return True
+
+
 def _apply_field(
     f: Field, draft: dict[str, Any], form: Mapping[str, str], getlist: Callable[[str], list[str]]
 ) -> None:
+    if f.path == "royalty":
+        return  # _royalty_toggle에서 처리
     if f.kind == "checkbox":
         checked = form.get(f.path) in ("on", "true", "1")
         if f.path == "sensitivity":
@@ -818,15 +935,16 @@ def _apply_field(
 def _apply_sheet(
     sheet: Sheet, draft: dict[str, Any], notes: dict[str, Any], form: Mapping[str, str]
 ) -> None:
-    scores: list[int | None] = []
+    scores: list[float | int | None] = []
     memos: dict[str, str] = {}
+    allowed = sheet.values
     for i, item in enumerate(sheet.items):
         raw = form.get(f"sheet.{sheet.id}.{i}", "")
         if raw == "":
             scores.append(None)
         else:
-            v = int(raw)
-            if not sheet.low <= v <= sheet.high:
+            v = _clean(_number(raw, item.name))
+            if v not in allowed:
                 raise FormError(f"{item.name}: {sheet.low}~{sheet.high}점이어야 합니다")
             scores.append(v)
         memo = form.get(f"memo.{sheet.id}.{i}", "").strip()
@@ -881,6 +999,8 @@ def _composition(draft: dict[str, Any], form: Mapping[str, str]) -> None:
 
 
 def _comparables(draft: dict[str, Any], form: Mapping[str, str]) -> None:
+    if not isinstance(draft.get("royalty"), dict):
+        return
     rows = []
     for i in range(MAX_ROWS):
         name = form.get(f"cmp.{i}.name", "").strip()
@@ -1015,10 +1135,8 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
             c.get(k) for k in ("method", "rationale", "selected", "value", "external", "weights")
         ):
             draft.pop("conclusion")  # 비어 있으면 결론 없음 (선택 항목)
-    if section.id == "royalty":
-        adj = get_path(draft, "royalty.adjustment") or {}
-        if adj.get("scores"):
-            adj["value"] = None
+    if section.id == "royalty" and isinstance(draft.get("royalty"), dict):
+        _royalty_post(draft["royalty"])
     if section.id == "revenue":
         method = get_path(draft, "revenue.method")
         for key, keep in (
@@ -1029,6 +1147,31 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
         ):
             if method != keep:
                 set_path(draft, f"revenue.{key}", [])
+
+
+def _royalty_post(r: dict[str, Any]) -> None:
+    """모델에 맞지 않는 반대쪽 입력을 지운다 (엔진은 섞어 넣으면 거부한다)."""
+    if r.get("model", "model_1") == "model_1":
+        r.pop("adjustment2", None)
+        r.pop("ip_validity", None)
+        adj = r.get("adjustment")
+        if isinstance(adj, dict) and adj.get("scores"):
+            adj["value"] = None
+        return
+    r.pop("adjustment", None)
+    r.pop("pioneering_rate", None)
+    r.pop("pioneering_reason", None)
+    a2 = r.setdefault("adjustment2", {})
+    if a2.get("rational_rate") is not None:
+        a2.pop("scores", None)  # 직접 입력이 점수보다 우선
+    elif not a2.get("scores"):
+        a2.pop("scores", None)
+    ipv = r.get("ip_validity")
+    if isinstance(ipv, dict):
+        if ipv.get("scores"):
+            ipv.pop("value", None)
+        elif ipv.get("value") is None:
+            r.pop("ip_validity")  # 유효성 미반영 (엔진이 경고)
 
 
 def section_errors(section: Section, errors: list[str]) -> list[str]:

@@ -97,6 +97,34 @@ ROYALTY_ADJUSTMENT_ITEMS: tuple[Item, ...] = (
     Item("수익성", "시장성/사업성"),
 )
 
+# 표 35: 조정계수2 산정표 (로열티공제법 모델 Ⅱ), 1~5점, 획득값 10~50 (p.138)
+# 권리성은 지식재산 유효성과 겹치지 않도록 넣지 않는다.
+ROYALTY_ADJUSTMENT2_ITEMS: tuple[Item, ...] = (
+    Item("혁신성", "기술성"),
+    Item("차별성", "기술성"),
+    Item("대체가능성", "기술성"),
+    Item("전망성", "기술성"),
+    Item("파급성", "기술성"),
+    Item("시장경쟁강도", "시장성·사업성"),
+    Item("시장 성장전망", "시장성·사업성", help="향후 5년 시장규모 연평균 성장률"),
+    Item("수요민감도", "시장성·사업성"),
+    Item("생산용이성", "시장성·사업성"),
+    Item("수익성", "시장성·사업성", help="추정기간 영업이익률 평균 vs 동업종 3년 평균"),
+)
+
+# 표 39: 지식재산 유효성 산정표, 5점 척도, 유효성 = 점수 합계 ÷ 40 (p.142)
+IP_VALIDITY_ITEMS: tuple[Item, ...] = (
+    Item("신규성 또는 진보성 무효 가능성", "권리안정성", help="높을수록 무효 가능성이 낮음"),
+    Item("기타 요인에 의한 무효 가능성", "권리안정성"),
+    Item("해당 제품(서비스) 보호 가능성", "권리보호 가능성"),
+    Item("국내외 지식재산포트폴리오 구축의 적절성", "권리보호 가능성"),
+    Item("침해 발견 및 입증 용이성", "권리행사 용이성"),
+    Item("권리행사 제한 가능성", "권리행사 용이성"),
+    Item("분쟁 및 라이선스 활성도", "지식재산 거래시장성"),
+    Item("특허출원 활성도", "지식재산 거래시장성", help="최근 5년 분야 출원 증가율 vs 전체"),
+)
+IP_VALIDITY_MAX = 40
+
 RISK_SCORE_MIN_EFFECTIVE = 20  # 이 미만은 최대 프리미엄(10.01%)을 적용한다 (표 25가 20점부터)
 
 
@@ -127,3 +155,16 @@ def composition_share(components: list[tuple[float, list[tuple[float, bool]]]]) 
             raise ValueError(f"구성기술 {i}의 요소기술 비중(B) 합이 100%가 아닙니다: {total_b:.2%}")
         share += a * sum(b for b, target in elements if target)
     return share
+
+
+def rational_royalty_rate(score: float, q1: float, median: float, q3: float) -> float:
+    """합리적 로열티율 (모델 Ⅱ, p.139). 획득값 10~50, 기준값 30에서 Q1~중앙값~Q3 선형 보간.
+
+    획득값 ≥ 30: Rm + (R3 − Rm) × (획득값 − 30) / 20
+    획득값 < 30: R1 + (Rm − R1) × (획득값 − 10) / 20
+    """
+    if not 10 <= score <= 50:
+        raise ValueError(f"조정계수2 획득값은 10~50점이어야 합니다: {score}")
+    if score >= 30:
+        return median + (q3 - median) * (score - 30) / 20
+    return q1 + (median - q1) * (score - 10) / 20

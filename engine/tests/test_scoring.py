@@ -6,7 +6,9 @@ import pytest
 
 from tve_engine import evaluate
 from tve_engine.scoring import (
+    IP_VALIDITY_ITEMS,
     LIFE_FACTORS,
+    ROYALTY_ADJUSTMENT2_ITEMS,
     ROYALTY_ADJUSTMENT_ITEMS,
     TECH_RISK_ITEMS,
     TECH_STRENGTH_BUSINESS,
@@ -23,6 +25,9 @@ def test_item_catalogs_match_guide_tables() -> None:
     assert len(TECH_STRENGTH_TECHNICAL) == len(TECH_STRENGTH_BUSINESS) == 10  # 표 29
     assert len(TECH_RISK_ITEMS) == 10  # 표 24
     assert len(ROYALTY_ADJUSTMENT_ITEMS) == 15  # 표 31
+    assert len(ROYALTY_ADJUSTMENT2_ITEMS) == 10  # 표 35 (권리성 제외)
+    assert {i.group for i in ROYALTY_ADJUSTMENT2_ITEMS} == {"기술성", "시장성·사업성"}
+    assert len(IP_VALIDITY_ITEMS) == 8  # 표 39
     groups = [i.group for i in ROYALTY_ADJUSTMENT_ITEMS]
     assert (groups.count("기술성"), groups.count("권리성"), groups.count("시장성/사업성")) == (
         6,

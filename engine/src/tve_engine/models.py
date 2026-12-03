@@ -565,24 +565,102 @@ class AdjustmentFactorInput(StrictModel):
         return self
 
 
-class RoyaltyInput(StrictModel):
-    """로열티공제법 모델 Ⅰ.
+class Adjustment2Input(StrictModel):
+    """조정계수2 (로열티공제법 모델 Ⅱ, 표 35, pp.138~139).
 
-    기술가치 = Σ 매출액 × 기준로열티율 × 기술의 비중 × 조정계수1 × 개척률 × (1 − 세율) ÷ (1+r)^t
+    10개 항목 1~5점의 합(획득값, 10~50)으로 업종별 로열티율 Q1·중앙값·Q3 사이를 보간해
+    합리적 로열티율을 구한다. 통계가 없거나 기관 산정표를 쓰면 rational_rate로 직접 넣는다.
+    """
+
+    scores: list[float] = Field(default_factory=list, description="항목별 평점 (1~5)")
+    rational_rate: Ratio | None = Field(default=None, description="합리적 로열티율 직접 입력")
+    expected_items: int | None = Field(default=10, description="None이면 검사 안 함")
+    source: str | None = None
+    rationale: str | None = Field(default=None, description="Q1·Q3를 쓰지 않는 등 산정 근거")
+
+    @model_validator(mode="after")
+    def _fields(self) -> Adjustment2Input:
+        if (self.rational_rate is None) == (not self.scores):
+            raise ValueError("조정계수2는 scores 또는 rational_rate 중 하나만 넣습니다")
+        if any(not 1 <= x <= 5 for x in self.scores):
+            raise ValueError("조정계수2 항목 평점은 1~5 입니다")
+        if self.scores and self.expected_items and len(self.scores) != self.expected_items:
+            raise ValueError(f"조정계수2 항목은 {self.expected_items}개여야 합니다")
+        return self
+
+
+class IpValidityInput(StrictModel):
+    """지식재산 유효성 (표 39, p.142). 8개 항목 5점 척도 합계 ÷ 40, 또는 value 직접 입력."""
+
+    scores: list[float] = Field(
+        default_factory=list, description="항목별 점수 (0~5, 0.5 단위 가능)"
+    )
+    value: Ratio | None = None
+    expected_items: int | None = Field(default=8, description="None이면 검사 안 함")
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _fields(self) -> IpValidityInput:
+        if (self.value is None) == (not self.scores):
+            raise ValueError("지식재산 유효성은 scores 또는 value 중 하나만 넣습니다")
+        if any(not 0 <= x <= 5 for x in self.scores):
+            raise ValueError("지식재산 유효성 항목 점수는 0~5 입니다")
+        if self.scores and self.expected_items and len(self.scores) != self.expected_items:
+            raise ValueError(f"지식재산 유효성 항목은 {self.expected_items}개여야 합니다")
+        return self
+
+
+class RoyaltyInput(StrictModel):
+    """로열티공제법.
+
+    모델 Ⅰ (p.122): Σ 매출액 × 기준로열티율 × 기술의 비중 × 조정계수1 × 개척률 × (1 − 세율)
+    ÷ (1+r)^t
+    모델 Ⅱ (p.135, IP 담보 특화): Σ 매출액 × 합리적 로열티율 × 지식재산 보호비중 × (1 − 세율)
+    ÷ (1+r)^t × 지식재산 유효성. 합리적 로열티율 = 기준로열티율을 조정계수2로 보간.
     매출·수명·세율·할인율은 같은 평가 입력의 값을 함께 쓴다.
     """
 
+    model: Literal["model_1", "model_2"] = Field(
+        default="model_1", description="모델 Ⅰ(기술 기준) / 모델 Ⅱ(IP 기준, 담보용)"
+    )
     base_rate: BaseRoyaltyInput
     tech_share: Ratio | None = Field(
-        default=None, description="기술의 비중. 비우면 contribution.tech_share를 쓴다"
+        default=None,
+        description="기술의 비중(모델 Ⅰ) 또는 지식재산 보호비중(모델 Ⅱ). "
+        "비우면 contribution.tech_share를 쓴다",
     )
     tech_share_source: str | None = None
-    adjustment: AdjustmentFactorInput
+    adjustment: AdjustmentFactorInput | None = Field(default=None, description="조정계수1 (모델 Ⅰ)")
+    adjustment2: Adjustment2Input | None = Field(default=None, description="조정계수2 (모델 Ⅱ)")
+    ip_validity: IpValidityInput | None = Field(
+        default=None, description="지식재산 유효성 (모델 Ⅱ, 담보용. 목적에 따라 생략 가능)"
+    )
     pioneering_rate: Ratio = Field(default=1.0, description="개척률 (원칙 100%, 특수 상황 50~100%)")
     pioneering_reason: str | None = None
     rate_multipliers: list[float] = Field(
         default_factory=lambda: [0.8, 0.9, 1.0, 1.1, 1.2], description="민감도: 최종 로열티율 배수"
     )
+
+    @model_validator(mode="after")
+    def _model_fields(self) -> RoyaltyInput:
+        if self.model == "model_1":
+            if self.adjustment is None:
+                raise ValueError("로열티공제법 모델 Ⅰ에는 adjustment(조정계수1)가 필요합니다")
+            if self.adjustment2 is not None or self.ip_validity is not None:
+                raise ValueError("조정계수2·지식재산 유효성은 모델 Ⅱ 입력입니다 (model: model_2)")
+            return self
+        if self.adjustment2 is None:
+            raise ValueError("로열티공제법 모델 Ⅱ에는 adjustment2(조정계수2)가 필요합니다")
+        if self.adjustment is not None:
+            raise ValueError("모델 Ⅱ는 조정계수1 대신 조정계수2를 씁니다 (adjustment를 빼세요)")
+        if self.pioneering_rate != 1.0:
+            raise ValueError("개척률은 모델 Ⅰ 항목입니다")
+        if self.adjustment2.scores and self.base_rate.industry is None:
+            raise ValueError(
+                "조정계수2 점수로 보간하려면 base_rate.industry(업종별 Q1·중앙값·Q3)가 필요합니다. "
+                "통계가 없으면 adjustment2.rational_rate를 직접 넣으세요"
+            )
+        return self
 
 
 class MethodValue(StrictModel):
@@ -817,12 +895,17 @@ class RoyaltyYear(StrictModel):
 
 class RoyaltyResult(StrictModel):
     value: float
+    model: str = "model_1"
     base_rate: float
     base_method: str
     tech_share: float
     adjustment_factor: float
     pioneering_rate: float
     final_rate: float
+    rational_rate: float | None = Field(default=None, description="모델 Ⅱ 합리적 로열티율")
+    adjustment2_score: float | None = Field(default=None, description="모델 Ⅱ 조정계수2 획득값")
+    ip_validity: float | None = Field(default=None, description="모델 Ⅱ 지식재산 유효성")
+    pv_total: float | None = Field(default=None, description="모델 Ⅱ 유효성 반영 전 현재가치 합계")
     table: list[RoyaltyYear]
     sensitivity: list[OneWaySensitivity] = Field(default_factory=list)
 

@@ -475,14 +475,27 @@ def _write_royalty(
     royalty = result.royalty
     assert royalty is not None
     unit = inp.meta.currency_unit.value
-    ws.cell(1, 1, "로열티공제법 모델 Ⅰ — 노란 칸은 입력, 나머지는 수식").font = TITLE_FONT
-    labels = [
-        ("기준 로열티율", royalty.base_rate, FMT_RATIO, True),
-        ("기술의 비중", royalty.tech_share, FMT_RATIO, True),
-        ("조정계수1", royalty.adjustment_factor, FMT_FACTOR, True),
-        ("개척률", royalty.pioneering_rate, FMT_RATIO, True),
-        ("최종 로열티율", "=B3*B4*B5*B6", FMT_FACTOR, False),
-    ]
+    model2 = royalty.model == "model_2"
+    title = "로열티공제법 모델 Ⅱ" if model2 else "로열티공제법 모델 Ⅰ"
+    ws.cell(1, 1, f"{title} — 노란 칸은 입력, 나머지는 수식").font = TITLE_FONT
+    labels: list[tuple[str, object, str, bool]]
+    if model2:
+        assert royalty.rational_rate is not None and royalty.ip_validity is not None
+        labels = [
+            ("합리적 로열티율", royalty.rational_rate, FMT_FACTOR, True),
+            ("지식재산 보호비중", royalty.tech_share, FMT_RATIO, True),
+            ("지식재산 유효성", royalty.ip_validity, FMT_RATIO, True),
+            ("기준 로열티율 (참고)", royalty.base_rate, FMT_RATIO, False),
+            ("최종 로열티율", "=B3*B4", FMT_FACTOR, False),
+        ]
+    else:
+        labels = [
+            ("기준 로열티율", royalty.base_rate, FMT_RATIO, True),
+            ("기술의 비중", royalty.tech_share, FMT_RATIO, True),
+            ("조정계수1", royalty.adjustment_factor, FMT_FACTOR, True),
+            ("개척률", royalty.pioneering_rate, FMT_RATIO, True),
+            ("최종 로열티율", "=B3*B4*B5*B6", FMT_FACTOR, False),
+        ]
     for r, (label, value, fmt, is_input) in enumerate(labels, start=3):
         ws.cell(r, 1, label)
         cell = ws.cell(r, 2, value)
@@ -533,11 +546,16 @@ def _write_royalty(
     total_row = rows["pv"] + 2
     first_col = get_column_letter(FIRST_PERIOD_COL)
     last_col = get_column_letter(FIRST_PERIOD_COL + n - 1)
-    ws.cell(total_row, 1, "기술가치 (로열티공제법)").font = HEADER_FONT
+    pv_sum = f"SUM({first_col}{rows['pv']}:{last_col}{rows['pv']})"
+    if model2:
+        ws.cell(total_row, 1, "로열티 수입의 현재가치 합계")
+        ws.cell(total_row, 2, unit)
+        ws.cell(total_row, FIRST_PERIOD_COL, f"={pv_sum}").number_format = FMT_MONEY
+        total_row += 1
+        pv_sum = f"{local(FIRST_PERIOD_COL, total_row - 1)}*$B$5"
+    ws.cell(total_row, 1, f"기술가치 ({title})").font = HEADER_FONT
     ws.cell(total_row, 2, unit)
-    total = ws.cell(
-        total_row, FIRST_PERIOD_COL, f"=SUM({first_col}{rows['pv']}:{last_col}{rows['pv']})"
-    )
+    total = ws.cell(total_row, FIRST_PERIOD_COL, f"={pv_sum}")
     total.number_format, total.font = FMT_MONEY, HEADER_FONT
     return ref(ROYALTY, FIRST_PERIOD_COL, total_row)
 

@@ -98,6 +98,8 @@ class Resolver:
                     "royalty_tech_share": fmt_percent(r.royalty.tech_share),
                     "adjustment_factor": f"{r.royalty.adjustment_factor:.4f}",
                     "pioneering_rate": fmt_percent(r.royalty.pioneering_rate),
+                    "royalty_rate_text": _royalty_rate_text(r.royalty),
+                    "royalty_value_text": _royalty_value_text(r, self.unit),
                 }
             if r.in_kind is not None:
                 values |= {
@@ -146,3 +148,39 @@ class Resolver:
         if "{{" in PLACEHOLDER.sub("", text):
             missing.append("형식이 잘못된 자리표시자")
         return missing
+
+
+def _royalty_rate_text(roy: Any) -> str:
+    """로열티율 산정 문장 (모델에 따라 다르다)."""
+    if roy.model == "model_2":
+        how = (
+            f"조정계수2 획득값 {roy.adjustment2_score:g}점으로 업종별 로열티율 사분위 사이를 보간한"
+            if roy.adjustment2_score is not None
+            else "평가자가 정한"
+        )
+        return (
+            f"기준 로열티율 {fmt_percent(roy.base_rate)}를 {how} 합리적 로열티율 "
+            f"{fmt_percent(roy.rational_rate)}에 지식재산 보호비중 {fmt_percent(roy.tech_share)}을 "
+            f"적용하여 최종 로열티율을 {fmt_percent(roy.final_rate)}로 산정하였다 "
+            "(로열티공제법 모델 Ⅱ)."
+        )
+    return (
+        f"기준 로열티율 {fmt_percent(roy.base_rate)}에 기술의 비중 {fmt_percent(roy.tech_share)}, "
+        f"조정계수 {roy.adjustment_factor:.4f}, 개척률 {fmt_percent(roy.pioneering_rate)}을 "
+        f"적용하여 최종 로열티율을 {fmt_percent(roy.final_rate)}로 산정하였다."
+    )
+
+
+def _royalty_value_text(r: Any, unit: Any) -> str:
+    roy = r.royalty
+    head = (
+        f"경제적 수명 {_life_text(r)} 동안의 추정 매출액에 최종 로열티율을 곱한 세후 로열티 수입을 "
+        f"할인율 {fmt_percent(r.discount_rate.rate)}로 할인"
+    )
+    if roy.model == "model_2":
+        return (
+            f"{head}한 현재가치 합계 {fmt_money(roy.pv_total, unit)}에 지식재산 유효성 "
+            f"{fmt_percent(roy.ip_validity)}을 반영한 결과, 로열티공제법에 의한 기술가치는 "
+            f"{fmt_money(roy.value, unit)}이다."
+        )
+    return f"{head}한 결과, 로열티공제법에 의한 기술가치는 {fmt_money(roy.value, unit)}이다."

@@ -175,3 +175,115 @@ def test_ip_collateral_unchanged_without_royalty() -> None:
     data["meta"]["purpose"] = "ip_collateral"
     r = evaluate(ValuationInput.model_validate(data))
     assert r.royalty is None and r.conclusion is None and r.concluded_value == r.tech_value
+
+
+def _model2(royalty: dict[str, Any], purpose: str = "ip_collateral") -> Any:
+    data = copy.deepcopy(BASE)
+    data["meta"]["purpose"] = purpose
+    data["royalty"] = {
+        "model": "model_2",
+        "base_rate": BASE["royalty"]["base_rate"],
+        "tech_share": 0.408,
+        **royalty,
+    }
+    return evaluate(ValuationInput.model_validate(data))
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected"),
+    # p.139 예시: C25 Q1 2.5%, 중앙값 3.0%, Q3 5.0%. 40점 → 4.00%, 27점 → 2.925%
+    [(40, 0.04), (27, 0.02925), (30, 0.03), (50, 0.05), (10, 0.025)],
+)
+def test_rational_rate_interpolation_p139(scores: int, expected: float) -> None:
+    from tve_engine.scoring import rational_royalty_rate
+
+    assert math.isclose(rational_royalty_rate(scores, 0.025, 0.03, 0.05), expected)
+
+
+def test_model2_final_rate_and_validity_p141() -> None:
+    industry = {"industry_code": "C25", "q1": 0.025, "median": 0.03, "q3": 0.05}
+    r = _model2(
+        {
+            "base_rate": {
+                "method": "industry_stats",
+                "industry": industry,
+                "skipped_steps_reason": "거래사례 없음",
+            },
+            "adjustment2": {"scores": [4] * 10},
+            "ip_validity": {"scores": [3.75] * 8},  # 30점 → 75% (p.143 예시)
+        }
+    )
+    roy = r.royalty
+    assert roy.model == "model_2" and roy.adjustment2_score == 40
+    assert math.isclose(roy.rational_rate, 0.04)
+    assert round(roy.final_rate * 100, 2) == 1.63  # p.141: 4.00% × 40.8% = 1.63%
+    assert math.isclose(roy.ip_validity, 0.75)
+    assert math.isclose(roy.value, roy.pv_total * 0.75)
+    assert math.isclose(roy.adjustment_factor, 0.04 / 0.03)
+    # 민감도에도 유효성이 반영된다
+    base_point = next(p for p in roy.sensitivity[0].points if p.shift == 1.0)
+    assert math.isclose(base_point.tech_value, roy.value)
+    ids = {a.id for a in r.assumptions}
+    assert {"royalty.model_2", "royalty.adjustment2_interpolation"} <= ids
+
+
+def test_model2_direct_rate_and_missing_validity_warnings() -> None:
+    r = _model2({"adjustment2": {"rational_rate": 0.035, "rationale": "기관 산정표"}})
+    assert math.isclose(r.royalty.final_rate, 0.035 * 0.408)
+    assert r.royalty.ip_validity == 1.0
+    assert any("지식재산 유효성(표 39)" in w for w in r.warnings)
+    r = _model2({"adjustment2": {"rational_rate": 0.035}}, purpose="tech_transfer")
+    assert any("권리성 항목" in w for w in r.warnings)
+
+
+def test_model2_uses_contribution_share_with_warning() -> None:
+    data = copy.deepcopy(BASE)
+    data["royalty"] = {
+        "model": "model_2",
+        "base_rate": BASE["royalty"]["base_rate"],
+        "adjustment2": {"rational_rate": 0.03},
+        "ip_validity": {"value": 0.6},
+    }
+    r = evaluate(ValuationInput.model_validate(data))
+    assert math.isclose(r.royalty.tech_share, 0.8)
+    assert any("지식재산 보호비중을 기술의 비중으로" in w for w in r.warnings)
+
+
+@pytest.mark.parametrize(
+    ("royalty", "message"),
+    [
+        (
+            {"adjustment": {"value": 1.2}, "adjustment2": {"rational_rate": 0.03}},
+            "조정계수2를 씁니다",
+        ),
+        ({}, "adjustment2"),
+        ({"adjustment2": {"rational_rate": 0.03}, "pioneering_rate": 0.8}, "개척률"),
+        ({"adjustment2": {"scores": [3] * 9}}, "10개"),
+        ({"adjustment2": {"scores": [6] * 10}}, "1~5"),
+        ({"adjustment2": {"rational_rate": 0.03, "scores": [3] * 10}}, "하나만"),
+        ({"adjustment2": {"rational_rate": 0.03}, "ip_validity": {"scores": [3] * 7}}, "8개"),
+    ],
+)
+def test_model2_validation(royalty: dict[str, Any], message: str) -> None:
+    data = copy.deepcopy(BASE)
+    data["royalty"] = {"model": "model_2", "base_rate": BASE["royalty"]["base_rate"], **royalty}
+    with pytest.raises(ValueError, match=message):
+        ValuationInput.model_validate(data)
+
+
+def test_model2_scores_need_industry_quartiles() -> None:
+    data = copy.deepcopy(BASE)
+    data["royalty"] = {
+        "model": "model_2",
+        "base_rate": {"method": "rule_of_thumb", "operating_margin": 0.12},
+        "adjustment2": {"scores": [3] * 10},
+    }
+    with pytest.raises(ValueError, match="업종별 Q1"):
+        ValuationInput.model_validate(data)
+
+
+def test_model1_inputs_rejected_for_model2_fields() -> None:
+    data = copy.deepcopy(BASE)
+    data["royalty"]["ip_validity"] = {"value": 0.5}
+    with pytest.raises(ValueError, match="모델 Ⅱ 입력"):
+        ValuationInput.model_validate(data)
