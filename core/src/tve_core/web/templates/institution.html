@@ -15,4 +15,17 @@
     <button>저장</button>
   </form>
 </section>
+<section class="card" style="max-width:640px">
+  <h2>보고서 양식 (DOCX)</h2>
+  {% if template.filename %}
+  <p>현재 양식: <strong>{{ template.filename }}</strong> <span class="muted">({{ template.uploaded_by }}, {{ template.uploaded_at[:10] }})</span></p>
+  <form class="inline" method="post" action="/admin/institution/template/clear"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 양식으로 되돌리기</button></form>
+  {% else %}<p class="muted">기본 양식을 씁니다.</p>{% endif %}
+  <form method="post" action="/admin/institution/template" enctype="multipart/form-data" style="margin-top:10px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><input type="file" name="file" accept=".docx" required></p>
+    <button>양식 등록</button>
+  </form>
+  <p class="muted">기관 보고서 견본 DOCX의 스타일(글꼴·제목·표), 머리말·꼬리말, 용지 설정을 그대로 쓰고 본문만 채웁니다. 견본의 본문 내용은 쓰지 않습니다.</p>
+</section>
 {% endblock %}

@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    event,
     select,
     text,
 )
@@ -78,6 +79,21 @@ class SessionRow(Base):
     client: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
 
+class ReferenceRow(Base):
+    """설치된 기준표 (서명된 팩 또는 기관 보유). 같은 ID는 가장 최근에 설치한 표를 쓴다."""
+
+    __tablename__ = "reference_tables"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    table_id: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[str] = mapped_column(String(64))
+    origin: Mapped[str] = mapped_column(String(256))  # pack:<id>@<버전> 또는 institution
+    status: Mapped[str] = mapped_column(String(32))
+    table: Mapped[dict[str, Any]] = mapped_column(JSON)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    installed_by: Mapped[str] = mapped_column(String(64))
+
+
 class SettingRow(Base):
     """기관 설정 (키-값). 예: institution → 평가기관 정보·자격."""
 
@@ -98,6 +114,8 @@ class ProjectRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     retain_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    revision_of: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     input_notes: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # 입력 항목별 근거 메모 (점수표 등)
@@ -187,6 +205,12 @@ class Database:
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
         self.engine: Engine = create_engine(url, **kwargs)
+        if url.startswith("sqlite"):
+            # 운영 DB(PostgreSQL)처럼 외래 키를 검사한다 (SQLite 기본값은 꺼짐)
+            @event.listens_for(self.engine, "connect")
+            def _fk(dbapi_connection: Any, _: Any) -> None:
+                dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
         if migrate:
             from .migrate import upgrade

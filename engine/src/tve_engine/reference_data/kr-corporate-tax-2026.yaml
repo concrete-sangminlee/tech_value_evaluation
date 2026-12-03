@@ -1,0 +1,25 @@
+id: kr-corporate-tax-2026
+title: 법인세 과세표준 구간별 세율 (2026년 이후 개시 사업연도)
+version: "2026"
+status: secondary
+source: >-
+  「법인세법」 제55조, 2025-12-23 개정(법률 제21217호, 국가법령정보센터 확인). 세율은 국회 의결 보도
+  (2025-12-02)·세무 전문지 표로 확인했다. 조문·부칙 원문 대조 전.
+effective_from: 2026-01-01
+notes: >-
+  2026-01-01 이후 개시하는 사업연도부터 각 구간 1%p 인상. 지방소득세(지방세법 제103조의20, 2025-12-31
+  개정)도 구간별 1.0/2.0/2.2/2.5%로 국세 세율의 10%이므로 local_tax_multiplier 1.1이 맞다.
+data:
+  brackets:
+    - lower_won: 0
+      upper_won: 200000000
+      rate: 0.10
+    - lower_won: 200000000
+      upper_won: 20000000000
+      rate: 0.20
+    - lower_won: 20000000000
+      upper_won: 300000000000
+      rate: 0.22
+    - lower_won: 300000000000
+      upper_won: null
+      rate: 0.25

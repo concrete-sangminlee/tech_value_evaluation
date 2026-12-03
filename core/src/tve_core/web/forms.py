@@ -251,7 +251,10 @@ SECTIONS: tuple[Section, ...] = (
                 "tax.table",
                 "구간표",
                 "select",
-                options=(("kr-corporate-tax-2023", "법인세 2023년 이후"),),
+                options=(
+                    ("kr-corporate-tax-2026", "법인세 2026년 이후"),
+                    ("kr-corporate-tax-2023", "법인세 2023~2025년"),
+                ),
                 show={"tax.method": ("progressive",)},
             ),
             Field(

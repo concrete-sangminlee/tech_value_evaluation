@@ -105,3 +105,27 @@ def test_reference_override_directory(tmp_path: Path) -> None:
     result = evaluate(inp, store)
     assert result.discount_rate.debt_spread == 0.05
     assert not result.warnings  # 검증된 기준표는 경고 없음
+
+
+def test_corporate_tax_tables_by_year() -> None:
+    from tve_engine.reference import ReferenceStore
+
+    from .conftest import make_input
+
+    store = ReferenceStore.builtin()
+    t23, t26 = store.get("kr-corporate-tax-2023"), store.get("kr-corporate-tax-2026")
+    assert [b["rate"] for b in t26.data["brackets"]] == [0.10, 0.20, 0.22, 0.25]
+    assert t23.covers(2025) and not t23.covers(2026) and t26.covers(2031) and not t26.covers(2025)
+
+    from tve_engine import evaluate
+
+    def run(table: str) -> object:
+        return evaluate(
+            make_input({"tax": {"method": "progressive", "rate": None, "table": table}})
+        )
+
+    stale = run("kr-corporate-tax-2023")  # 기준일 2026-12-31 → 2027년부터 추정
+    assert any("적용 기간" in w for w in stale.warnings)  # type: ignore[attr-defined]
+    fresh = run("kr-corporate-tax-2026")
+    assert not any("적용 기간" in w for w in fresh.warnings)  # type: ignore[attr-defined]
+    assert fresh.tech_value < stale.tech_value  # type: ignore[attr-defined]  # 세율 인상

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from tve_engine.models import ValuationInput, ValuationResult
@@ -32,24 +33,46 @@ def render_docx(
     result: ValuationResult,
     path: str | Path,
     extra_meta: dict[str, str] | None = None,
+    template: bytes | None = None,
 ) -> Path:
+    """보고서 DOCX. template(기관 양식 DOCX)이 있으면 그 문서의 스타일·머리말·꼬리말·용지 설정을
+    그대로 두고 본문만 채운다."""
+    import io
+
     import docx
     from docx.oxml.ns import qn
     from docx.shared import Pt
 
     resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
     numbers = evidence_numbers(draft)
-    doc = docx.Document()
-
-    normal = doc.styles["Normal"]
-    normal.font.name = FONT
-    normal.font.size = Pt(10)
-    normal.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
+    if template is not None:
+        doc = docx.Document(io.BytesIO(template))
+        body = doc.element.body
+        for child in list(body):
+            if child.tag != qn("w:sectPr"):  # 용지·머리말 설정은 남긴다
+                body.remove(child)
+    else:
+        doc = docx.Document()
+        normal = doc.styles["Normal"]
+        normal.font.name = FONT
+        normal.font.size = Pt(10)
+        normal.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
 
     if draft.status != "issued":
-        doc.sections[0].header.paragraphs[0].text = DRAFT_BANNER
+        header = doc.sections[0].header
+        first = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+        if first.text.strip():
+            first.insert_paragraph_before(DRAFT_BANNER)
+        else:
+            first.text = DRAFT_BANNER
 
-    doc.add_heading(draft.title, level=0)
+    def heading(text: str, level: int) -> None:
+        try:
+            doc.add_heading(text, level=level)
+        except KeyError:  # 기관 양식에 제목 스타일이 없을 때
+            doc.add_paragraph().add_run(text).bold = True
+
+    heading(draft.title, 0)
     doc.add_paragraph(f"평가 대상: {inp.meta.name}")
     doc.add_paragraph(
         f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
@@ -57,7 +80,7 @@ def render_docx(
     doc.add_paragraph(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
 
     for section in draft.sections:
-        doc.add_heading(section.title, level=1)
+        heading(section.title, 1)
         if section.requires_evaluator and not section.approved:
             doc.add_paragraph().add_run("※ 평가자 검토·승인 전 초안").italic = True
         for sentence in section.sentences:
@@ -70,7 +93,10 @@ def render_docx(
                     doc.add_paragraph(table.note)
                 continue
             t = doc.add_table(rows=1 + len(table.rows), cols=len(table.columns))
-            t.style = "Table Grid"
+            with contextlib.suppress(
+                KeyError, ValueError
+            ):  # 기관 양식에 표 스타일이 없으면 기본 표
+                t.style = "Table Grid"
             for j, col in enumerate(table.columns):
                 t.cell(0, j).text = col
             for i, row in enumerate(table.rows, start=1):

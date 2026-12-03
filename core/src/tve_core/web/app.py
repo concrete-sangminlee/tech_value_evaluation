@@ -418,6 +418,37 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         flash(request, f"사용자 {form['username']}을(를) 만들었습니다")
         return RedirectResponse("/admin/users", status_code=303)
 
+    @app.get("/admin/references", response_class=HTMLResponse)
+    async def references_page(request: Request) -> Response:
+        user = user_of(request)
+        if not user.has(Role.ADMIN):
+            raise AuthorizationError("관리자만 볼 수 있습니다")
+        return page(
+            request,
+            "references.html",
+            tables=service.reference_tables(),
+            trusted=bool(service.settings.refpack_trusted_keys),
+        )
+
+    @app.post("/admin/references/pack")
+    async def install_pack(request: Request, file: UploadFile) -> Response:
+        await check_csrf(request)
+        result = service.install_reference_pack(user_of(request), await file.read())
+        flash(
+            request,
+            f"기준 데이터 팩 {result['pack']} {result['version']} 설치: "
+            + ", ".join(result["tables"]),
+        )
+        return RedirectResponse("/admin/references", status_code=303)
+
+    @app.post("/admin/references/table")
+    async def add_table(request: Request, file: UploadFile) -> Response:
+        await check_csrf(request)
+        raw = await file.read()
+        table_id = service.add_institution_table(user_of(request), raw.decode("utf-8"))
+        flash(request, f"기관 기준표 {table_id}를 등록했습니다")
+        return RedirectResponse("/admin/references", status_code=303)
+
     @app.get("/admin/institution", response_class=HTMLResponse)
     async def institution_page(request: Request) -> Response:
         user = user_of(request)
@@ -428,7 +459,24 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             "institution.html",
             institution=service.institution(),
             all_qualifications=list(Qualification),
+            template=service.report_template_info(),
         )
+
+    @app.post("/admin/institution/template")
+    async def upload_template(request: Request, file: UploadFile) -> Response:
+        await check_csrf(request)
+        service.set_report_template(
+            user_of(request), file.filename or "template.docx", await file.read()
+        )
+        flash(request, "보고서 양식을 등록했습니다. 다음 DOCX부터 적용됩니다")
+        return RedirectResponse("/admin/institution", status_code=303)
+
+    @app.post("/admin/institution/template/clear")
+    async def clear_template(request: Request) -> Response:
+        await check_csrf(request)
+        service.clear_report_template(user_of(request))
+        flash(request, "보고서 양식을 기본값으로 되돌렸습니다")
+        return RedirectResponse("/admin/institution", status_code=303)
 
     @app.post("/admin/institution")
     async def save_institution(request: Request) -> Response:
@@ -659,6 +707,11 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             notes=service.input_notes(user, pid),
             sections=forms.sections_for(project.purpose),
             preview=service.preview(user, pid),
+            tax_options=[
+                (t["id"], f"{t['title']} (v{t['version']})")
+                for t in service.reference_tables()
+                if "tax" in t["id"]
+            ],
             locked=next(n for n in project.graph if n["id"] == "issued")["status"] == "done",
             f=forms,
         )
@@ -715,6 +768,13 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             project=service.project(user, pid),
             history=service.valuation_history(user, pid),
         )
+
+    @app.post("/projects/{pid}/revision")
+    async def revision(request: Request, pid: str, reason: str = Form("")) -> Response:
+        await check_csrf(request)
+        new_pid = service.create_revision(user_of(request), pid, reason)
+        flash(request, "개정판을 만들었습니다. 입력을 고친 뒤 다시 확정·산정·검토·발행하세요")
+        return back(new_pid)
 
     @app.post("/projects/{pid}/retention")
     async def set_retention(request: Request, pid: str, until: str = Form("")) -> Response:

@@ -214,7 +214,7 @@ def _resolve(
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
         investment_recovery=op.investment_recovery,
     )
-    tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec)
+    tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec, [p.year for p in periods])
     contribution = resolve_contribution(inp.contribution, inp.meta.methodology, rec)
     discount = resolve_discount_rate(inp.discount_rate, store, rec)
     resolved = Resolved(

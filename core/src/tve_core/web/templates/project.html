@@ -3,6 +3,7 @@
 {% block content %}
 {% set locked = project.locked %}
 <h1>{{ project.name }}</h1>
+{% if project.revision_of %}<p class="muted">개정 {{ project.revision }}판 · <a href="/projects/{{ project.revision_of }}">이전 판 보기</a></p>{% endif %}
 <p class="muted">평가기준일 {{ project.valuation_date }} · {{ PURPOSES.get(project.purpose, project.purpose) }} · 작성자 {{ project.created_by }}{% if locked %} · <span class="chip s-done">발행됨 (잠김)</span>{% endif %}</p>
 
 <section class="card" id="graph">
@@ -139,6 +140,13 @@
   <form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>
   <form class="inline" method="post" action="/projects/{{ project.id }}/gates/review"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>검토 승인 (검토자)</button></form>
   <form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>
+  {% if locked %}
+  <form method="post" action="/projects/{{ project.id }}/revision" style="margin-top:10px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>개정 사유 <input type="text" name="reason" required placeholder="예: 의뢰기업 추가 자료 반영"></label>
+    <button class="secondary">개정판 만들기</button>
+  </form>
+  {% endif %}
   <form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>
 </section>
 

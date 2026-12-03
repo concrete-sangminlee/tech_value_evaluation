@@ -10,6 +10,7 @@ tve-admin purge-expired [--apply]   보존 기한이 지난 프로젝트 삭제 
 tve-admin revoke-sessions <아이디>   사용자의 로그인 세션을 모두 끊기
 tve-admin live-check [--out 파일]    실제 LLM·공공 데이터 연결 점검 (키 확보 후)
 tve-admin usage [프로젝트]            AI 사용량·비용 집계
+tve-admin refpack keygen|build|install|list   기준 데이터 팩 (서명 키 생성, 만들기, 설치, 목록)
 tve-admin rotate-blob-key           마스터 키 교체 (TVE_BLOB_KEY → TVE_BLOB_KEY_NEW, 앱 중지 후)
 """
 
@@ -171,6 +172,40 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_refpack(args: argparse.Namespace) -> int:
+    from . import refpack
+
+    if args.action == "keygen":
+        private, public = refpack.keygen()
+        print(f"개인키 (발행자만 보관): {private}")
+        print(f"공개키 (설치 기관의 TVE_REFPACK_TRUSTED_KEYS): {public}")
+        return 0
+    if args.action == "build":
+        key = os.environ.get("TVE_REFPACK_PRIVATE_KEY")
+        if not key or not args.path or not args.out:
+            print("TVE_REFPACK_PRIVATE_KEY, 기준표 폴더, --out이 필요합니다", file=sys.stderr)
+            return 1
+        data = refpack.build_pack(
+            Path(args.path),
+            pack_id=args.id,
+            title=args.title,
+            version=args.version,
+            publisher=args.publisher,
+            private_key_b64=key,
+        )
+        Path(args.out).write_bytes(data)
+        print(f"팩을 만들었습니다: {args.out} ({len(data):,}바이트)")
+        return 0
+    service = _service()
+    if args.action == "install":
+        result = service.install_reference_pack(SYSTEM, Path(args.path).read_bytes())
+        print(f"{result['pack']} {result['version']} 설치: {', '.join(result['tables'])}")
+        return 0
+    for t in service.reference_tables():
+        print(f"{t['id']:28} v{t['version']:10} {t['status']:11} {t['origin']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tve-admin", description="기술가치평가 워크벤치 운영 명령"
@@ -197,6 +232,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("live-check", help="실제 외부 연결 점검")
     p.add_argument("--out")
     p.set_defaults(func=cmd_live_check)
+    p = sub.add_parser("refpack", help="기준 데이터 팩")
+    p.add_argument("action", choices=["keygen", "build", "install", "list"])
+    p.add_argument("path", nargs="?", help="build: 기준표 폴더, install: 팩 파일")
+    p.add_argument("--out")
+    p.add_argument("--id", default="tve-reference")
+    p.add_argument("--title", default="기술가치평가 기준표")
+    p.add_argument("--version", default="1")
+    p.add_argument("--publisher", default="발행자")
+    p.set_defaults(func=cmd_refpack)
     p = sub.add_parser("usage", help="AI 사용량·비용 집계")
     p.add_argument("project", nargs="?")
     p.set_defaults(func=cmd_usage)

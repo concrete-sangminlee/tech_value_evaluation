@@ -1,13 +1,15 @@
 id: kr-corporate-tax-2023
-title: 법인세 과세표준 구간별 세율 (2023년 이후 개시 사업연도)
+title: 법인세 과세표준 구간별 세율 (2023~2025년 개시 사업연도)
 version: "2023"
-status: unverified
-source: 「법인세법」 제55조 (2022년 개정, 2023-01-01 이후 개시 사업연도). 원문 대조 전.
+status: secondary
+source: >-
+  「법인세법」 제55조 (2022년 개정, 2023-01-01 이후 개시 사업연도). 세무 전문지 표로 확인, 조문 원문
+  대조 전.
 effective_from: 2023-01-01
+effective_to: 2025-12-31
 notes: >-
-  지방소득세는 포함하지 않는다(엔진의 local_tax_multiplier로 반영). 이후 세법 개정으로
-  2026년 이후 사업연도의 세율이 바뀌었을 수 있다. 평가기준일에 맞는 세율을 반드시 확인하고,
-  확인한 표를 --reference-dir로 제공한다.
+  지방소득세는 포함하지 않는다(엔진의 local_tax_multiplier로 반영). 2026-01-01 이후 개시 사업연도는
+  kr-corporate-tax-2026을 쓴다 (2025-12 개정, 각 구간 1%p 인상).
 data:
   brackets:
     - lower_won: 0

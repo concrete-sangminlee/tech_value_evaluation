@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from tve_engine import ValuationInput, evaluate_full
 from tve_engine.models import ValuationResult
+from tve_engine.reference import ReferenceStore, ReferenceTable
 from tve_engine.xlsx import export_xlsx
 
 from .agents.context import AgentContext
@@ -47,6 +48,7 @@ from .policy import (
     unseal,
     verify_totp,
 )
+from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.qa import QaReport, Severity
 from .scanning import ClamdScanner, Scanner, describe, find_pii, mask_pii
@@ -60,6 +62,7 @@ from .storage import (
     JobRow,
     ProjectRow,
     RecordRow,
+    ReferenceRow,
     ReportRow,
     SessionRow,
     SettingRow,
@@ -158,6 +161,9 @@ class Settings(BaseModel):
     password_max_days: int | None = Field(
         default=None, description="비밀번호 만료(일). 없으면 만료 없음"
     )
+    refpack_trusted_keys: str | None = Field(
+        default=None, description="기준 데이터 팩 서명 공개키 (base64, 쉼표 구분)"
+    )
     av_url: str | None = Field(default=None, description="백신 주소 (clamd://호스트:포트)")
     av_fail_open: bool = Field(default=False, description="백신 검사 불가 시 업로드 허용")
     pii_mask: bool = Field(default=False, description="추출 텍스트의 개인정보를 가린다")
@@ -210,6 +216,8 @@ class Settings(BaseModel):
                 "true",
                 "True",
             )
+        if env.get("TVE_REFPACK_TRUSTED_KEYS"):
+            values["refpack_trusted_keys"] = env["TVE_REFPACK_TRUSTED_KEYS"]
         if env.get("TVE_AV_URL"):
             values["av_url"] = env["TVE_AV_URL"]
         if env.get("TVE_AV_FAIL_OPEN"):
@@ -281,7 +289,13 @@ def input_template(name: str, valuation_date: date, purpose: str, unit: str) -> 
             "capex_ratio": 0.0,
             "nwc_ratio": 0.0,
         },
-        "tax": {"method": "progressive", "table": "kr-corporate-tax-2023"},
+        # 추정 첫해(평가기준일 다음 해)에 맞는 법인세율표
+        "tax": {
+            "method": "progressive",
+            "table": "kr-corporate-tax-2026"
+            if valuation_date.year + 1 >= 2026
+            else "kr-corporate-tax-2023",
+        },
         "contribution": {
             "industry_factor": {"value": None},
             "tech_share": None,
@@ -380,6 +394,8 @@ class ProjectView(BaseModel):
     proposals: int
     findings: int
     retain_until: date | None = None
+    revision_of: str | None = None
+    revision: int = 1
 
 
 class ProjectService:
@@ -786,6 +802,8 @@ class ProjectService:
                 proposals=counts["proposal"],
                 findings=counts["finding"],
                 retain_until=row.retain_until,
+                revision_of=row.revision_of,
+                revision=row.revision or 1,
             )
 
     def _graph_update(
@@ -952,6 +970,232 @@ class ProjectService:
             self.delete_project(user, p["id"], f"보존 기간 만료 ({p['retain_until']})")
             purged.append(p["id"])
         return purged
+
+    # ------------------------------------------------------------------ 기준표
+
+    def reference_store(self) -> ReferenceStore:
+        """엔진 기본 기준표 + 설치한 기준표(같은 ID는 가장 최근 설치분이 우선)."""
+        store = ReferenceStore.builtin()
+        with self.db.session() as s:
+            rows = s.scalars(
+                select(ReferenceRow).where(ReferenceRow.active.is_(True)).order_by(ReferenceRow.id)
+            ).all()
+            for row in rows:
+                store.add(ReferenceTable.model_validate(row.table))
+        return store
+
+    def reference_tables(self) -> list[dict[str, Any]]:
+        builtin = ReferenceStore.builtin()
+        installed: dict[str, dict[str, Any]] = {}
+        with self.db.session() as s:
+            for row in s.scalars(
+                select(ReferenceRow).where(ReferenceRow.active.is_(True)).order_by(ReferenceRow.id)
+            ):
+                installed[row.table_id] = {
+                    "id": row.table_id,
+                    "version": row.version,
+                    "status": row.status,
+                    "origin": row.origin,
+                    "title": row.table.get("title", ""),
+                    "source": row.table.get("source", ""),
+                    "installed_at": _utc(row.installed_at),
+                    "installed_by": row.installed_by,
+                }
+        out = []
+        for tid in sorted(set(builtin.ids()) | set(installed)):
+            if tid in installed:
+                out.append(installed[tid])
+            else:
+                t = builtin.get(tid)
+                out.append(
+                    {
+                        "id": tid,
+                        "version": t.version,
+                        "status": t.status.value,
+                        "origin": "엔진 기본",
+                        "title": t.title,
+                        "source": t.source,
+                        "installed_at": None,
+                        "installed_by": None,
+                    }
+                )
+        return out
+
+    def _install_tables(self, user: User, tables: list[ReferenceTable], origin: str) -> list[str]:
+        with self.db.session() as s, s.begin():
+            for t in tables:
+                for old in s.scalars(
+                    select(ReferenceRow).where(
+                        ReferenceRow.table_id == t.id, ReferenceRow.active.is_(True)
+                    )
+                ):
+                    old.active = False
+                s.add(
+                    ReferenceRow(
+                        table_id=t.id,
+                        version=t.version,
+                        origin=origin,
+                        status=t.status.value,
+                        table=t.model_dump(mode="json"),
+                        installed_by=user.username,
+                    )
+                )
+        return [t.id for t in tables]
+
+    def install_reference_pack(self, user: User, data: bytes) -> dict[str, Any]:
+        """서명된 기준 데이터 팩을 설치한다 (관리자)."""
+        require(user, Role.ADMIN)
+        manifest, tables = read_pack(data, trusted_keys(self.settings.refpack_trusted_keys))
+        origin = f"pack:{manifest.id}@{manifest.version}"
+        ids = self._install_tables(user, tables, origin)
+        self.audit.append(
+            user.actor,
+            "reference.install",
+            None,
+            {
+                "pack": manifest.id,
+                "version": manifest.version,
+                "publisher": manifest.publisher,
+                "tables": ids,
+            },
+        )
+        return {"pack": manifest.id, "version": manifest.version, "tables": ids}
+
+    def add_institution_table(self, user: User, yaml_text: str) -> str:
+        """기관 보유 기준표(서명 없음)를 등록한다. 출처는 '기관'으로 남는다."""
+        require(user, Role.ADMIN)
+        table = parse_table(yaml_text)
+        if table.status.value == "verified":
+            # 서명 없는 표는 '원문 확인'으로 올리지 않는다 (확인 주체가 기록되지 않음)
+            table = table.model_copy(update={"status": table.status.__class__.SECONDARY})
+        self._install_tables(user, [table], "institution")
+        self.audit.append(
+            user.actor, "reference.institution", None, {"table": table.id, "version": table.version}
+        )
+        return table.id
+
+    # ------------------------------------------------------------------ 보고서 양식·개정판
+
+    def set_report_template(self, user: User, filename: str, data: bytes) -> None:
+        """기관 보고서 양식(DOCX)을 등록한다. 스타일·머리말·꼬리말·용지 설정을 보고서에 쓴다."""
+        require(user, Role.ADMIN)
+        import io
+
+        import docx
+
+        try:
+            docx.Document(io.BytesIO(data))
+        except Exception as exc:
+            raise ValueError(f"DOCX 양식을 열 수 없습니다: {exc}") from exc
+        key = self.blobs.put(data, namespace="_institution")
+        value = {
+            "blob_key": key,
+            "filename": filename,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "uploaded_by": user.username,
+            "uploaded_at": now().isoformat(),
+        }
+        self._set_setting("report_template", value, user)
+        self.audit.append(
+            user.actor, "report.template", None, {"filename": filename, "sha256": value["sha256"]}
+        )
+
+    def clear_report_template(self, user: User) -> None:
+        require(user, Role.ADMIN)
+        self._set_setting("report_template", {}, user)
+        self.audit.append(user.actor, "report.template_cleared", None, {})
+
+    def report_template_info(self) -> dict[str, Any]:
+        with self.db.session() as s:
+            row = s.get(SettingRow, "report_template")
+            return dict(row.value) if row and row.value else {}
+
+    def report_template(self) -> bytes | None:
+        info = self.report_template_info()
+        return self.blobs.get(info["blob_key"]) if info.get("blob_key") else None
+
+    def _set_setting(self, key: str, value: dict[str, Any], user: User) -> None:
+        with self.db.session() as s, s.begin():
+            row = s.get(SettingRow, key)
+            if row is None:
+                s.add(SettingRow(key=key, value=value, updated_by=user.username))
+            else:
+                row.value, row.updated_by, row.updated_at = value, user.username, now()
+
+    def create_revision(self, user: User, pid: str, reason: str) -> str:
+        """발행된 평가의 개정판을 만든다.
+
+        문서·입력·근거 메모·기밀어를 옮기고, 평가 단계는 처음부터 다시 진행한다.
+        """
+        require(user, Role.EVALUATOR)
+        if not reason.strip():
+            raise ValueError("개정 사유가 필요합니다")
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            if not self._graph(row).locked:
+                raise StateError("발행된 평가만 개정판을 만들 수 있습니다")
+            source: dict[str, Any] = {
+                "name": row.name,
+                "purpose": row.purpose,
+                "valuation_date": row.valuation_date,
+                "input": row.confirmed_input or row.input_draft,
+                "notes": dict(row.input_notes or {}),
+                "terms": list(row.confidential_terms or []),
+                "revision": (row.revision or 1) + 1,
+                "retain_until": row.retain_until,
+            }
+            docs = [
+                (d.doc_id, d.filename, d.blob_key, d.parsed)
+                for d in s.scalars(
+                    select(DocumentRow)
+                    .where(DocumentRow.project_id == pid)
+                    .order_by(DocumentRow.id)
+                )
+            ]
+        new_pid = "prj_" + secrets.token_hex(6)
+        graph = ValuationGraph.for_purpose(source["purpose"])
+        with self.db.session() as s, s.begin():
+            s.add(
+                ProjectRow(
+                    id=new_pid,
+                    name=f"{source['name']} (개정 {source['revision']})",
+                    purpose=source["purpose"],
+                    valuation_date=source["valuation_date"],
+                    created_by=user.username,
+                    graph=graph.dump(),
+                    input_draft=source["input"],
+                    input_notes=source["notes"],
+                    confidential_terms=source["terms"],
+                    members=[user.username],
+                    retain_until=source["retain_until"],
+                    revision_of=pid,
+                    revision=source["revision"],
+                )
+            )
+            s.flush()  # 프로젝트를 먼저 넣어야 문서의 외래 키가 맞는다
+            for doc_id, filename, blob_key, parsed in docs:
+                key = self.blobs.put(self.blobs.get(blob_key), namespace=new_pid)
+                s.add(
+                    DocumentRow(
+                        project_id=new_pid,
+                        doc_id=doc_id,
+                        filename=filename,
+                        blob_key=key,
+                        parsed=parsed,
+                        uploaded_by=user.username,
+                    )
+                )
+        if docs:
+            with self.db.session() as s, s.begin():
+                row = _must(s.get(ProjectRow, new_pid), "프로젝트")
+                self._graph_update(s, row, "documents", NodeStatus.DONE, user, "이전 판에서 복사")
+        self.audit.append(
+            user.actor,
+            "project.revision",
+            new_pid,
+            {"revision_of": pid, "reason": reason, "documents": len(docs)},
+        )
+        return new_pid
 
     # ------------------------------------------------------------------ 기관
 
@@ -1377,7 +1621,9 @@ class ProjectService:
         if errors:
             return None
         try:
-            return evaluate_full(ValuationInput.model_validate(draft)).result
+            return evaluate_full(
+                ValuationInput.model_validate(draft), self.reference_store()
+            ).result
         except ValueError:
             return None
 
@@ -1404,7 +1650,7 @@ class ProjectService:
             ):
                 raise StateError("파라미터를 먼저 확정하세요")
             inp = ValuationInput.model_validate(row.confirmed_input)
-            evaluation = evaluate_full(inp)
+            evaluation = evaluate_full(inp, self.reference_store())
             s.add(
                 ValuationRow(
                     project_id=pid,
@@ -1641,6 +1887,7 @@ class ProjectService:
                 result,
                 Path(tmp) / "r.docx",
                 self.report_meta(inp),
+                template=self.report_template(),
             )
             data = path.read_bytes()
         self.audit.append(
@@ -1655,7 +1902,9 @@ class ProjectService:
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = export_xlsx(evaluate_full(latest[1]), Path(tmp) / "m.xlsx")
+            path = export_xlsx(
+                evaluate_full(latest[1], self.reference_store()), Path(tmp) / "m.xlsx"
+            )
             data = path.read_bytes()
         self.audit.append(user.actor, "export.model", pid, {})
         return data

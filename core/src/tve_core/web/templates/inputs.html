@@ -58,7 +58,8 @@
       <div class="field"><label>{{ fld.label }}
         <select name="{{ fld.path }}">
           <option value="">(선택)</option>
-          {% for k, lbl in fld.options %}<option value="{{ k }}" {% if val == k %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
+          {% set opts = fld.options if fld.path != 'tax.table' else tax_options %}
+          {% for k, lbl in opts %}<option value="{{ k }}" {% if val == k %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
         </select></label></div>
       {% elif fld.kind == 'textarea' %}
       <div class="field wide"><label>{{ fld.label }}<textarea name="{{ fld.path }}" rows="3">{{ val }}</textarea></label></div>
