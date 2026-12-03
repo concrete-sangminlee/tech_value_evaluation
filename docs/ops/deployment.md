@@ -97,14 +97,32 @@ server {
 
 LLM 설정 파일은 `deploy/config/llm.yaml`에 두면 컨테이너의 `/config/llm.yaml`로 읽기 전용으로 붙는다. 모델 식별자와 키는 설정 파일 안에서 `env:` 참조로만 쓴다.
 
-폐쇄망(A)은 인터넷이 없으므로 이미지를 밖에서 만들어 옮긴다.
+폐쇄망(A)은 인터넷이 없으므로 이미지를 밖에서 만들어 **서명된 설치 번들**로 옮긴다 (`deploy/offline-bundle.sh`).
+
+1. (처음 한 번, 만드는 쪽) 서명 키를 만든다. 공개키는 번들과 **다른 경로**(공문·별도 매체)로 기관에 전달하고, 기관은 공개키 지문을 전화 등으로 대조한다.
 
 ```bash
-docker save tve-workbench:latest postgres:16-alpine | gzip > tve-images.tar.gz
-sha256sum tve-images.tar.gz > tve-images.tar.gz.sha256
+deploy/offline-bundle.sh keygen ~/tve-keys
 ```
 
-반입 후 `sha256sum -c`로 확인하고 `docker load < tve-images.tar.gz` 한다.
+2. (인터넷이 되는 곳) 이미지를 빌드하고 번들을 만든다. 번들에는 이미지, 배포 파일(`docker-compose.yml`, `.env.example`, 백업·복구 스크립트), 운영 문서, `VERSION`, `SHA256SUMS`, `SHA256SUMS.sig`가 들어간다. `.env`, LLM 설정, 키 같은 비밀값은 넣지 않는다. `--wheels`를 주면 컨테이너 없이 `tve-admin`을 쓸 때 필요한 파이썬 휠도 함께 넣는다.
+
+```bash
+docker compose -f deploy/docker-compose.yml build
+deploy/offline-bundle.sh build /media/usb/tve-1.0 --key ~/tve-keys/bundle-signing.pem --version 1.0
+```
+
+3. (반입한 쪽) 서명, 파일별 해시, 목록에 없는 파일이 끼어 있는지를 확인한 뒤 이미지를 올린다. 공개키는 번들 안에 있는 것을 쓰지 않는다.
+
+```bash
+deploy/offline-bundle.sh verify /media/usb/tve-1.0 --pub /etc/tve/bundle-signing.pub.pem
+```
+
+```bash
+docker load < /media/usb/tve-1.0/images/tve-images.tar.gz
+```
+
+기준 데이터 팩(`tve-admin refpack`)은 별도의 서명 팩으로 같은 방식으로 반입한다.
 
 ---
 
