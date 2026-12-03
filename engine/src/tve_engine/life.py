@@ -156,7 +156,28 @@ def resolve_life(
                 raise ValueError("등록 후 경과연수가 경제적 수명보다 깁니다")
 
     legal = inp.legal_remaining_years
-    if legal is not None:
+    lead = inp.commercialization_lead_years
+    if legal is not None and inp.term_extension_years is not None:
+        # 의약품: (준비기간 + 수명)을 (법적 잔존기간 + 존속기간 연장)으로 제한 (pp.160~161)
+        rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
+        rec.step("life.term_extension", "존속기간 연장", inp.term_extension_years, "년")
+        cap = rec.step(
+            "life.horizon_cap",
+            "유효 존속기간",
+            legal + inp.term_extension_years,
+            "년",
+            formula="법적 잔존기간 + 존속기간 연장(최대 5년)",
+            inputs=("life.legal_remaining", "life.term_extension"),
+        )
+        if final + lead > cap + EPS:
+            rec.warn(
+                f"사업화 준비기간 {lead}년 + 경제적 수명 {final:.2f}년이 유효 존속기간 "
+                f"{cap:.2f}년을 넘어 현금흐름 추정기간을 {cap:.2f}년으로 줄입니다"
+            )
+            final = cap - lead
+            if final <= 0:
+                raise ValueError("사업화 준비기간이 유효 존속기간보다 깁니다")
+    elif legal is not None:
         rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
         if final > legal + EPS:
             rec.warn(
@@ -174,7 +195,6 @@ def resolve_life(
     if abs(final - round(final)) > EPS:
         rec.assume("life.prorate" if inp.rounding == "prorate" else f"life.{inp.rounding}")
 
-    lead = inp.commercialization_lead_years
     if lead:
         rec.step(
             "life.lead",

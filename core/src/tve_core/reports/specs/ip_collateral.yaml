@@ -80,6 +80,14 @@ sections:
       - text: "{{v:royalty_value_text}}"
     tables: [royalty_rate, royalty_cashflow]
 
+  - id: rnpv
+    title: 가치 산정 — 위험조정 순현재가치법 (rNPV)
+    kind: tables
+    requires_result: [rnpv]
+    template:
+      - text: "{{v:rnpv_text}}"
+    tables: [rnpv_probability, rnpv_cashflow]
+
   - id: conclusion
     title: 평가 결론
     kind: tables

@@ -374,6 +374,12 @@ SECTIONS: tuple[Section, ...] = (
                 help="경제적 수명은 이를 넘을 수 없음",
             ),
             Field(
+                "economic_life.term_extension_years",
+                "의약품 특허 존속기간 연장 (최대 5년)",
+                unit="년",
+                help="넣으면 (사업화 준비기간 + 수명)을 (법적 잔존기간 + 연장기간)으로 제한 (rNPV)",
+            ),
+            Field(
                 "economic_life.rounding",
                 "소수 수명 처리",
                 "select",
@@ -619,6 +625,36 @@ SECTIONS: tuple[Section, ...] = (
         error_prefixes=("royalty",),
     ),
     Section(
+        "rnpv",
+        "위험조정 순현재가치 (rNPV)",
+        (
+            Field(
+                "rnpv", "rNPV를 함께 적용 (임상·허가를 거쳐야 하는 의약·바이오 기술)", "checkbox"
+            ),
+            Field(
+                "rnpv.variant",
+                "방식",
+                "select",
+                options=(
+                    ("general", "일반 rNPV (기술요소법 현금흐름 × 승인확률)"),
+                    ("royalty", "로열티 기반 rNPV (로열티 수입 − 개발비용, 기술이전)"),
+                ),
+            ),
+            Field(
+                "rnpv.royalty_rate",
+                "경상로열티율 (비우면 로열티공제법의 최종 로열티율)",
+                "percent",
+                show={"rnpv.variant": ("royalty",)},
+            ),
+            Field("rnpv.probability_source", "성공확률 출처", "text"),
+        ),
+        special=("rnpv_rows",),
+        purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
+        error_prefixes=("rnpv",),
+        intro="할인율에는 기술사업화 위험프리미엄을 넣지 않습니다. 사업화 위험은 승인확률로 "
+        "반영합니다 (가이드 p.168). 단계 기간의 합은 사업화 준비기간과 같게 하세요.",
+    ),
+    Section(
         "in_kind",
         "현물출자",
         (
@@ -659,7 +695,11 @@ SECTIONS: tuple[Section, ...] = (
                 "conclusion.selected",
                 "채택 방법",
                 "select",
-                options=(("로열티공제법", "로열티공제법"), ("기술요소법", "기술요소법")),
+                options=(
+                    ("로열티공제법", "로열티공제법"),
+                    ("기술요소법", "기술요소법"),
+                    ("rNPV", "rNPV (위험조정 순현재가치)"),
+                ),
                 show={"conclusion.method": ("selected",)},
             ),
             Field(
@@ -729,12 +769,16 @@ def del_path(data: dict[str, Any], path: str) -> None:
         node.pop(parts[-1], None)
 
 
+OPTIONAL_BLOCKS = ("royalty", "rnpv")  # 체크해서 켜는 평가방법
+
+
 def visible(f: Field | Section | Sheet, draft: Mapping[str, Any]) -> bool:
     if isinstance(f, Section):
         return True
     paths = [p for p, _, _ in f.paths] if isinstance(f, Sheet) else [f.path]
-    if any(p.startswith("royalty.") for p in paths) and not isinstance(draft.get("royalty"), dict):
-        return False  # 로열티공제법을 켜지 않은 평가
+    for block in OPTIONAL_BLOCKS:
+        if any(p.startswith(f"{block}.") for p in paths) and not isinstance(draft.get(block), dict):
+            return False  # 로열티공제법·rNPV를 켜지 않은 평가
     return all(str(get_path(draft, p)) in vals for p, vals in f.show.items())
 
 
@@ -846,7 +890,7 @@ def apply_section(
     shown = copy.deepcopy(draft)  # 화면을 그릴 때의 상태: 보이지 않던 칸은 건드리지 않는다
     draft = copy.deepcopy(draft)
     notes = copy.deepcopy(notes)
-    if section.id == "royalty" and not _royalty_toggle(section, shown, draft, form):
+    if section.id in OPTIONAL_BLOCKS and not _toggle(section, shown, draft, form):
         return draft, notes
     for f in section.fields:
         if f.kind == "checkbox" and not visible(f, shown):
@@ -874,26 +918,31 @@ ROYALTY_MODEL2_TEMPLATE: dict[str, Any] = {
 }
 
 
-def _royalty_toggle(
+RNPV_TEMPLATE: dict[str, Any] = {"variant": "general", "stages": []}
+TEMPLATES = {"royalty": ROYALTY_MODEL2_TEMPLATE, "rnpv": RNPV_TEMPLATE}
+
+
+def _toggle(
     section: Section, shown: Mapping[str, Any], draft: dict[str, Any], form: Mapping[str, str]
 ) -> bool:
-    """'로열티공제법 적용' 체크. 끄면 royalty를 지우고 False(나머지 칸 무시)를 돌려준다."""
-    toggle = next((f for f in section.fields if f.path == "royalty"), None)
+    """'로열티공제법·rNPV 적용' 체크. 끄면 그 블록을 지우고 False(나머지 칸 무시)를 돌려준다."""
+    block = section.id
+    toggle = next((f for f in section.fields if f.path == block), None)
     if toggle is None or not visible(toggle, shown):
         return True
-    if form.get("royalty") not in ("on", "true", "1"):
-        draft.pop("royalty", None)
+    if form.get(block) not in ("on", "true", "1"):
+        draft.pop(block, None)
         return False
-    if not isinstance(draft.get("royalty"), dict):
-        draft["royalty"] = copy.deepcopy(ROYALTY_MODEL2_TEMPLATE)
+    if not isinstance(draft.get(block), dict):
+        draft[block] = copy.deepcopy(TEMPLATES[block])
     return True
 
 
 def _apply_field(
     f: Field, draft: dict[str, Any], form: Mapping[str, str], getlist: Callable[[str], list[str]]
 ) -> None:
-    if f.path == "royalty":
-        return  # _royalty_toggle에서 처리
+    if f.path in OPTIONAL_BLOCKS:
+        return  # _toggle에서 처리
     if f.kind == "checkbox":
         checked = form.get(f.path) in ("on", "true", "1")
         if f.path == "sensitivity":
@@ -1018,6 +1067,56 @@ def _comparables(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     set_path(draft, "royalty.base_rate.comparables", rows)
 
 
+CASH_KINDS = {"front": "front_payments", "cost": "development_costs"}
+
+
+def _rnpv_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
+    """개발 단계 표와 Front 수입·기술개발비용 표."""
+    r = draft.get("rnpv")
+    if not isinstance(r, dict):
+        return
+    stages = []
+    for i in range(MAX_ROWS):
+        name = form.get(f"stg.{i}.name", "").strip()
+        years = form.get(f"stg.{i}.years", "").strip()
+        rate = form.get(f"stg.{i}.rate", "").strip()
+        if not (name or years or rate):
+            continue
+        label = name or f"{i + 1}단계"
+        n = _number(years or "0", f"{label} 기간")
+        if n != int(n) or n < 1:
+            raise FormError(f"{label} 기간: 1 이상의 정수(년)로 입력하세요")
+        stages.append(
+            {
+                "name": label,
+                "years": int(n),
+                "success_rate": _number(rate or "0", f"{label} 성공확률", percent=True),
+                "source": form.get(f"stg.{i}.source", "").strip() or None,
+            }
+        )
+    r["stages"] = stages
+    cash: dict[str, list[dict[str, Any]]] = {v: [] for v in CASH_KINDS.values()}
+    for i in range(MAX_ROWS):
+        kind = form.get(f"rcf.{i}.kind", "").strip()
+        period = form.get(f"rcf.{i}.period", "").strip()
+        amount = form.get(f"rcf.{i}.amount", "").strip()
+        if not (period or amount):
+            continue
+        if kind not in CASH_KINDS:
+            raise FormError(f"현금 항목 {i + 1}: 종류(Front 수입·기술개발비용)를 고르세요")
+        p = _number(period or "0", f"현금 항목 {i + 1} 기간")
+        if p != int(p) or p < 1:
+            raise FormError(f"현금 항목 {i + 1} 기간: 1 이상의 정수(몇 번째 해)로 입력하세요")
+        cash[CASH_KINDS[kind]].append(
+            {
+                "period": int(p),
+                "amount": _clean(_number(amount or "0", f"현금 항목 {i + 1} 금액")),
+                "label": form.get(f"rcf.{i}.label", "").strip() or None,
+            }
+        )
+    r.update(cash)
+
+
 def _external(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     rows = []
     weights: dict[str, float] = {}
@@ -1108,6 +1207,7 @@ def _scenarios(draft: dict[str, Any], form: Mapping[str, str]) -> None:
 
 
 SPECIALS: dict[str, Callable[[dict[str, Any], Mapping[str, str]], None]] = {
+    "rnpv_rows": _rnpv_rows,
     "composition": _composition,
     "comparables": _comparables,
     "external": _external,
@@ -1137,6 +1237,11 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
             draft.pop("conclusion")  # 비어 있으면 결론 없음 (선택 항목)
     if section.id == "royalty" and isinstance(draft.get("royalty"), dict):
         _royalty_post(draft["royalty"])
+    if section.id == "rnpv" and isinstance(draft.get("rnpv"), dict):
+        r = draft["rnpv"]
+        if r.get("variant", "general") == "general":
+            for key in ("royalty_rate", *CASH_KINDS.values()):
+                r.pop(key, None)  # 일반 rNPV에는 없는 입력 (엔진이 거부)
     if section.id == "revenue":
         method = get_path(draft, "revenue.method")
         for key, keep in (

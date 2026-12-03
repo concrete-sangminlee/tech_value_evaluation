@@ -2,6 +2,7 @@
 
 {{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
                             discount_rate, economic_life, concluded_value,
+                            rNPV: rnpv_value, rnpv_text
                             로열티공제법: royalty_value, final_royalty_rate, base_royalty_rate,
                             royalty_tech_share, adjustment_factor, pioneering_rate,
                             현물출자: contribution_amount, conservative_value, coverage)
@@ -101,6 +102,11 @@ class Resolver:
                     "royalty_rate_text": _royalty_rate_text(r.royalty),
                     "royalty_value_text": _royalty_value_text(r, self.unit),
                 }
+            if r.rnpv is not None:
+                values |= {
+                    "rnpv_value": fmt_money(r.rnpv.value, self.unit),
+                    "rnpv_text": _rnpv_text(r, self.unit),
+                }
             if r.in_kind is not None:
                 values |= {
                     "contribution_amount": fmt_money(r.in_kind.contribution_amount, self.unit),
@@ -184,3 +190,21 @@ def _royalty_value_text(r: Any, unit: Any) -> str:
             f"{fmt_money(roy.value, unit)}이다."
         )
     return f"{head}한 결과, 로열티공제법에 의한 기술가치는 {fmt_money(roy.value, unit)}이다."
+
+
+def _rnpv_text(r: Any, unit: Any) -> str:
+    rnpv = r.rnpv
+    cash = (
+        f"경상로열티율 {fmt_percent(rnpv.royalty_rate)}의 로열티 수입과 Front 수입에서 "
+        "기술개발비용과 법인세를 뺀 현금흐름"
+        if rnpv.variant == "royalty"
+        else "기술요소법의 기술 현금흐름"
+    )
+    return (
+        f"임상·허가 단계별 성공확률로 연도별 신약 승인확률을 구하고(출시까지 누적 성공확률 "
+        f"{fmt_percent(rnpv.cumulative_probability)}), {cash}을 할인율 "
+        f"{fmt_percent(r.discount_rate.rate)}로 할인한 현재가치 "
+        f"{fmt_money(rnpv.unadjusted_value, unit)}에 "
+        f"연도별 승인확률을 곱하였다. 위험조정 순현재가치(rNPV)에 의한 기술가치는 "
+        f"{fmt_money(rnpv.value, unit)}이다."
+    )

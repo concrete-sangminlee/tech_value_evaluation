@@ -21,6 +21,7 @@ from .valuation import Evaluation, Resolved
 
 SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
 ROYALTY = "로열티공제법"
+RNPV = "rNPV"
 FIRST_PERIOD_COL = 3  # C열부터 추정 기간
 
 INPUT_FILL = PatternFill("solid", fgColor="FFF4CC")
@@ -95,6 +96,10 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws_roy = wb.create_sheet(ROYALTY, 3)
         totals["royalty_value"] = _write_royalty(ws_roy, inp, result, refs, totals)
         sheets.append(ws_roy)
+    if result.rnpv is not None:
+        ws_rnpv = wb.create_sheet(RNPV, 3 + (result.royalty is not None))
+        totals["rnpv_value"] = _write_rnpv(ws_rnpv, inp, result, refs, totals)
+        sheets.append(ws_rnpv)
     _write_summary(summary, inp, result, refs, totals)
     _write_sensitivity(ws_sens, result)
     _write_notes(ws_notes, result)
@@ -560,6 +565,135 @@ def _write_royalty(
     return ref(ROYALTY, FIRST_PERIOD_COL, total_row)
 
 
+def _write_rnpv(
+    ws: Worksheet,
+    inp: ValuationInput,
+    result: ValuationResult,
+    refs: dict[str, object],
+    totals: dict[str, str],
+) -> str:
+    """rNPV 시트. 단계별 성공확률을 바꾸면 연도별 신약 승인확률과 위험조정 가치가 다시 계산된다."""
+    rnpv, spec = result.rnpv, inp.rnpv
+    assert rnpv is not None and spec is not None
+    unit = inp.meta.currency_unit.value
+    royalty_variant = rnpv.variant == "royalty"
+    title = "로열티 기반 rNPV" if royalty_variant else "rNPV"
+    ws.cell(1, 1, f"{title} — 노란 칸은 입력, 나머지는 수식").font = TITLE_FONT
+    ws.cell(3, 1, "개발 단계").font = HEADER_FONT
+    ws.cell(3, 2, "성공확률").font = HEADER_FONT
+    ws.cell(3, 3, "기간(년)").font = HEADER_FONT
+    stage_rows: list[int] = []
+    for i, stage in enumerate(spec.stages):
+        r = 4 + i
+        ws.cell(r, 1, stage.name)
+        cell = ws.cell(r, 2, stage.success_rate)
+        cell.number_format, cell.fill = FMT_RATIO, INPUT_FILL
+        ws.cell(r, 3, stage.years)
+        stage_rows.append(r)
+    r = 4 + len(spec.stages)
+    ws.cell(r, 1, "출시까지 누적 성공확률")
+    ws.cell(r, 2, "=" + "*".join(f"B{x}" for x in stage_rows)).number_format = FMT_RATIO
+    rate_cell = None
+    if royalty_variant:
+        assert rnpv.royalty_rate is not None
+        r += 1
+        ws.cell(r, 1, "경상로열티율")
+        cell = ws.cell(r, 2, rnpv.royalty_rate)
+        cell.number_format, cell.fill = FMT_FACTOR, INPUT_FILL
+        rate_cell = f"$B${r}"
+
+    header = r + 2
+    ws.cell(header, 1, "항목").font = HEADER_FONT
+    ws.cell(header, 2, "단위").font = HEADER_FONT
+    order: list[tuple[str, str, str]] = [("stage", "개발 단계", "")]
+    if royalty_variant:
+        order += [
+            ("revenue", "매출", unit),
+            ("running", "경상로열티", unit),
+            ("front", "Front 수입", unit),
+            ("cost", "기술개발비용", unit),
+            ("pre_tax", "세전 현금흐름", unit),
+            ("tax", "법인세", unit),
+            ("cash", "세후 현금흐름", unit),
+            ("discount_factor", "할인계수", "배"),
+            ("pv", "현재가치", unit),
+        ]
+    else:
+        order += [("pv", "기술 현금흐름 현재가치", unit)]
+    order += [
+        ("probability", "신약 승인확률", "비율"),
+        ("risk_pv", "위험조정 현재가치", unit),
+    ]
+    rows = {key: header + i for i, (key, _, _) in enumerate(order, start=1)}
+    for key, label, u in order:
+        ws.cell(rows[key], 1, label)
+        ws.cell(rows[key], 2, u)
+    tax_spec = refs["tax"]
+    assert isinstance(tax_spec, tuple)
+    ends: list[int] = []  # 단계별 종료 기간 (누적 연수)
+    for stage in spec.stages:
+        ends.append((ends[-1] if ends else 0) + stage.years)
+    for i, row in enumerate(rnpv.table):
+        col = FIRST_PERIOD_COL + i
+        ws.cell(header, col, row.period.year).font = HEADER_FONT
+
+        def calc_ref(key: str, col: int = col) -> str:
+            return f"'{CALC}'!{local(col, int(totals[f'row:{key}']))}"
+
+        def here(key: str, col: int = col) -> str:
+            return local(col, rows[key])
+
+        passed = sum(1 for end in ends if end <= i)  # 이 기간 전에 끝난 단계 수
+        probability = "=" + ("*".join(f"$B${x}" for x in stage_rows[:passed]) or "1")
+        formulas: dict[str, object] = {"stage": row.stage, "probability": probability}
+        if royalty_variant:
+            front = ws.cell(rows["front"], col, row.front)
+            cost = ws.cell(rows["cost"], col, row.development_cost)
+            front.fill = cost.fill = INPUT_FILL
+            front.number_format = cost.number_format = FMT_MONEY
+            formulas.update(
+                {
+                    "revenue": f"={calc_ref('revenue')}",
+                    "running": f"={here('revenue')}*{rate_cell}*{calc_ref('length')}",
+                    "pre_tax": f"={here('running')}+{here('front')}-{here('cost')}",
+                    "tax": _tax_formula(tax_spec, here("pre_tax")),
+                    "cash": f"={here('pre_tax')}-{here('tax')}",
+                    "discount_factor": f"={calc_ref('discount_factor')}",
+                    "pv": f"={here('cash')}*{here('discount_factor')}",
+                }
+            )
+        else:
+            formulas["pv"] = f"={calc_ref('tech_pv')}"
+        formulas["risk_pv"] = f"={here('pv')}*{here('probability')}"
+        for key, value in formulas.items():
+            cell = ws.cell(rows[key], col, value)
+            if key == "discount_factor":
+                cell.number_format = FMT_FACTOR
+            elif key == "probability":
+                cell.number_format = FMT_RATIO
+            elif key != "stage":
+                cell.number_format = FMT_MONEY
+    n = len(rnpv.table)
+    first_col = get_column_letter(FIRST_PERIOD_COL)
+    last_col = get_column_letter(FIRST_PERIOD_COL + n - 1)
+    total_row = rows["risk_pv"] + 2
+    ws.cell(total_row, 1, "승인확률 적용 전 현재가치 합계")
+    ws.cell(total_row, 2, unit)
+    ws.cell(
+        total_row, FIRST_PERIOD_COL, f"=SUM({first_col}{rows['pv']}:{last_col}{rows['pv']})"
+    ).number_format = FMT_MONEY
+    total_row += 1
+    ws.cell(total_row, 1, f"기술가치 ({title})").font = HEADER_FONT
+    ws.cell(total_row, 2, unit)
+    total = ws.cell(
+        total_row,
+        FIRST_PERIOD_COL,
+        f"=SUM({first_col}{rows['risk_pv']}:{last_col}{rows['risk_pv']})",
+    )
+    total.number_format, total.font = FMT_MONEY, HEADER_FONT
+    return ref(RNPV, FIRST_PERIOD_COL, total_row)
+
+
 def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
     if spec[0] == "flat":
         return f"=MAX(0,{ebit})*{spec[1]}"
@@ -610,6 +744,8 @@ def _write_summary(
                 FMT_MONEY,
             )
         )
+    if "rnpv_value" in totals:
+        rows.append(("기술가치 — rNPV (엑셀 재계산)", f"={totals['rnpv_value']}", unit, FMT_MONEY))
     if result.conclusion is not None:
         rows.append(
             ("최종 평가액 (복수 방법 결론, 엔진값)", result.conclusion.value, unit, FMT_MONEY)

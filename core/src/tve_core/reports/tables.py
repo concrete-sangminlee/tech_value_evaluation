@@ -292,6 +292,76 @@ def royalty_sensitivity_table(inp: ValuationInput, result: ValuationResult) -> T
     )
 
 
+def _require_rnpv(result: ValuationResult) -> None:
+    if result.rnpv is None:
+        raise ValueError("rNPV 결과가 없습니다. 평가 입력에 rnpv를 넣으세요")
+
+
+def rnpv_probability_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    """개발 단계별 성공확률과 누적 성공확률."""
+    _require_rnpv(result)
+    assert result.rnpv is not None and inp.rnpv is not None
+    rows = [
+        [s.name, f"{s.years}년", pct(s.success_rate), s.source or inp.rnpv.probability_source or ""]
+        for s in inp.rnpv.stages
+    ]
+    rows.append(["출시까지 누적 성공확률", "", pct(result.rnpv.cumulative_probability), ""])
+    return TableBlock(
+        id="rnpv_probability",
+        title="개발 단계별 성공확률",
+        columns=["단계", "기간", "성공확률", "출처"],
+        rows=rows,
+    )
+
+
+def rnpv_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    _require_rnpv(result)
+    rnpv = result.rnpv
+    assert rnpv is not None
+    unit = inp.meta.currency_unit.value
+    if rnpv.variant == "royalty":
+        columns = [
+            "연도", "단계", "경상로열티", "Front", "개발비용", "법인세", "현재가치",
+            "승인확률", "위험조정 현재가치",
+        ]  # fmt: skip
+        rows = [
+            [
+                str(r.period.year),
+                r.stage,
+                money(r.running_royalty),
+                money(r.front),
+                money(r.development_cost),
+                money(r.tax),
+                money(r.pv),
+                pct(r.approval_probability),
+                money(r.risk_adjusted_pv),
+            ]
+            for r in rnpv.table
+        ]
+    else:
+        columns = ["연도", "단계", "기술 현금흐름", "현재가치", "승인확률", "위험조정 현재가치"]
+        rows = [
+            [
+                str(r.period.year),
+                r.stage,
+                money(r.cash_flow),
+                money(r.pv),
+                pct(r.approval_probability),
+                money(r.risk_adjusted_pv),
+            ]
+            for r in rnpv.table
+        ]
+    pad = [""] * (len(columns) - 2)
+    rows.append(["합계", *pad, money(rnpv.value)])
+    return TableBlock(
+        id="rnpv_cashflow",
+        title=f"위험조정 현재가치 (단위: {unit})",
+        columns=columns,
+        rows=rows,
+        source="engine",
+    )
+
+
 def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     if result.conclusion is None:
         raise ValueError("복수 방법 결론이 없습니다. 평가 입력에 conclusion을 넣으세요")
@@ -398,6 +468,8 @@ BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "royalty_rate": royalty_rate_table,
     "royalty_cashflow": royalty_cashflow_table,
     "royalty_sensitivity": royalty_sensitivity_table,
+    "rnpv_probability": rnpv_probability_table,
+    "rnpv_cashflow": rnpv_cashflow_table,
     "conclusion": conclusion_table,
     "in_kind_summary": in_kind_summary_table,
     "in_kind_checks": in_kind_checks_table,

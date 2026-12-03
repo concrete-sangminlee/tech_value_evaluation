@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from pycel import ExcelCompiler
 
 from tve_engine import ValuationInput, evaluate_full, load_input
-from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, ROYALTY, export_xlsx
+from tve_engine.xlsx import CALC, FIRST_PERIOD_COL, RNPV, ROYALTY, export_xlsx
 
 from .conftest import EXAMPLE, GOLDEN_DIR, make_input
 from .test_golden import _load
@@ -32,6 +32,22 @@ CASES += [
         ),
     ),
     ("loss_years", make_input({"operating": {"cogs_ratio": [0.9, 0.7, 0.5]}})),
+    (
+        "rnpv_general",
+        make_input(
+            {
+                "economic_life": {"years": 3, "commercialization_lead_years": 2},
+                "revenue": {"values": [0, 50, 100, 120, 130]},
+                "rnpv": {
+                    "variant": "general",
+                    "stages": [
+                        {"name": "임상2상", "years": 1, "success_rate": 0.3},
+                        {"name": "임상3상", "years": 1, "success_rate": 0.6},
+                    ],
+                },
+            }
+        ),
+    ),
     (
         "lead_prorate",
         make_input(
@@ -117,6 +133,17 @@ def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_
         total = xl.evaluate(f"{ROYALTY}!{_addr(FIRST_PERIOD_COL, roy_rows[label])}")
         assert _close(total, result.royalty.value), (total, result.royalty.value)
         assert _close(xl.evaluate(f"{ROYALTY}!B7"), result.royalty.final_rate)
+
+    if result.rnpv is not None:
+        sheet = wb[RNPV]
+        by_label = {sheet.cell(r, 1).value: r for r in range(1, sheet.max_row + 1)}
+        label = next(k for k in by_label if str(k).startswith("기술가치 ("))
+        total = xl.evaluate(f"{RNPV}!{_addr(FIRST_PERIOD_COL, by_label[label])}")
+        assert _close(total, result.rnpv.value), (total, result.rnpv.value)
+        prob_row = by_label["신약 승인확률"]
+        for i, row in enumerate(result.rnpv.table):
+            p = xl.evaluate(f"{RNPV}!{_addr(FIRST_PERIOD_COL + i, prob_row)}")
+            assert _close(p, row.approval_probability), (row.period.year, p)
 
 
 def test_xlsx_summary_difference_is_zero(tmp_path: Path) -> None:

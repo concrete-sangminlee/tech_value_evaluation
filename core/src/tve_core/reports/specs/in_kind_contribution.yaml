@@ -75,6 +75,14 @@ sections:
       - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였으며, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
     tables: [life, discount, contribution, cashflow]
 
+  - id: rnpv
+    title: 가치 산정 — 위험조정 순현재가치법 (rNPV)
+    kind: tables
+    requires_result: [rnpv]
+    template:
+      - text: "{{v:rnpv_text}}"
+    tables: [rnpv_probability, rnpv_cashflow]
+
   - id: conservatism
     title: 과대평가 방지 점검
     kind: tables
