@@ -131,8 +131,10 @@ def _write_inputs(
     kv.section("경제적 수명·할인 시점")
     life = result.economic_life
     refs["life"] = kv.put(
-        "경제적 수명 (확정)",
-        life.years,
+        "현금흐름 추정기간 (경제적 수명 + 사업화 준비기간)"
+        if life.lead_years
+        else "경제적 수명 (확정)",
+        life.years + life.lead_years,
         unit="년",
         fmt=FMT_YEARS,
         note=(

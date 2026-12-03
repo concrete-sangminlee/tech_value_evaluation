@@ -76,6 +76,24 @@ def computed_life(inp: EconomicLifeInput, rec: Recorder) -> float:
 
     assert inp.tct is not None
     tct = inp.tct
+    if inp.method == "tct_model1":
+        rec.step("life.tct.median", "TCT 중앙값", tct.median, "년", source=tct.source)
+        total = rec.step(
+            "life.factor_total",
+            "영향요인 평점 합계",
+            sum(inp.factor_scores),
+            "점",
+            inputs=[f"factor[{i}]={s}" for i, s in enumerate(inp.factor_scores)],
+        )
+        rec.assume("life.tct_model1")
+        return rec.step(
+            "life.computed",
+            "경제적 수명 (TCT 모델 Ⅰ)",
+            tct.median * (1 + total / 20),
+            "년",
+            formula="TCT 중앙값 × (1 + 평점 합계 ÷ 20)",
+            inputs=("life.tct.median", "life.factor_total"),
+        )
     rec.step("life.tct.q1", "TCT 1사분위", tct.q1, "년", source=tct.source)
     rec.step("life.tct.median", "TCT 중앙값", tct.median, "년", source=tct.source)
     rec.step("life.tct.q3", "TCT 3사분위", tct.q3, "년", source=tct.source)
@@ -123,6 +141,19 @@ def resolve_life(
         final, evaluator_override = inp.final_years, True
     else:
         final, evaluator_override = computed, False
+        elapsed = inp.elapsed_since_registration
+        if elapsed and inp.method != "direct":
+            rec.step("life.elapsed", "특허 등록 후 경과연수", elapsed, "년")
+            final = rec.step(
+                "life.applied",
+                "경제적 수명 적용기간",
+                max(computed - elapsed, 0.0),
+                "년",
+                formula="경제적 수명 − 등록 후 경과연수",
+                inputs=("life.computed", "life.elapsed"),
+            )
+            if final <= 0:
+                raise ValueError("등록 후 경과연수가 경제적 수명보다 깁니다")
 
     legal = inp.legal_remaining_years
     if legal is not None:
@@ -143,9 +174,20 @@ def resolve_life(
     if abs(final - round(final)) > EPS:
         rec.assume("life.prorate" if inp.rounding == "prorate" else f"life.{inp.rounding}")
 
-    periods = build_periods(final, inp.rounding, start_year, convention)
+    lead = inp.commercialization_lead_years
+    if lead:
+        rec.step(
+            "life.lead",
+            "사업화 준비기간",
+            lead,
+            "년",
+            note="현금흐름 추정기간 = 사업화 준비기간 + 경제적 수명 "
+            "(준비기간 매출은 입력값 그대로)",
+        )
+    periods = build_periods(final + lead, inp.rounding, start_year, convention)
     return LifeResult(
         years=final,
+        lead_years=lead,
         computed_years=computed,
         evaluator_override=evaluator_override,
         method=inp.method,

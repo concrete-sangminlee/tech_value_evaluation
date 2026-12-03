@@ -51,7 +51,7 @@ from .policy import (
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.qa import QaReport, Severity
-from .scanning import ClamdScanner, Scanner, describe, find_pii, mask_pii
+from .scanning import ClamdScanner, Scanner, describe, find_injection, find_pii, mask_pii
 from .security import DataClass
 from .sso import OidcConfig
 from .storage import (
@@ -1122,6 +1122,38 @@ class ProjectService:
             else:
                 row.value, row.updated_by, row.updated_at = value, user.username, now()
 
+    def members(self, user: User, pid: str) -> list[str]:
+        with self.db.session() as s:
+            return list(self._row(s, user, pid).members or [])
+
+    def set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
+        """프로젝트 참여 평가자 추가·제거 (작성자 또는 관리자). 작성자는 뺄 수 없다."""
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if user.username != row.created_by and not user.has(Role.ADMIN):
+                raise AuthorizationError("작성자나 관리자만 참여자를 바꿀 수 있습니다")
+            target = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            if target is None or not target.active:
+                raise NotFoundError(f"사용자를 찾을 수 없습니다: {username}")
+            members = list(row.members or [])
+            if add:
+                if Role.EVALUATOR.value not in target.roles:
+                    raise ValueError("평가자 역할이 있는 사용자만 참여자로 넣을 수 있습니다")
+                if username not in members:
+                    members.append(username)
+            else:
+                if username == row.created_by:
+                    raise ValueError("작성자는 참여자에서 뺄 수 없습니다")
+                members = [m for m in members if m != username]
+            row.members = members
+        self.audit.append(
+            user.actor,
+            "project.member_add" if add else "project.member_remove",
+            pid,
+            {"user": username},
+        )
+        return members
+
     def create_revision(self, user: User, pid: str, reason: str) -> str:
         """발행된 평가의 개정판을 만든다.
 
@@ -1245,6 +1277,17 @@ class ProjectService:
         self._scan(user, pid, filename, data)
         doc = ingest(data, filename, data_class=data_class)
         doc = self._pii(doc)
+        injections = find_injection(doc.text())
+        if injections:
+            doc = doc.model_copy(
+                update={
+                    "warnings": [
+                        *doc.warnings,
+                        "AI 지시처럼 보이는 문구가 있습니다 (분석 시 데이터로만 다룸): "
+                        + ", ".join(injections[:3]),
+                    ]
+                }
+            )
         key = self.blobs.put(data, namespace=pid)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
@@ -1274,6 +1317,7 @@ class ProjectService:
                 "type": doc.doc_type.value,
                 "data_class": doc.data_class.value,
                 "warnings": len(doc.warnings),
+                "injection_suspected": bool(injections),
             },
         )
         return doc
@@ -1484,6 +1528,8 @@ class ProjectService:
             if data is None:
                 raise NotFoundError(f"제안을 찾을 수 없습니다: {proposal_id}")
             proposal = Proposal.model_validate(data)
+            if accept and proposal.key.startswith("royalty.") and row.purpose != "tech_transfer":
+                raise StateError("로열티공제법 제안은 기술이전 평가에서만 수용할 수 있습니다")
             if proposal.status not in ("proposed", "accepted", "rejected"):
                 raise StateError(f"'{proposal.status}' 상태의 제안은 결정할 수 없습니다")
             proposal.status = "accepted" if accept else "rejected"

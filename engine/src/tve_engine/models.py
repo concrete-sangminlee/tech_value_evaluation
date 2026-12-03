@@ -116,7 +116,10 @@ class FactorScale(StrictModel):
 
 
 class EconomicLifeInput(StrictModel):
-    method: Literal["direct", "tct_adjusted"]
+    method: Literal["direct", "tct_adjusted", "tct_model1"] = Field(
+        description="direct: 직접 / tct_adjusted: TCT 보간(모델 Ⅱ) / "
+        "tct_model1: TCT × (1 + 평점/20)"
+    )
     years: float | None = Field(default=None, gt=0, le=50, description="direct 방식의 수명")
     tct: TctBasis | None = None
     factor_scores: list[int] = Field(default_factory=list, description="기술수명 영향요인 점수")
@@ -129,6 +132,17 @@ class EconomicLifeInput(StrictModel):
         gt=20,
         lt=100,
         description="기준값(%). 기본 60%, 기관 평가 평균으로 바꿀 수 있음",
+    )
+    elapsed_since_registration: float | None = Field(
+        default=None,
+        ge=0,
+        description="특허 등록 후 경과연수 (TCT 기반 수명에서 뺀다, 가이드 3단계)",
+    )
+    commercialization_lead_years: int = Field(
+        default=0,
+        ge=0,
+        le=10,
+        description="사업화 준비기간(년): 현금흐름 추정기간에 더한다 (5단계)",
     )
     legal_remaining_years: float | None = Field(
         default=None,
@@ -148,6 +162,11 @@ class EconomicLifeInput(StrictModel):
     def _method_fields(self) -> EconomicLifeInput:
         if self.method == "direct" and self.years is None:
             raise ValueError("method=direct 이면 years가 필요합니다")
+        if self.method == "tct_model1":
+            if self.tct is None or not self.factor_scores:
+                raise ValueError("method=tct_model1 이면 tct와 factor_scores가 필요합니다")
+            if len(self.factor_scores) != 10 or any(not -2 <= x <= 2 for x in self.factor_scores):
+                raise ValueError("모델 Ⅰ 영향요인은 10개 항목 −2~+2점입니다")
         if self.method == "tct_adjusted":
             if self.tct is None:
                 raise ValueError("method=tct_adjusted 이면 tct가 필요합니다")
@@ -723,8 +742,9 @@ class YearRow(StrictModel):
 
 
 class LifeResult(StrictModel):
-    years: float
+    years: float = Field(description="기술의 경제적 수명 (사업화 준비기간 제외)")
     computed_years: float
+    lead_years: int = 0
     evaluator_override: bool
     method: str
     rounding: str

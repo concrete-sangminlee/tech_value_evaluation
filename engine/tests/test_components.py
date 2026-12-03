@@ -342,3 +342,38 @@ def test_investment_recovery_toggle() -> None:
         )
     )
     assert r.table[-1].investment_recovery == 0
+
+
+def test_life_model1_elapsed_and_lead() -> None:
+    from tve_engine import evaluate
+
+    from .conftest import make_input
+
+    base = {
+        "method": "tct_model1",
+        "years": None,
+        "tct": {"q1": 4.5, "median": 8, "q3": 14.5},
+        "factor_scores": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        "rounding": "round",
+    }
+    # 가이드 p.75 예시: 8 × (1 + 2/20) = 8.8 → 반올림 9년
+    revenue = {"revenue": {"values": [1000.0] * 9}}
+    r = evaluate(make_input({"economic_life": base, **revenue}))
+    assert math.isclose(r.economic_life.computed_years, 8.8) and len(r.table) == 9
+    # 등록 후 3년 경과 → 5.8 → 6년, 사업화 준비 1년 → 추정기간 7년
+    r = evaluate(
+        make_input(
+            {
+                "economic_life": {
+                    **base,
+                    "elapsed_since_registration": 3,
+                    "commercialization_lead_years": 1,
+                },
+                **revenue,
+            }
+        )
+    )
+    assert math.isclose(r.economic_life.years, 5.8) and r.economic_life.lead_years == 1
+    assert len(r.table) == 7
+    with pytest.raises(ValueError, match="−2~\\+2"):
+        make_input({"economic_life": {**base, "factor_scores": [3] * 10}})

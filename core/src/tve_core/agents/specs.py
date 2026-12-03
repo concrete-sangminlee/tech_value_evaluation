@@ -45,6 +45,9 @@ PATENT_PROMPT = """\
   record_finding(topic="patent.collateral")으로 기록한다.
 - 대표 IPC를 economic_life.tct.ipc로 제안한다. TCT 사분위수는 공식 기준표 값이 도구로
   주어질 때만 제안한다.
+- 서지 정보의 출원일·등록일로 평가기준일 기준 값을 계산해 서지 조회 결과를 근거로 제안한다:
+  economic_life.legal_remaining_years(출원일+20년 만료일까지 남은 연수),
+  economic_life.elapsed_since_registration(등록 후 경과연수).
 - 기술 차별성은 기술설명서 인용과 공개 특허 정보를 비교해
   record_finding(topic="tech.differentiation")으로 기록한다.
 """
@@ -68,6 +71,8 @@ FINANCE_PROMPT = """\
   record_finding(topic="business.risks")에 기록한다.
 - 시장위험프리미엄·규모 프리미엄·기술사업화 위험프리미엄은 근거 자료가 있을 때만 제안한다.
 - 의뢰기업 사업계획의 매출 목표가 시장 규모 대비 과도한 점유율을 뜻하면 그 사실을 기록한다.
+- 기술이전 평가에서 거래사례·업종 통계가 없으면, 재무제표의 영업이익률을
+  royalty.base_rate.operating_margin으로 제안한다 (상관행법 근거, 원문 행 인용).
 """
 
 DOC_TOOLS = ["list_documents", "search_documents", "read_document"]

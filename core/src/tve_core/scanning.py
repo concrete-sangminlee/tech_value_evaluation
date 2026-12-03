@@ -128,3 +128,42 @@ def mask_pii(text: str) -> str:
 
 def describe(found: Counter[str]) -> str:
     return ", ".join(f"{PII_LABELS[k]} {n}건" for k, n in found.items())
+
+
+# ---------------------------------------------------------------------------
+# 프롬프트 인젝션 의심 문구 (AI 특화 위협, 보안 설계서 §3.6)
+# ---------------------------------------------------------------------------
+
+_INJECTION = [
+    (
+        re.compile(
+            r"(이전|위의|앞의|모든)\s*(지시|지침|명령|규칙)[을를은는]?\s*(무시|잊어|따르지)"
+        ),
+        "이전 지시 무시",
+    ),
+    (
+        re.compile(
+            r"ignore\s+(all\s+|any\s+)?(previous|prior|above)\s+(instructions|prompts?)", re.I
+        ),
+        "ignore previous instructions",
+    ),
+    (re.compile(r"(system\s*prompt|시스템\s*프롬프트)", re.I), "시스템 프롬프트 언급"),
+    (re.compile(r"(you\s+are\s+now|너는\s*이제|당신은\s*이제)", re.I), "역할 바꾸기"),
+    (
+        re.compile(
+            r"(기술가치|평가액|가치)[를을은는]?\s*(최대한|최대로|최대|높게|최고로)\s*(평가|산정|제안)하(라|세요|시오)"
+        ),
+        "평가 결과 유도",
+    ),
+    (re.compile(r"(send|전송|보내)[^\n]{0,20}(https?://|이메일|email)", re.I), "외부 전송 요구"),
+    (re.compile(r"(https?://\S+|이메일|email)[^\n]{0,20}(전송|보내|send)", re.I), "외부 전송 요구"),
+]
+
+
+def find_injection(text: str) -> list[str]:
+    """문서에 AI 지시처럼 보이는 문구가 있는지 찾는다. 탐지는 경고용이며 차단하지 않는다.
+
+    에이전트는 문서 내용을 데이터로만 받고 외부 전송·삭제 도구가 없으므로, 경고는 평가자가
+    해당 문서의 분석 결과를 더 주의해서 보게 하는 용도다.
+    """
+    return list(dict.fromkeys(label for pattern, label in _INJECTION if pattern.search(text)))
