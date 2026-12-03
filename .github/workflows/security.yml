@@ -19,11 +19,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
+        # setup-uv가 저장소 루트에 .venv를 이미 만들므로 별도 경로를 쓴다
         run: |
-          uv venv .venv
-          uv pip install --python .venv/bin/python -e engine -e "core[postgres,anthropic]" pip-audit
+          uv venv .audit-venv
+          uv pip install --python .audit-venv/bin/python -e engine -e "core[postgres,anthropic]" pip-audit
       - name: Audit
-        run: .venv/bin/pip-audit --skip-editable --strict
+        run: .audit-venv/bin/pip-audit --skip-editable --strict
 
   # 저장소 전체 이력에서 비밀정보 검사
   gitleaks:

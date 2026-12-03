@@ -33,3 +33,4 @@ demo/
 
 # E2E
 core/e2e/node_modules
+.audit-venv/
