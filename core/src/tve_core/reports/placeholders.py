@@ -2,7 +2,7 @@
 
 {{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
                             discount_rate, economic_life, concluded_value,
-                            rNPV: rnpv_value, rnpv_text
+                            rNPV: rnpv_value, rnpv_text, 원가접근법: cost_value, cost_text
                             로열티공제법: royalty_value, final_royalty_rate, base_royalty_rate,
                             royalty_tech_share, adjustment_factor, pioneering_rate,
                             현물출자: contribution_amount, conservative_value, coverage)
@@ -107,6 +107,11 @@ class Resolver:
                     "rnpv_value": fmt_money(r.rnpv.value, self.unit),
                     "rnpv_text": _rnpv_text(r, self.unit),
                 }
+            if r.cost is not None:
+                values |= {
+                    "cost_value": fmt_money(r.cost.value, self.unit),
+                    "cost_text": _cost_text(r.cost, self.unit),
+                }
             if r.in_kind is not None:
                 values |= {
                     "contribution_amount": fmt_money(r.in_kind.contribution_amount, self.unit),
@@ -207,4 +212,21 @@ def _rnpv_text(r: Any, unit: Any) -> str:
         f"{fmt_money(rnpv.unadjusted_value, unit)}에 "
         f"연도별 승인확률을 곱하였다. 위험조정 순현재가치(rNPV)에 의한 기술가치는 "
         f"{fmt_money(rnpv.value, unit)}이다."
+    )
+
+
+COST_METHOD = {
+    "historical": "역사적원가법(대상기술 개발에 투입된 과거 비용)",
+    "reproduction": "재생산원가법(같은 기술을 평가시점에 다시 개발하는 비용)",
+    "replacement": "대체원가법(같은 효용의 대체기술을 평가시점에 개발하는 비용)",
+}
+
+
+def _cost_text(c: Any, unit: Any) -> str:
+    return (
+        f"{COST_METHOD[c.method]}으로 산정한 원가 {fmt_money(c.cost_base, unit)}에 기회비용 "
+        f"{fmt_money(c.opportunity_cost, unit)}을 더하고 기능적 진부화 "
+        f"{fmt_money(c.functional_obsolescence, unit)}와 경제적 진부화 "
+        f"{fmt_money(c.economic_obsolescence, unit)}를 차감한 결과, 원가접근법에 의한 "
+        f"기술가치는 {fmt_money(c.value, unit)}이다. {c.limitation}"
     )

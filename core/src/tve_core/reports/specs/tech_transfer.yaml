@@ -87,6 +87,14 @@ sections:
       - text: "같은 추정 매출과 할인율로 기술요소법을 적용한 결과 기술가치는 {{v:tech_value}}이다 (기술기여도 {{v:contribution}})."
     tables: [contribution, cashflow]
 
+  - id: cost
+    title: 가치 산정 — 원가접근법 (보조)
+    kind: tables
+    requires_result: [cost]
+    template:
+      - text: "{{v:cost_text}}"
+    tables: [cost]
+
   - id: conclusion
     title: 평가 결론
     kind: tables

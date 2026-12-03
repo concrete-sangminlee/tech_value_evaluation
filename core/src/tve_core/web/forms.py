@@ -655,6 +655,46 @@ SECTIONS: tuple[Section, ...] = (
         "반영합니다 (가이드 p.168). 단계 기간의 합은 사업화 준비기간과 같게 하세요.",
     ),
     Section(
+        "cost",
+        "원가접근법",
+        (
+            Field("cost", "원가접근법을 함께 적용 (보조·교차 검증)", "checkbox"),
+            Field(
+                "cost.method",
+                "방법",
+                "select",
+                options=(
+                    ("historical", "역사적원가법 (과거 투입비용)"),
+                    ("reproduction", "재생산원가법 (같은 기술을 지금 다시 개발)"),
+                    ("replacement", "대체원가법 (같은 효용의 대체기술 개발)"),
+                ),
+            ),
+            Field("cost.rationale", "원가접근법을 쓰는 이유", "text"),
+            Field("cost.opportunity_cost.amount", "기회비용 금액", unit="금액"),
+            Field("cost.opportunity_cost.rate", "기회비용 비율 (원가 대비)", "percent"),
+            Field(
+                "cost.opportunity_cost.years",
+                "기회비용 기간 (비율을 연 수익률로 복리 적용)",
+                unit="년",
+            ),
+            Field("cost.opportunity_cost.rationale", "기회비용 근거", "text"),
+            Field("cost.functional_obsolescence.amount", "기능적 진부화 금액", unit="금액"),
+            Field("cost.functional_obsolescence.rate", "기능적 진부화 비율 (원가 대비)", "percent"),
+            Field("cost.functional_obsolescence.rationale", "기능적 진부화 근거", "text"),
+            Field("cost.economic_obsolescence.amount", "경제적 진부화 금액", unit="금액"),
+            Field("cost.economic_obsolescence.rate", "경제적 진부화 비율 (원가 대비)", "percent"),
+            Field("cost.economic_obsolescence.elapsed_years", "경과연수", unit="년"),
+            Field("cost.economic_obsolescence.useful_life_years", "내용연수", unit="년"),
+            Field("cost.economic_obsolescence.rationale", "경제적 진부화 근거", "text"),
+        ),
+        special=("cost_rows",),
+        purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
+        error_prefixes=("cost",),
+        intro="기술의 가치 = 원가 + 기회비용 − 기능적 진부화 − 경제적 진부화 (가이드 p.34). "
+        "조정 항목은 금액·비율·(경제적 진부화) 경과/내용연수 중 하나만 넣으세요. 미래수익을 "
+        "반영하지 못하는 한계가 보고서에 자동으로 적힙니다.",
+    ),
+    Section(
         "in_kind",
         "현물출자",
         (
@@ -699,6 +739,7 @@ SECTIONS: tuple[Section, ...] = (
                     ("로열티공제법", "로열티공제법"),
                     ("기술요소법", "기술요소법"),
                     ("rNPV", "rNPV (위험조정 순현재가치)"),
+                    ("원가접근법", "원가접근법"),
                 ),
                 show={"conclusion.method": ("selected",)},
             ),
@@ -769,7 +810,7 @@ def del_path(data: dict[str, Any], path: str) -> None:
         node.pop(parts[-1], None)
 
 
-OPTIONAL_BLOCKS = ("royalty", "rnpv")  # 체크해서 켜는 평가방법
+OPTIONAL_BLOCKS = ("royalty", "rnpv", "cost")  # 체크해서 켜는 평가방법
 
 
 def visible(f: Field | Section | Sheet, draft: Mapping[str, Any]) -> bool:
@@ -919,7 +960,8 @@ ROYALTY_MODEL2_TEMPLATE: dict[str, Any] = {
 
 
 RNPV_TEMPLATE: dict[str, Any] = {"variant": "general", "stages": []}
-TEMPLATES = {"royalty": ROYALTY_MODEL2_TEMPLATE, "rnpv": RNPV_TEMPLATE}
+COST_TEMPLATE: dict[str, Any] = {"method": "historical", "items": []}
+TEMPLATES = {"royalty": ROYALTY_MODEL2_TEMPLATE, "rnpv": RNPV_TEMPLATE, "cost": COST_TEMPLATE}
 
 
 def _toggle(
@@ -1117,6 +1159,41 @@ def _rnpv_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     r.update(cash)
 
 
+def _cost_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
+    """원가 항목 표."""
+    c = draft.get("cost")
+    if not isinstance(c, dict):
+        return
+    items = []
+    for i in range(MAX_ROWS):
+        name = form.get(f"cst.{i}.name", "").strip()
+        amount = form.get(f"cst.{i}.amount", "").strip()
+        if not (name or amount):
+            continue
+        label = name or f"항목 {i + 1}"
+        item: dict[str, Any] = {
+            "name": label,
+            "amount": _clean(_number(amount or "0", f"{label} 금액")),
+        }
+        share = form.get(f"cst.{i}.share", "").strip()
+        if share:
+            item["target_share"] = _number(share, f"{label} 대상기술 비중", percent=True)
+        factor = form.get(f"cst.{i}.restatement", "").strip()
+        if factor:
+            item["restatement"] = _clean(_number(factor, f"{label} 환산 배수"))
+        year = form.get(f"cst.{i}.year", "").strip()
+        if year:
+            y = _number(year, f"{label} 투입 연도")
+            if y != int(y):
+                raise FormError(f"{label} 투입 연도: 정수로 입력하세요")
+            item["year"] = int(y)
+        source = form.get(f"cst.{i}.source", "").strip()
+        if source:
+            item["source"] = source
+        items.append(item)
+    c["items"] = items
+
+
 def _external(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     rows = []
     weights: dict[str, float] = {}
@@ -1208,6 +1285,7 @@ def _scenarios(draft: dict[str, Any], form: Mapping[str, str]) -> None:
 
 SPECIALS: dict[str, Callable[[dict[str, Any], Mapping[str, str]], None]] = {
     "rnpv_rows": _rnpv_rows,
+    "cost_rows": _cost_rows,
     "composition": _composition,
     "comparables": _comparables,
     "external": _external,
@@ -1242,6 +1320,12 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
         if r.get("variant", "general") == "general":
             for key in ("royalty_rate", *CASH_KINDS.values()):
                 r.pop(key, None)  # 일반 rNPV에는 없는 입력 (엔진이 거부)
+    if section.id == "cost" and isinstance(draft.get("cost"), dict):
+        c = draft["cost"]
+        for key in ("opportunity_cost", "functional_obsolescence", "economic_obsolescence"):
+            adj = c.get(key)
+            if isinstance(adj, dict) and not any(v is not None for v in adj.values()):
+                c.pop(key)  # 비어 있으면 반영하지 않음
     if section.id == "revenue":
         method = get_path(draft, "revenue.method")
         for key, keep in (

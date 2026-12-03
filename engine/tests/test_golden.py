@@ -42,6 +42,10 @@ def test_golden_case(path: Path) -> None:
         _check_royalty(result, expected["royalty"], tol)
     if "rnpv" in expected:
         _check_rnpv(result, expected["rnpv"], tol)
+    if "cost" in expected:
+        assert result.cost is not None
+        for key, value in expected["cost"].items():
+            assert _close(getattr(result.cost, key), float(value), tol), key
     if "tech_value" not in expected:
         return
     assert _close(result.tech_value, expected["tech_value"], tol)

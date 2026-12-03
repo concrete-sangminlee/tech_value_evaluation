@@ -719,6 +719,81 @@ class RnpvInput(StrictModel):
         return self
 
 
+class CostItem(StrictModel):
+    name: str = Field(min_length=1, description="비용 항목 (인건비·재료비·외주비·장비 등)")
+    amount: float = Field(ge=0, description="투입(또는 재투입·대체) 비용")
+    target_share: Ratio = Field(
+        default=1.0, description="R&D 과제 일부만 대상기술일 때 대상기술 비중 (표 5)"
+    )
+    restatement: float = Field(
+        default=1.0, gt=0, le=10, description="평가시점 금액으로 환산하는 배수 (물가지수 등)"
+    )
+    year: int | None = Field(default=None, description="투입 연도 (역사적 원가)")
+    source: str | None = None
+
+
+class CostAdjustment(StrictModel):
+    """기회비용·진부화 한 항목. 금액, 원가 대비 비율, (경제적 진부화) 경과/내용연수 중 하나."""
+
+    amount: float | None = Field(default=None, ge=0)
+    rate: float | None = Field(default=None, ge=0, le=1, description="원가 대비 비율")
+    years: float | None = Field(
+        default=None, gt=0, le=50, description="기회비용: rate를 연 수익률로 보고 복리 적용할 기간"
+    )
+    elapsed_years: float | None = Field(default=None, ge=0, description="경제적 진부화: 경과연수")
+    useful_life_years: float | None = Field(
+        default=None, gt=0, description="경제적 진부화: 내용연수"
+    )
+    rationale: str | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> CostAdjustment:
+        ways = [
+            self.amount is not None,
+            self.rate is not None,
+            self.elapsed_years is not None or self.useful_life_years is not None,
+        ]
+        if sum(ways) > 1:
+            raise ValueError("금액·비율·경과/내용연수 중 하나만 넣으세요")
+        if (self.elapsed_years is None) != (self.useful_life_years is None):
+            raise ValueError("경과연수와 내용연수를 함께 넣으세요")
+        if self.years is not None and self.rate is None:
+            raise ValueError("기간(years)은 수익률(rate)과 함께 넣습니다")
+        return self
+
+
+class CostInput(StrictModel):
+    """원가접근법 (2021 실무가이드 pp.33~35, 표 5, 「기술평가기준 운영지침」 제39조).
+
+    기술의 가치 = 원가 + 기회비용 − 기능적 진부화 − 경제적 진부화
+    """
+
+    method: Literal["historical", "reproduction", "replacement"] = Field(
+        description="역사적원가법 · 재생산원가법 · 대체원가법"
+    )
+    items: list[CostItem] = Field(min_length=1)
+    opportunity_cost: CostAdjustment | None = None
+    functional_obsolescence: CostAdjustment | None = Field(
+        default=None, description="대체기술 등장에 따른 수요 감소"
+    )
+    economic_obsolescence: CostAdjustment | None = Field(
+        default=None, description="내용연수 기간 동안의 진부화율로 환산"
+    )
+    rationale: str | None = Field(default=None, description="원가접근법을 쓰는 이유")
+
+    @model_validator(mode="after")
+    def _adjustments(self) -> CostInput:
+        for key in ("functional_obsolescence", "opportunity_cost"):
+            adj = getattr(self, key)
+            if adj is not None and adj.elapsed_years is not None:
+                raise ValueError(f"{key}: 경과/내용연수는 경제적 진부화에만 씁니다")
+        for key in ("functional_obsolescence", "economic_obsolescence"):
+            adj = getattr(self, key)
+            if adj is not None and adj.years is not None:
+                raise ValueError(f"{key}: 기간(years)은 기회비용에만 씁니다")
+        return self
+
+
 class MethodValue(StrictModel):
     method: str = Field(description="예: 거래사례비교법, 원가법 (엔진 밖에서 구한 결과)")
     value: float
@@ -803,6 +878,7 @@ class ValuationInput(StrictModel):
     conclusion: ConclusionInput | None = Field(default=None, description="복수 방법 결론")
     in_kind: InKindInput | None = Field(default=None, description="현물출자 정보")
     rnpv: RnpvInput | None = Field(default=None, description="rNPV (제약·바이오)")
+    cost: CostInput | None = Field(default=None, description="원가접근법 (보조·교차 검증)")
 
     @model_validator(mode="after")
     def _methodology(self) -> ValuationInput:
@@ -1006,6 +1082,25 @@ class MethodOutcome(StrictModel):
     weight: float | None = None
 
 
+class CostItemResult(StrictModel):
+    name: str
+    amount: float
+    target_share: float
+    restatement: float
+    cost: float
+
+
+class CostResult(StrictModel):
+    method: str
+    items: list[CostItemResult]
+    cost_base: float
+    opportunity_cost: float
+    functional_obsolescence: float
+    economic_obsolescence: float
+    value: float
+    limitation: str
+
+
 class ConclusionResult(StrictModel):
     method: str
     value: float
@@ -1058,6 +1153,7 @@ class ValuationResult(StrictModel):
     conclusion: ConclusionResult | None = None
     in_kind: InKindResult | None = None
     rnpv: RnpvResult | None = None
+    cost: CostResult | None = None
 
     @property
     def concluded_value(self) -> float:

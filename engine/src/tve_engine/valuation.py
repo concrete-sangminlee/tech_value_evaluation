@@ -20,6 +20,7 @@ from .cashflow import (
     resolve_tax,
 )
 from .contribution import resolve_contribution
+from .cost import evaluate_cost
 from .discount import resolve_discount_rate
 from .in_kind import check_in_kind
 from .life import resolve_life
@@ -151,6 +152,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             and (bool(b.tech_risk_scores) or bool(b.tech_risk_premium)),
             rec=rec,
         )
+    cost = evaluate_cost(inp.cost, rec) if inp.cost is not None else None
     conclusion = None
     if inp.conclusion is not None:
         engine_values = {"기술요소법": tech_value}
@@ -158,6 +160,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             engine_values["로열티공제법"] = royalty.value
         if rnpv is not None:
             engine_values["rNPV"] = rnpv.value
+        if cost is not None:
+            engine_values["원가접근법"] = cost.value
         conclusion = conclude(inp.conclusion, engine_values)
         rec.step(
             "value.concluded",
@@ -173,7 +177,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         )
         for w in conclusion_warnings(conclusion):
             rec.warn(w)
-    elif royalty is not None or rnpv is not None:
+    elif royalty is not None or rnpv is not None or cost is not None:
         rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
 
     result = ValuationResult(
@@ -195,6 +199,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         royalty=royalty,
         conclusion=conclusion,
         rnpv=rnpv,
+        cost=cost,
     )
     if inp.in_kind is not None:
         in_kind = check_in_kind(inp, result)

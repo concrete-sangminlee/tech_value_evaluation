@@ -83,6 +83,14 @@ sections:
       - text: "{{v:rnpv_text}}"
     tables: [rnpv_probability, rnpv_cashflow]
 
+  - id: cost
+    title: 가치 산정 — 원가접근법 (보조)
+    kind: tables
+    requires_result: [cost]
+    template:
+      - text: "{{v:cost_text}}"
+    tables: [cost]
+
   - id: conservatism
     title: 과대평가 방지 점검
     kind: tables
