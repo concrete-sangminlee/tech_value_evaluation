@@ -22,6 +22,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "itsdangerous>=2.1",
     "cryptography>=42",
+    "segno>=1.6",  # 2단계 인증 QR 코드 (순수 파이썬, 의존성 없음)
 ]
 
 [project.scripts]

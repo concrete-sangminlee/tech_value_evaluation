@@ -11,7 +11,7 @@ def _graph() -> ValuationGraph:
 
 def test_order_enforced_and_optional_analyses() -> None:
     g = _graph()
-    with pytest.raises(GraphOrderError, match="documents"):
+    with pytest.raises(GraphOrderError, match="자료함"):
         g.mark("extraction", NodeStatus.DONE)
     g.mark("documents", NodeStatus.DONE)
     # 분석 단계를 건너뛰고도 평가자가 직접 입력해 확정할 수 있다

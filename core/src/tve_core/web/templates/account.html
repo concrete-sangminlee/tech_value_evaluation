@@ -33,7 +33,8 @@
   <p>사용 중 · 남은 복구 코드 {{ account.recovery_left }}개. 기기를 바꾸려면 관리자에게 초기화를 요청하세요.</p>
   {% elif enrollment %}
   <ol>
-    <li>인증 앱(Google Authenticator, Microsoft Authenticator 등)에서 "키 직접 입력"을 고르고 아래 키를 넣으세요.
+    <li>인증 앱(Google Authenticator, Microsoft Authenticator 등)으로 QR 코드를 찍거나, "키 직접 입력"을 고르고 아래 키를 넣으세요.
+      {% if enrollment.qr %}<br><img src="{{ enrollment.qr }}" alt="2단계 인증 등록 QR 코드" width="180" height="180">{% endif %}
       <pre class="codes">{{ enrollment.secret }}</pre>
       <span class="muted">또는 이 주소를 지원하는 앱에 붙여 넣기: <code>{{ enrollment.uri }}</code></span></li>
     <li>앱에 표시된 6자리 코드를 넣어 등록을 마치세요.</li>

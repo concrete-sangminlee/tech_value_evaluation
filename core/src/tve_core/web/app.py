@@ -18,9 +18,11 @@ from urllib.parse import urlsplit
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from ..agents.proposals import FINDING_TOPICS, PARAMETERS
@@ -102,6 +104,48 @@ MFA_PENDING_SECONDS = 300
 
 
 log = logging.getLogger("tve.web")
+
+
+AUDIT_LABELS = {
+    "auth.login": "로그인",
+    "auth.logout": "로그아웃",
+    "auth.locked": "계정 잠금",
+    "auth.local_blocked": "통합 로그인 계정의 비밀번호 로그인 차단",
+    "auth.sso_unknown": "등록되지 않은 통합 로그인",
+    "audit.view": "감사 기록 열람",
+    "archive.search": "과거 평가 검색",
+    "document.upload": "자료 올림",
+    "document.view": "자료 열람",
+    "document.download": "원본 내려받기",
+    "document.delete": "자료 삭제",
+    "export.model": "엑셀 내려받기",
+    "export.report": "보고서 내려받기",
+    "gate.return": "반려",
+    "graph.update": "단계 변경",
+    "input.update": "입력 수정",
+    "institution.update": "기관 정보 수정",
+    "job.enqueue": "분석 요청",
+    "key.rotate": "암호화 키 교체",
+    "mfa.enable": "2단계 인증 등록",
+    "mfa.reset": "2단계 인증 초기화",
+    "password.change": "비밀번호 변경",
+    "project.create": "프로젝트 생성",
+    "project.delete": "프로젝트 삭제",
+    "project.revision": "개정판 생성",
+    "proposal.accept": "제안 채택",
+    "proposal.reject": "제안 기각",
+    "reference.install": "기준표 설치",
+    "report.add_sentence": "보고서 문장 추가",
+    "report.approve_section": "보고서 섹션 승인",
+    "report.edit": "보고서 문장 수정",
+    "report.issue": "보고서 발행",
+    "report.template_cleared": "기관 양식 해제",
+    "terms.update": "기밀어 사전 수정",
+    "upload.infected": "악성 파일 차단",
+    "user.active": "계정 활성 상태 변경",
+    "user.create": "사용자 생성",
+    "user.roles": "역할 변경",
+}
 
 
 def create_app(service: ProjectService | None = None) -> FastAPI:
@@ -266,13 +310,62 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             return "/" + "/".join(parts[:2]) if parts[0] == "projects" else f"/admin/{parts[1]}"
         return "/"
 
+    titles = {
+        400: "입력을 확인하세요",
+        403: "권한이 없습니다",
+        404: "찾을 수 없습니다",
+        405: "지원하지 않는 요청입니다",
+        409: "지금 상태에서는 할 수 없습니다",
+        413: "요청이 너무 큽니다",
+        422: "입력 형식이 맞지 않습니다",
+    }
+
+    def error_page(status: int, message: str) -> HTMLResponse:
+        title = _escape(titles.get(status, "오류"))
+        return HTMLResponse(
+            '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{title}</title><link rel="stylesheet" href="/static/style.css"></head>'
+            f'<body><main><section class="card"><h1>{title}</h1><p>{_escape(message)}</p>'
+            '<p><a href="/">처음 화면으로</a></p></section></main></body></html>',
+            status_code=status,
+        )
+
     async def _handled(request: Request, exc: Exception, status: int) -> Response:
         if wants_json(request) or request.method == "GET":
             if wants_json(request):
                 return JSONResponse({"error": str(exc)}, status_code=status)
-            return HTMLResponse(f"<h1>{status}</h1><p>{_escape(str(exc))}</p>", status_code=status)
+            return error_page(status, str(exc))
         flash(request, str(exc), "error")
         return RedirectResponse(_back(request), status_code=303)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        detail = exc.detail if isinstance(exc.detail, str) else ""
+        if exc.status_code == 405:
+            detail = (
+                detail if detail != "Method Not Allowed" else "주소를 직접 열 수 없는 작업입니다"
+            )
+        elif exc.status_code == 404 and detail == "Not Found":
+            detail = "요청한 화면이 없습니다"
+        if wants_json(request):
+            return JSONResponse({"error": detail}, status_code=exc.status_code, headers=exc.headers)
+        return error_page(exc.status_code, detail or titles.get(exc.status_code, "오류"))
+
+    @app.exception_handler(RequestValidationError)
+    async def _form_error(request: Request, exc: RequestValidationError) -> Response:
+        missing = sorted({str(e["loc"][-1]) for e in exc.errors() if e.get("type") == "missing"})
+        message = (
+            f"빠진 입력이 있습니다: {', '.join(missing)}"
+            if missing
+            else "입력 형식이 맞지 않습니다"
+        )
+        if wants_json(request):
+            return JSONResponse({"error": message}, status_code=422)
+        if request.method != "GET":
+            flash(request, message, "error")
+            return RedirectResponse(_back(request), status_code=303)
+        return error_page(422, message)
 
     def handler_for(status: int) -> Any:
         async def handler(request: Request, exc: Exception) -> Response:
@@ -654,6 +747,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             input_yaml=yaml.safe_dump(draft, allow_unicode=True, sort_keys=False),
             input_errors=errors,
             valuation=latest[2] if latest else None,
+            review_comments=service.review_comments(user, pid),
             report=report[1] if report else None,
             qa=report[2] if report else None,
             terms=service.terms(user, pid),
@@ -804,6 +898,14 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         flash(request, "검토를 승인했습니다" if gate == "review" else "최종 승인했습니다")
         return back(pid, "#gates")
 
+    @app.post("/projects/{pid}/return")
+    async def return_project(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        service.return_to_evaluator(user_of(request), pid, str(form.get("comment") or ""))
+        flash(request, "평가자에게 반려했습니다. 검토·승인은 다시 해야 합니다")
+        return back(pid, "#gates")
+
     @app.post("/projects/{pid}/issue")
     async def issue(request: Request, pid: str) -> Response:
         await check_csrf(request)
@@ -876,6 +978,27 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             at=at,
             target=target,
         )
+
+    @app.get("/projects/{pid}/documents/{doc_id}/file")
+    async def document_file(request: Request, pid: str, doc_id: str) -> Response:
+        filename, data = service.document_file(user_of(request), pid, doc_id)
+        from urllib.parse import quote
+
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/projects/{pid}/documents/{doc_id}/delete")
+    async def delete_document(request: Request, pid: str, doc_id: str) -> Response:
+        await check_csrf(request)
+        service.delete_document(user_of(request), pid, doc_id)
+        flash(request, "자료를 지웠습니다. AI 분석을 했다면 다시 실행하세요")
+        return back(pid, "#documents")
 
     async def _archive(request: Request, params: Any) -> Response:
         from ..archive import METHOD_LABELS, ArchiveQuery
@@ -1056,6 +1179,23 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     @app.get("/api/jobs/{job_id}")
     async def api_job(request: Request, job_id: int) -> Any:
         return service.job(user_of(request), job_id)
+
+    @app.get("/audit", response_class=HTMLResponse)
+    async def audit_page(
+        request: Request, project: str = "", actor: str = "", action: str = ""
+    ) -> Response:
+        user = user_of(request)
+        events = service.audit_search(
+            user, pid=project.strip(), actor=actor.strip(), action=action.strip()
+        )
+        return page(
+            request,
+            "audit.html",
+            events=events,
+            verification=service.audit.verify(),
+            filters={"project": project, "actor": actor, "action": action},
+            labels=AUDIT_LABELS,
+        )
 
     @app.get("/api/audit/verify")
     async def api_audit_verify(request: Request) -> Any:

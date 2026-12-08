@@ -136,6 +136,9 @@ class ProjectRow(Base):
     confirmed_input: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     confidential_terms: Mapped[list[str]] = mapped_column(JSON, default=list)
     members: Mapped[list[str]] = mapped_column(JSON, default=list)
+    review_comments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )  # 검토·승인 의견과 반려 기록 (보고서에는 나오지 않음)
 
 
 class DocumentRow(Base):
@@ -405,6 +408,16 @@ class BlobStore:
             raise PermissionError("데이터 키가 삭제된 파일입니다")
         body = raw[len(BLOB_MAGIC) :]
         return AESGCM(dek).decrypt(body[:12], body[12:], key.encode())
+
+    def delete(self, key: str) -> bool:
+        """파일 하나를 지운다 (같은 내용을 다른 문서가 쓰는지는 호출하는 쪽이 확인한다)."""
+        path = (self.root / key).resolve()
+        if self.root.resolve() not in path.parents or path.name == DEK_FILE:
+            raise PermissionError("저장소 밖 경로입니다")
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
 
     def rewrap(self, new_master: bytes) -> list[Path]:
         """모든 프로젝트 데이터 키를 새 마스터 키로 다시 감싼다 (파일 내용은 그대로).
