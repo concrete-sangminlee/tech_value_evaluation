@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from .models import ConclusionResult, Methodology, MethodOutcome, ValuationInput, ValuationResult
+from .rnpv import LAUNCH
 from .valuation import Evaluation, Resolved
 
 SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
@@ -406,7 +407,13 @@ def _write_year_inputs(
     series_row("cogs", "매출원가율", list(r.cogs), FMT_RATIO)
     series_row("sga", "판관비율", list(r.sga), FMT_RATIO)
     series_row("depreciation", "감가상각비율", list(r.depreciation), FMT_RATIO)
-    series_row("capex", "자본적지출 비율", list(r.capex), FMT_RATIO)
+    if r.asset_intensity is not None:
+        # 업종 평균 방식 (가이드 p.95): 자본적지출 = 매출 증가 × 유·무형자산 비중 + 감가상각비
+        series_row(
+            "asset_intensity", "유·무형자산 비중 (업종 평균)", list(r.asset_intensity), FMT_RATIO
+        )
+    else:
+        series_row("capex", "자본적지출 비율", list(r.capex), FMT_RATIO)
     series_row("nwc", "순운전자본 비율", list(r.nwc), FMT_RATIO)
     return out
 
@@ -495,7 +502,14 @@ def _write_calc(
         formulas["tax"] = _tax_formula(tax_spec, c("ebit", i))
         formulas["nopat"] = f"={c('ebit', i)}-{c('tax', i)}"
         formulas["depreciation"] = f"={c('revenue', i)}*{per_year['depreciation'][i]}"
-        formulas["capex"] = f"={c('revenue', i)}*{per_year['capex'][i]}"
+        if "asset_intensity" in per_year:
+            prev_revenue = refs["base_revenue"] if i == 0 else c("revenue", i - 1)
+            formulas["capex"] = (
+                f"=({c('revenue', i)}-{prev_revenue})*{per_year['asset_intensity'][i]}"
+                f"+{c('depreciation', i)}"
+            )
+        else:
+            formulas["capex"] = f"={c('revenue', i)}*{per_year['capex'][i]}"
         formulas["nwc"] = f"={c('revenue', i)}*{per_year['nwc'][i]}"
         if i == 0:
             formulas["delta_nwc"] = f"={c('nwc', 0)}-{refs['base_revenue']}*{per_year['nwc'][0]}"
@@ -677,7 +691,8 @@ def _write_rnpv(
         ws.cell(r, 1, stage.name)
         cell = ws.cell(r, 2, stage.success_rate)
         cell.number_format, cell.fill = FMT_RATIO, INPUT_FILL
-        ws.cell(r, 3, stage.years)
+        years = ws.cell(r, 3, stage.years)
+        years.fill = INPUT_FILL  # 기간을 바꾸면 연도별 단계·승인확률이 따라 바뀐다
         stage_rows.append(r)
     r = 4 + len(spec.stages)
     ws.cell(r, 1, "출시까지 누적 성공확률")
@@ -694,7 +709,10 @@ def _write_rnpv(
     header = r + 2
     ws.cell(header, 1, "항목").font = HEADER_FONT
     ws.cell(header, 2, "단위").font = HEADER_FONT
-    order: list[tuple[str, str, str]] = [("stage", "개발 단계", "")]
+    order: list[tuple[str, str, str]] = [
+        ("elapsed", "개발 시작 후 경과 (년)", "년"),
+        ("stage", "개발 단계", ""),
+    ]
     if royalty_variant:
         order += [
             ("revenue", "매출", unit),
@@ -719,9 +737,6 @@ def _write_rnpv(
         ws.cell(rows[key], 2, u)
     tax_spec = refs["tax"]
     assert isinstance(tax_spec, tuple)
-    ends: list[int] = []  # 단계별 종료 기간 (누적 연수)
-    for stage in spec.stages:
-        ends.append((ends[-1] if ends else 0) + stage.years)
     for i, row in enumerate(rnpv.table):
         col = FIRST_PERIOD_COL + i
         ws.cell(header, col, row.period.year).font = HEADER_FONT
@@ -732,9 +747,22 @@ def _write_rnpv(
         def here(key: str, col: int = col) -> str:
             return local(col, rows[key])
 
-        passed = sum(1 for end in ends if end <= i)  # 이 기간 전에 끝난 단계 수
-        probability = "=" + ("*".join(f"$B${x}" for x in stage_rows[:passed]) or "1")
-        formulas: dict[str, object] = {"stage": row.stage, "probability": probability}
+        # 단계 k가 끝나는 시점 = 기간 칸(C열) 누계. 그 전에 끝난 단계의 성공확률을 곱한다
+        first = stage_rows[0]
+        elapsed = here("elapsed")
+
+        def end_of(x: int, first: int = first) -> str:
+            return f"SUM($C${first}:$C${x})"
+
+        probability = "=" + "*".join(f"IF({end_of(x)}<={elapsed},$B${x},1)" for x in stage_rows)
+        stage_label = f'"{LAUNCH}"'
+        for x in reversed(stage_rows):
+            stage_label = f"IF({elapsed}<{end_of(x)},$A${x},{stage_label})"
+        formulas: dict[str, object] = {
+            "elapsed": i,
+            "stage": f"={stage_label}",
+            "probability": probability,
+        }
         if royalty_variant:
             front = ws.cell(rows["front"], col, row.front)
             cost = ws.cell(rows["cost"], col, row.development_cost)

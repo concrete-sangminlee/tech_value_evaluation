@@ -108,6 +108,22 @@ def _transfer_partial() -> ValuationInput:
 
 
 CASES.append(("transfer_partial_period", _transfer_partial()))
+CASES.append(
+    (
+        "capex_industry_average",
+        make_input(
+            {
+                "operating": {
+                    "capex_ratio": 0.0,
+                    "capex_method": "industry_average",
+                    "asset_intensity": 0.45,
+                    "capex_rationale": "사업주체 미확정, 업종 평균 재무정보 사용",
+                },
+                "economic_life": {"years": 2.6, "rounding": "prorate"},
+            }
+        ),
+    )
+)
 
 ROW_FIELDS = [
     "revenue",
@@ -311,3 +327,26 @@ def test_xlsx_weighted_conclusion_follows_method_cells(tmp_path: Path) -> None:
     xl = ExcelCompiler(filename=str(path))
     assert evaluation.result.conclusion is not None
     assert _close(xl.evaluate(f"{SUMMARY}!B{row}"), evaluation.result.conclusion.value)
+
+
+def test_xlsx_rnpv_stage_years_drive_probabilities(tmp_path: Path) -> None:
+    """rNPV 시트의 단계 기간을 바꾸면 연도별 단계·승인확률이 엔진 재계산과 같게 움직인다 (E4)."""
+    base = dict(CASES)["rnpv_general"]
+    path = export_xlsx(evaluate_full(base), tmp_path / "rnpv.xlsx")
+    data = base.model_dump(mode="json")
+    assert data["rnpv"]["stages"][0]["years"] == 1
+    data["rnpv"]["stages"][0]["years"] = 2
+    changed = evaluate_full(ValuationInput.model_validate(data)).result.rnpv
+    assert changed is not None
+
+    wb = load_workbook(path)
+    sheet = wb[RNPV]
+    by_label = {sheet.cell(r, 1).value: r for r in range(1, sheet.max_row + 1)}
+    xl = ExcelCompiler(filename=str(path))
+    xl.evaluate(f"{RNPV}!C4")  # pycel: 바꿀 칸을 먼저 셀 지도에 올린다
+    xl.set_value(f"{RNPV}!C4", 2)
+    for i, row in enumerate(changed.table):
+        col = FIRST_PERIOD_COL + i
+        p = xl.evaluate(f"{RNPV}!{_addr(col, by_label['신약 승인확률'])}")
+        assert _close(p, row.approval_probability), (row.period.year, p)
+        assert xl.evaluate(f"{RNPV}!{_addr(col, by_label['개발 단계'])}") == row.stage

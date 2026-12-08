@@ -205,3 +205,29 @@ def test_evaluator_cites_document_passage(service: ProjectService) -> None:  # n
         service.add_document_evidence(u["lee"], pid, doc.id, block.index)
     with pytest.raises(NotFoundError):
         service.add_document_evidence(u["kim"], pid, doc.id, 9999)
+
+
+def test_industry_average_capex_from_form(
+    client: TestClient,  # noqa: F811
+    service: ProjectService,  # noqa: F811
+) -> None:
+    kim = service.get_user("kim")
+    pid = _new_project(client, "tech_transfer")
+    service.set_input(kim, pid, read_document(EXAMPLES / "tech_transfer_example.yaml"))
+    body = _body(client, pid, "operating")
+    body["operating.capex_method"] = ["industry_average"]
+    body["operating.asset_intensity"] = ["45"] + [""] * (len(body["operating.cogs_ratio"]) - 1)
+    body["operating.capex_rationale"] = ["사업주체 미확정, 동업종 평균 재무정보"]
+    r = client.post(f"/projects/{pid}/inputs/operating", data=body)
+    assert r.status_code == 303
+    draft, errors = service.input_draft(kim, pid)
+    assert errors == []
+    op = draft["operating"]
+    assert op["capex_method"] == "industry_average" and op["asset_intensity"] == 0.45
+    assert op["capex_ratio"] == 0.0
+    # 다시 직접 추정으로 바꾸면 업종 평균 값은 지운다
+    body = _body(client, pid, "operating")
+    body["operating.capex_method"] = ["ratio"]
+    client.post(f"/projects/{pid}/inputs/operating", data=body)
+    draft, errors = service.input_draft(kim, pid)
+    assert errors == [] and "asset_intensity" not in draft["operating"]

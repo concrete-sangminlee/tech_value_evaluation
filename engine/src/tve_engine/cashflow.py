@@ -155,6 +155,8 @@ class OperatingRatios:
     capex: tuple[float, ...]
     nwc: tuple[float, ...]
     investment_recovery: bool = True
+    # 업종 평균 방식(가이드 p.95): 자본적지출 = (매출ₜ − 매출ₜ₋₁) × 유·무형자산 비중ₜ + 감가상각비ₜ
+    asset_intensity: tuple[float, ...] | None = None
 
 
 def investment_recovery(cum_capex: float, cum_dep: float, cum_dnwc: float) -> float:
@@ -177,6 +179,7 @@ def compute_rows(
 ) -> list[YearRow]:
     rows: list[YearRow] = []
     previous_nwc = base_year_revenue * ratios.nwc[0]
+    previous_revenue = base_year_revenue
     cum_capex = cum_dep = cum_dnwc = 0.0
     last = len(periods) - 1
     for i, period in enumerate(periods):
@@ -187,7 +190,11 @@ def compute_rows(
         tax_amount = tax.tax(ebit)
         nopat = ebit - tax_amount
         depreciation = rev * ratios.depreciation[i]
-        capex = rev * ratios.capex[i]
+        if ratios.asset_intensity is not None:
+            capex = (rev - previous_revenue) * ratios.asset_intensity[i] + depreciation
+        else:
+            capex = rev * ratios.capex[i]
+        previous_revenue = rev
         nwc = rev * ratios.nwc[i]
         delta_nwc = nwc - previous_nwc
         previous_nwc = nwc

@@ -260,6 +260,19 @@ class OperatingInput(StrictModel):
     sga_ratio: RatioSeries = Field(description="판매비와관리비율 (감가상각비 포함)")
     depreciation_ratio: RatioSeries = Field(default=0.0, description="감가상각비율 (가산용)")
     capex_ratio: RatioSeries = Field(default=0.0, description="자본적지출 비율")
+    capex_method: Literal["ratio", "industry_average"] = Field(
+        default="ratio",
+        description="ratio: 매출 × 자본적지출 비율 (직접 추정한 비율). industry_average: "
+        "(매출ₜ − 매출ₜ₋₁) × 유·무형자산 비중ₜ + 감가상각비ₜ (가이드 pp.94~95, 직접 추정이 "
+        "어려울 때만)",
+    )
+    asset_intensity: RatioSeries | None = Field(
+        default=None,
+        description="industry_average: 업종 평균 유·무형자산 비중 (유형자산/매출 + 무형자산/매출)",
+    )
+    capex_rationale: str | None = Field(
+        default=None, description="industry_average: 직접 추정이 어려운 사유와 업종 자료 출처"
+    )
     nwc_ratio: RatioSeries = Field(default=0.0, description="순운전자본 비율 (매출 대비 잔액)")
     investment_recovery: bool = Field(
         default=True,
@@ -275,6 +288,20 @@ class OperatingInput(StrictModel):
         _check_series("depreciation_ratio", self.depreciation_ratio, 1.0)
         _check_series("capex_ratio", self.capex_ratio, 1.0)
         _check_series("nwc_ratio", self.nwc_ratio, 1.0)
+        if self.capex_method == "industry_average":
+            if self.asset_intensity is None:
+                raise ValueError("capex_method=industry_average 이면 asset_intensity가 필요합니다")
+            _check_series("asset_intensity", self.asset_intensity, 10.0)
+            if not (self.capex_rationale or "").strip():
+                raise ValueError(
+                    "업종 평균 방식은 직접 추정이 어려울 때만 씁니다: "
+                    "capex_rationale에 사유를 적으세요"
+                )
+            nonzero = self.capex_ratio if isinstance(self.capex_ratio, list) else [self.capex_ratio]
+            if any(v != 0 for v in nonzero):
+                raise ValueError("업종 평균 방식에서는 capex_ratio를 쓰지 않습니다 (0으로 두세요)")
+        elif self.asset_intensity is not None:
+            raise ValueError("asset_intensity는 capex_method=industry_average 일 때만 씁니다")
         return self
 
 

@@ -264,11 +264,37 @@ SECTIONS: tuple[Section, ...] = (
                 scalar_ok=True,
             ),
             Field(
+                "operating.capex_method",
+                "자본적지출 추정",
+                "select",
+                options=(
+                    ("ratio", "직접 추정 (매출 대비 비율)"),
+                    ("industry_average", "업종 평균 재무정보 (직접 추정이 어려울 때만, p.95)"),
+                ),
+            ),
+            Field(
                 "operating.capex_ratio",
                 "자본적지출 비율",
                 "series",
                 percent_series=True,
                 scalar_ok=True,
+                show={"operating.capex_method": ("ratio", "None")},
+            ),
+            Field(
+                "operating.asset_intensity",
+                "유·무형자산 비중 (유형자산/매출 + 무형자산/매출, 업종 평균)",
+                "series",
+                percent_series=True,
+                scalar_ok=True,
+                show={"operating.capex_method": ("industry_average",)},
+            ),
+            Field(
+                "operating.capex_rationale",
+                "업종 평균을 쓰는 사유와 자료 출처 (필수)",
+                "text",
+                help="자본적지출 = 매출 증가 × 유·무형자산 비중 + 감가상각비. "
+                "가이드는 직접 추정을 원칙으로 한다",
+                show={"operating.capex_method": ("industry_average",)},
             ),
             Field(
                 "operating.nwc_ratio",
@@ -1365,6 +1391,14 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
             set_path(draft, "discount_rate.buildup", None)
         elif isinstance(b, dict) and b.get("debt_spread") is not None:
             b["company_size"] = b.get("company_size")
+    if section.id == "operating":
+        op = draft.get("operating")
+        if isinstance(op, dict):
+            if op.get("capex_method") == "industry_average":
+                op["capex_ratio"] = 0.0  # 업종 평균 방식에서는 쓰지 않는다 (엔진이 거부)
+            else:
+                op.pop("asset_intensity", None)
+                op.pop("capex_rationale", None)
     if section.id == "conclusion":
         c = draft.get("conclusion")
         if isinstance(c, dict) and not any(
