@@ -149,9 +149,12 @@ def _neutralize_user_formulas(wb: Workbook, inp: ValuationInput, result: Valuati
         for row in ws.iter_rows():
             for cell in row:
                 value = cell.value
-                if cell.data_type == "f" and isinstance(value, str):
-                    if any(value.startswith(s.lstrip()) for s in risky):
-                        cell.data_type = "s"
+                if (
+                    cell.data_type == "f"
+                    and isinstance(value, str)
+                    and any(value.startswith(s.lstrip()) for s in risky)
+                ):
+                    cell.data_type = "s"
 
 
 # ---------------------------------------------------------------------------
