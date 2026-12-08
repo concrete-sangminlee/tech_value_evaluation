@@ -79,6 +79,19 @@ class SessionRow(Base):
     client: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
 
+class AuthFailureRow(Base):
+    """로그인·2단계 인증 실패 기록 (잠금 판단). 여러 워커·재시작에도 유지된다.
+
+    key: ``login:<아이디 해시>`` 또는 ``mfa:<아이디>``. 아이디 칸에 잘못 친 비밀번호가 남지
+    않도록 로그인 키는 해시만 쓴다.
+    """
+
+    __tablename__ = "auth_failures"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(128), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
 class ReferenceRow(Base):
     """설치된 기준표 (서명된 팩 또는 기관 보유). 같은 ID는 가장 최근에 설치한 표를 쓴다."""
 

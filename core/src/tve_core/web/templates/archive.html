@@ -4,7 +4,8 @@
 <p class="muted"><a href="/">← 프로젝트 목록</a></p>
 <h1>과거 평가 검색</h1>
 <p class="muted">볼 권한이 있는 평가만 검색합니다 (참여 평가자, 검토·승인·감사·관리 역할). 이전 평가의 가정을 참고할 때 쓰고, 값은 이번 평가의 근거로 다시 확인하세요.</p>
-<form method="get" action="/archive" class="card">
+<form method="post" action="/archive" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
   <div class="fields">
     <div class="field wide"><label>검색어 (평가명·보고서 문장)<input type="text" name="q" value="{{ query.text }}" maxlength="200"></label></div>
     <div class="field"><label>평가 목적

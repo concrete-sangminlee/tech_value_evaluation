@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import io
 import zipfile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _xml_escape
 
 from defusedxml import ElementTree as SafeET
 from tve_engine.models import ValuationInput, ValuationResult
 
 from .builder import evidence_numbers
-from .models import ReportDraft
+from .models import ReportDraft, strip_control
 from .placeholders import Resolver
 from .render import DRAFT_BANNER, FONT, render_text
 from .spec import ReportSpec
@@ -191,6 +191,11 @@ def _package_files(section: str, title: str) -> dict[str, str]:
         "Contents/header.xml": _header_xml(),
         "Contents/section0.xml": section,
     }
+
+
+def escape(text: str) -> str:
+    """XML 이스케이프 + XML에 넣을 수 없는 제어 문자 제거."""
+    return _xml_escape(strip_control(text))
 
 
 def render_hwpx(

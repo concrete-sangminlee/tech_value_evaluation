@@ -14,7 +14,7 @@ from tve_core.auth import Role
 from tve_core.service import ProjectService
 from tve_core.web.app import create_app
 
-from .test_workbench import PASSWORD, _login, service  # noqa: F401
+from .test_workbench import PASSWORD, _csrf, _login, service  # noqa: F401
 
 EXAMPLES = Path(__file__).parents[2] / "engine" / "examples"
 
@@ -86,5 +86,11 @@ def test_archive_page(service: ProjectService) -> None:  # noqa: F811
     _login(client, "kim")
     page = client.get("/archive").text
     assert "과거 평가 검색" in page and "결과" not in page
-    page = client.get("/archive", params={"q": "전해질", "from": "not-a-date"}).text
+    token = _csrf(client, "/archive")
+    page = client.post("/archive", data={"csrf": token, "q": "전해질", "from": ""}).text
     assert "결과 1건" in page and "고체전해질 담보" in page
+    # 검색어는 주소에 싣지 않는다 (GET 쿼리는 무시)
+    assert "결과" not in client.get("/archive", params={"q": "전해질"}).text
+    # 잘못된 날짜는 조용히 무시하지 않고 알린다
+    bad = client.post("/archive", data={"csrf": token, "q": "전해질", "from": "2026-13-01"})
+    assert bad.status_code == 303

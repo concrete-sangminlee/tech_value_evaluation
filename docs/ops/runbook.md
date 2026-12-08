@@ -35,7 +35,7 @@
 - 첫 관리자는 `tve-admin create-admin`으로만 만든다. 이후 계정은 관리자 화면에서 만든다.
 - **2단계 인증**: 관리자 역할은 필수(`TVE_MFA_REQUIRED_ROLES`, 기본 `admin`). 등록은 사용자가 "내 계정"에서 한다. 기기를 잃어버리면 복구 코드로 로그인하거나, 관리자가 "2단계 인증 초기화"를 누른다 (세션도 끊김).
 - **비밀번호**: 관리자가 만든 계정과 초기화한 계정은 첫 로그인 때 비밀번호를 바꿔야 한다. 만료는 `TVE_PASSWORD_MAX_DAYS`로 켠다.
-- **기관 통합 로그인(OIDC)**: `TVE_OIDC_ISSUER`, `TVE_OIDC_CLIENT_ID`, `TVE_OIDC_CLIENT_SECRET`, `TVE_OIDC_REDIRECT_URI`(예: `https://<주소>/login/sso/callback`). 계정은 관리자가 먼저 만들고, IdP의 사용자명(`TVE_OIDC_USERNAME_CLAIM`, 기본 `preferred_username`)이 아이디와 같아야 한다. 첫 로그인 때 IdP 식별자가 계정에 묶인다.
+- **기관 통합 로그인(OIDC)**: `TVE_OIDC_ISSUER`, `TVE_OIDC_CLIENT_ID`, `TVE_OIDC_CLIENT_SECRET`, `TVE_OIDC_REDIRECT_URI`(예: `https://<주소>/login/sso/callback`). 계정은 관리자가 먼저 만들고, 사용자 관리 화면에서 IdP 식별자(`발급자|sub`)를 계정에 연결한다. 연결되지 않은 사용자가 통합 로그인하면 로그인 화면에 그 식별자가 표시되므로 사용자에게 받아 연결하면 된다. 연결된 계정은 로컬 비밀번호로 로그인할 수 없다. 사용자명 클레임(`TVE_OIDC_USERNAME_CLAIM`, 기본 `preferred_username`)으로 첫 로그인 때 자동 연결하려면 `TVE_OIDC_AUTO_LINK=true`를 켠다. 이 값은 IdP에서 바뀔 수 있어, 켜더라도 검토·승인·감사·관리자 역할 계정은 자동 연결하지 않는다.
 - **기관 정보**(관리자 화면 "기관"): 기관명, 평가 자격(기술이전법 제35조 지정, 벤처기업법 시행령 제4조, 발명진흥법 제28조 등), 지정 번호, 유효기간. 현물출자 보고서는 자격이 없으면 QA 오류로 승인되지 않는다. 지정이 갱신·취소되면 바로 고친다 (변경은 감사 로그에 남는다).
 - 로그인 5회 연속 실패 시 15분 잠긴다 (프로세스 단위). 앱을 재시작하면 풀린다.
 - 로그인 세션은 서버에 저장한다. 유휴 60분, 최대 8시간 (`TVE_SESSION_IDLE_MINUTES`, `TVE_SESSION_MAX_HOURS`). 관리자 화면 "사용자"에서 로그인 중인 세션을 보고 사용자별로 끊을 수 있다. 명령: `tve-admin revoke-sessions <아이디>`.

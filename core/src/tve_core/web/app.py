@@ -50,6 +50,53 @@ class AccountActionRequired(Exception):
 
 
 ACCOUNT_PATHS = ("/account", "/logout", "/static/", "/healthz")
+PUBLIC_POSTS = frozenset({"/login", "/login/mfa", "/setup"})  # 로그인 전에 받는 POST
+MAX_REQUEST_BYTES = 110 * 1024 * 1024  # 업로드 한도(100MB) + 양식 여유
+
+
+class BodyLimit:
+    """요청 본문 크기 상한 (Content-Length가 없거나 속여도 읽는 동안 센다)."""
+
+    def __init__(self, app: Any, limit: int = MAX_REQUEST_BYTES) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope.get("headers") or []).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            await _too_large(send)
+            return
+        seen = 0
+
+        async def limited() -> Any:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.limit:
+                    raise HTTPException(413, "요청이 너무 큽니다")
+            return message
+
+        await self.app(scope, limited, send)
+
+
+async def _too_large(send: Any) -> None:
+    body = "요청이 너무 큽니다 (최대 100MB)".encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
 MFA_PENDING_SECONDS = 300
 
 
@@ -72,6 +119,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         session_cookie="tve_session",
         https_only=service.settings.secure_cookies,
     )
+    app.add_middleware(BodyLimit)
 
     @app.middleware("http")
     async def access_log(request: Request, call_next: Any) -> Response:
@@ -145,6 +193,11 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
 
     async def check_csrf(request: Request) -> None:
         expected = request.session.get("csrf")
+        # 본문을 읽기 전에 거른다: 세션·로그인이 없는 요청의 큰 본문을 해석하지 않는다
+        if not expected:
+            raise HTTPException(403, "CSRF 토큰이 올바르지 않습니다")
+        if not request.session.get("sid") and request.url.path not in PUBLIC_POSTS:
+            raise LoginRequired()
         provided = request.headers.get("x-csrf-token")
         if provided is None and request.headers.get("content-type", "").startswith(
             ("application/x-www-form-urlencoded", "multipart/form-data")
@@ -280,7 +333,9 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             if error:
                 raise SsoError(f"IdP 오류: {error}")
             claims = oidc.finish(code, state, pending)
-            user = service.sso_login(claims, oidc.config.username_claim)
+            user = service.sso_login(
+                claims, oidc.config.username_claim, auto_link=oidc.config.auto_link
+            )
         except (SsoError, AuthorizationError) as exc:
             service.audit.append("sso", "auth.sso_failed", None, {"reason": str(exc)[:200]})
             flash(request, f"통합 로그인 실패: {exc}", "error")
@@ -341,8 +396,8 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             "account.html",
             account=service.account(user),
             actions=service.account_actions(user),
-            enrollment=request.session.pop("mfa_enroll", None),
-            recovery=request.session.pop("mfa_recovery", None),
+            enrollment=service.mfa_pending(user),
+            recovery=None,
         )
 
     @app.post("/account/password")
@@ -362,17 +417,25 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     @app.post("/account/mfa/start")
     async def account_mfa_start(request: Request) -> Response:
         await check_csrf(request)
-        secret, uri = service.mfa_begin(user_of(request))
-        request.session["mfa_enroll"] = {"secret": secret, "uri": uri}
+        # 등록 중인 비밀값은 서버(DB, 암호화)에만 두고 쿠키에 싣지 않는다
+        service.mfa_begin(user_of(request))
         return RedirectResponse("/account#mfa", status_code=303)
 
     @app.post("/account/mfa/confirm")
     async def account_mfa_confirm(request: Request, code: str = Form()) -> Response:
         await check_csrf(request)
-        codes = service.mfa_confirm(user_of(request), code)
-        request.session["mfa_recovery"] = codes
+        user = user_of(request)
+        codes = service.mfa_confirm(user, code)
+        # 복구 코드는 이 응답에서 한 번만 보여 준다 (세션 쿠키에 저장하지 않음)
         flash(request, "2단계 인증을 켰습니다. 복구 코드를 안전한 곳에 보관하세요")
-        return RedirectResponse("/account#mfa", status_code=303)
+        return page(
+            request,
+            "account.html",
+            account=service.account(user),
+            actions=service.account_actions(user),
+            enrollment=None,
+            recovery=codes,
+        )
 
     @app.post("/admin/users/{username}/reset-password")
     async def admin_reset_password(
@@ -390,6 +453,20 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         await check_csrf(request)
         service.mfa_reset(user_of(request), username)
         flash(request, f"{username}의 2단계 인증을 초기화했습니다")
+        return RedirectResponse("/admin/users", status_code=303)
+
+    @app.post("/admin/users/{username}/sso")
+    async def admin_link_sso(request: Request, username: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        subject = str(form.get("subject") or "").strip() or None
+        service.link_sso(user_of(request), username, subject)
+        flash(
+            request,
+            f"{username}을(를) 통합 로그인 식별자에 연결했습니다 (로컬 비밀번호 로그인 막힘)"
+            if subject
+            else f"{username}의 통합 로그인 연결을 풀었습니다",
+        )
         return RedirectResponse("/admin/users", status_code=303)
 
     @app.get("/admin/users", response_class=HTMLResponse)
@@ -760,29 +837,27 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             target=target,
         )
 
-    @app.get("/archive", response_class=HTMLResponse)
-    async def archive_page(request: Request) -> Response:
+    async def _archive(request: Request, params: Any) -> Response:
         from ..archive import METHOD_LABELS, ArchiveQuery
 
         user = user_of(request)
-        params = request.query_params
 
         def opt(key: str) -> str | None:
-            value = params.get(key, "").strip()
+            value = str(params.get(key) or "").strip()
             return value[:64] or None
 
         def day(key: str) -> date | None:
             value = opt(key)
             try:
                 return date.fromisoformat(value) if value else None
-            except ValueError:
-                return None
+            except ValueError as exc:
+                raise ValueError(f"날짜 형식이 올바르지 않습니다: {value}") from exc
 
         searched = any(
             params.get(k) for k in ("q", "purpose", "method", "ipc", "industry", "from", "to")
         )
         query = ArchiveQuery(
-            text=params.get("q", "")[:200],
+            text=str(params.get("q") or "")[:200],
             purpose=opt("purpose"),
             method=opt("method"),
             ipc=opt("ipc"),
@@ -800,6 +875,16 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             methods=METHOD_LABELS,
             purposes=PURPOSES,
         )
+
+    @app.get("/archive", response_class=HTMLResponse)
+    async def archive_page(request: Request) -> Response:
+        # 검색어가 주소·서버 접근 로그·브라우저 기록에 남지 않도록 검색은 POST로만 받는다
+        return await _archive(request, {})
+
+    @app.post("/archive", response_class=HTMLResponse)
+    async def archive_search(request: Request) -> Response:
+        await check_csrf(request)
+        return await _archive(request, await request.form())
 
     @app.get("/projects/{pid}/history", response_class=HTMLResponse)
     async def history_page(request: Request, pid: str) -> Response:
@@ -835,9 +920,19 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         return back(pid, "#delete")
 
     @app.post("/projects/{pid}/delete")
-    async def delete_project(request: Request, pid: str, reason: str = Form("")) -> Response:
+    async def delete_project(
+        request: Request,
+        pid: str,
+        reason: str = Form(""),
+        confirm: str = Form(""),
+        include_revisions: str = Form(""),
+    ) -> Response:
         await check_csrf(request)
-        counts = service.delete_project(user_of(request), pid, reason)
+        if confirm.strip() != pid:
+            raise ValueError("삭제하려면 프로젝트 ID를 그대로 입력하세요")
+        counts = service.delete_project(
+            user_of(request), pid, reason, include_revisions=bool(include_revisions)
+        )
         flash(
             request,
             f"프로젝트를 삭제했습니다 (문서 {counts['documents']}건, 파일 {counts['blobs']}개)",

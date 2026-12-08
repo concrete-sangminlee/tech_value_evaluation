@@ -38,6 +38,7 @@ class OidcConfig(BaseModel):
     username_claim: str = "preferred_username"
     scopes: str = "openid profile email"
     label: str = "기관 통합 로그인"
+    auto_link: bool = False  # 첫 로그인 때 username_claim으로 계정 자동 연결 (기본 끔)
 
     @classmethod
     def from_env(cls) -> OidcConfig | None:
@@ -52,6 +53,7 @@ class OidcConfig(BaseModel):
             username_claim=env.get("TVE_OIDC_USERNAME_CLAIM", "preferred_username"),
             scopes=env.get("TVE_OIDC_SCOPES", "openid profile email"),
             label=env.get("TVE_OIDC_LABEL", "기관 통합 로그인"),
+            auto_link=env.get("TVE_OIDC_AUTO_LINK", "").lower() in ("1", "true", "yes"),
         )
 
 

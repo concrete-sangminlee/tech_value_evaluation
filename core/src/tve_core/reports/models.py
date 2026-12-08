@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 from tve_engine.models import AssumptionNote
@@ -23,6 +24,10 @@ class Sentence(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     origin: Origin = "ai"
     clause: str | None = Field(default=None, description="필수 문구 ID (예: usage_restriction)")
+    previous: list[str] = Field(
+        default_factory=list,
+        description="고치기 전 문장 (오래된 것부터, 보고서에는 나오지 않음). 무엇을 바꿨는지 추적",
+    )
 
 
 class TableBlock(BaseModel):
@@ -67,3 +72,27 @@ class ReportDraft(BaseModel):
 
     def sentences(self) -> list[tuple[SectionDraft, Sentence]]:
         return [(s, x) for s in self.sections for x in s.sentences]
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+M = TypeVar("M", bound=BaseModel)
+
+
+def strip_control(text: str) -> str:
+    """XML 문서(DOCX·HWPX)에 넣을 수 없는 제어 문자를 지운다 (탭·줄바꿈은 유지)."""
+    return _CONTROL.sub("", text)
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return strip_control(value)
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
+def clean_model(model: M) -> M:
+    """모델 안의 모든 문자열에서 제어 문자를 지운 사본."""
+    return type(model).model_validate(_clean(model.model_dump(mode="python")))
