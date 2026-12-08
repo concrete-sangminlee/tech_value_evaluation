@@ -14,6 +14,7 @@
 | [ROADMAP.md](ROADMAP.md) | 마일스톤별 완료 정의, 의사결정 체크포인트 |
 | [PHASE_C.md](PHASE_C.md) | 고도화 계획: 현황·공백 분석, 파일럿 준비 마일스톤(C1~C9) |
 | [PHASE_D.md](PHASE_D.md) | 방법론 확장(로열티공제법 모델 Ⅱ, rNPV, 원가접근법)과 기관 업무 지원 (D1~D4) |
+| [PHASE_E.md](PHASE_E.md) | 실무 투입 품질: 점검(엔진·보안·사용 흐름) 결과와 시정 계획 (E1~E4) |
 | [architecture/system.md](architecture/system.md) | 시스템 아키텍처: 평가 그래프, 에이전트, 엔진, 근거 모델 |
 | [architecture/security.md](architecture/security.md) | 보안 아키텍처: 데이터 등급, 배포 프로파일, 게이트웨이 정책 |
 | [domain/purposes.md](domain/purposes.md) | 평가 목적별 요건: IP 담보, 기술이전, 현물출자 |
