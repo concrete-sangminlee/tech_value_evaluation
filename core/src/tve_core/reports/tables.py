@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from tve_engine.models import TraceStep, ValuationInput, ValuationResult, VerificationStatus
 
@@ -138,25 +139,49 @@ def revenue_costs_table(inp: ValuationInput, result: ValuationResult) -> TableBl
     )
 
 
+UNAVAILABLE = "계산 불가"
+UNAVAILABLE_NOTE = (
+    "'계산 불가'는 해당 조건에서 할인율이 0 이하가 되거나 경제적 수명이 남지 않아 "
+    "가치를 구할 수 없는 경우이다."
+)
+
+
+def shift_text(parameter: str, kind: str, shift: float) -> str:
+    """민감도 변화폭 표기: 할인율 ±%p, 수명 ±년, 배수 ×."""
+    if kind == "multiplier":
+        return f"×{shift:g}"
+    if parameter == "economic_life":
+        return f"{shift:+g}년"
+    return f"{shift * 100:+.2f}%p"
+
+
+def _notes(*parts: str | None) -> str | None:
+    text = " ".join(p for p in parts if p)
+    return text or None
+
+
 def sensitivity_one_way(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     rows = []
     if result.sensitivity:
         for t in result.sensitivity.one_way:
             for p in t.points:
-                shift = f"{p.shift:+g}" if t.shift_kind == "delta" else f"×{p.shift:g}"
                 rows.append(
                     [
                         t.label,
-                        shift,
-                        money(p.tech_value) if p.tech_value is not None else "계산 불가",
+                        shift_text(t.parameter, t.shift_kind, p.shift),
+                        money(p.tech_value) if p.tech_value is not None else UNAVAILABLE,
                     ]
                 )
+    missing = any(r[-1] == UNAVAILABLE for r in rows)
     return TableBlock(
         id="sensitivity_one_way",
-        title="민감도 분석 (1차원)",
+        title=f"민감도 분석 (1차원, 단위: {inp.meta.currency_unit.value})",
         columns=["가정", "변화", "기술가치"],
         rows=rows,
-        note=None if rows else "민감도 분석을 실행하지 않았다.",
+        note=_notes(
+            None if rows else "민감도 분석을 실행하지 않았다.",
+            UNAVAILABLE_NOTE if missing else None,
+        ),
     )
 
 
@@ -172,14 +197,16 @@ def sensitivity_two_way(inp: ValuationInput, result: ValuationResult) -> TableBl
         )
     base = result.discount_rate.rate
     rows = [
-        [pct(base + d), *[money(v) if v is not None else "-" for v in row]]
+        [pct(base + d), *[money(v) if v is not None else UNAVAILABLE for v in row]]
         for d, row in zip(two.row_shifts, two.values, strict=True)
     ]
+    missing = any(UNAVAILABLE in r for r in rows)
     return TableBlock(
         id="sensitivity_two_way",
-        title="민감도 분석 (할인율 × 기술기여도)",
-        columns=["할인율 \\ 기여도 배수", *[f"×{m:g}" for m in two.column_shifts]],
+        title=f"민감도 분석 (할인율 × 기술기여도, 단위: {inp.meta.currency_unit.value})",
+        columns=["할인율 / 기여도 배수", *[f"×{m:g}" for m in two.column_shifts]],
         rows=rows,
+        note=UNAVAILABLE_NOTE if missing else None,
     )
 
 
@@ -222,6 +249,9 @@ def evidence_table(evidence: list[tuple[int, Evidence]]) -> TableBlock:
         columns=["번호", "출처 유형", "신뢰도", "출처", "위치·질의", "조회일", "인용"],
         rows=rows,
         source="evidence",
+        note=None
+        if rows
+        else "본문에서 인용한 근거 문서가 없다. 수치는 평가자 입력값과 위 기준표로 산출하였다.",
     )
 
 
@@ -274,13 +304,12 @@ def royalty_sensitivity_table(inp: ValuationInput, result: ValuationResult) -> T
     rows = []
     for s in result.royalty.sensitivity:
         for p in s.points:
-            shift = f"×{p.shift:g}" if s.shift_kind == "multiplier" else f"{p.shift:+.2%}"
             rows.append(
                 [
                     s.label,
-                    shift,
+                    shift_text(s.parameter, s.shift_kind, p.shift),
                     pct(p.parameter_value) if p.parameter_value is not None else "",
-                    money(p.tech_value) if p.tech_value is not None else "계산 불가",
+                    money(p.tech_value) if p.tech_value is not None else UNAVAILABLE,
                 ]
             )
     return TableBlock(
@@ -431,7 +460,9 @@ def in_kind_summary_table(inp: ValuationInput, result: ValuationResult) -> Table
         ["보수적 하한 ÷ 출자 가액", f"{ik.conservative_coverage:.2f}배"],
     ]
     if ik.price_per_share is not None:
-        rows.append(["주당 출자 가액", money(ik.price_per_share)])
+        # 주당 가액은 평가 단위(백만원 등)로 나타내면 0.0이 되므로 원 단위로 쓴다
+        won = ik.price_per_share * inp.meta.currency_unit.won_multiplier
+        rows.append(["주당 출자 가액", f"{won:,.0f}원"])
     return TableBlock(
         id="in_kind_summary",
         title=f"출자 가액과 평가액 비교 (단위: {inp.meta.currency_unit.value})",
@@ -446,22 +477,68 @@ def in_kind_checks_table(inp: ValuationInput, result: ValuationResult) -> TableB
     _require_in_kind(result)
     assert result.in_kind is not None
     label = {"error": "오류", "warning": "주의", "info": "참고"}
-    rows = [[label[c.severity], c.code, c.message] for c in result.in_kind.checks]
+    rows = [[label[c.severity], c.message] for c in result.in_kind.checks]
     if not rows:
-        rows = [["통과", "", "출자 가액이 보수적 하한 이내이며 필수 분석을 모두 갖췄습니다"]]
+        rows = [["통과", "출자 가액이 보수적 하한 이내이며 필수 분석을 모두 갖췄습니다"]]
     return TableBlock(
         id="in_kind_checks",
         title="과대평가 방지 점검",
-        columns=["판정", "코드", "내용"],
+        columns=["판정", "내용"],
         rows=rows,
         source="engine",
     )
 
 
+SCENARIO_LABELS = {
+    "discount_rate.rate": ("할인율", "pct"),
+    "discount_rate.buildup.tech_risk_premium": ("기술사업화 위험프리미엄", "pct"),
+    "discount_rate.buildup.tech_risk_scores": ("기술사업화 위험 평가 점수", "list"),
+    "economic_life.years": ("경제적 수명", "years"),
+    "economic_life.final_years": ("경제적 수명 (확정)", "years"),
+    "contribution.tech_share": ("기술의 비중", "pct"),
+    "contribution.tech_strength.value": ("개별기술강도", "pct"),
+    "contribution.industry_factor.value": ("산업기술요소", "pct"),
+    "revenue.values": ("추정 매출", "list"),
+    "revenue.growth_rates": ("매출 성장률", "pcts"),
+    "revenue.market_share": ("시장점유율", "pcts"),
+    "operating.cogs_ratio": ("매출원가율", "pcts"),
+    "operating.sga_ratio": ("판관비율", "pcts"),
+}
+
+
+def _flatten(prefix: str, value: Any) -> list[tuple[str, Any]]:
+    if isinstance(value, dict):
+        out: list[tuple[str, Any]] = []
+        for k, v in value.items():
+            out += _flatten(f"{prefix}.{k}" if prefix else k, v)
+        return out
+    return [(prefix, value)]
+
+
+def _scenario_value(kind: str, value: Any) -> str:
+    values = value if isinstance(value, list) else [value]
+    if kind in ("pct", "pcts") and all(isinstance(v, int | float) for v in values):
+        return ", ".join(pct(v) for v in values)
+    if kind == "years" and isinstance(value, int | float):
+        return f"{value:g}년"
+    return ", ".join(f"{v:g}" if isinstance(v, int | float) else str(v) for v in values)
+
+
+def scenario_changes(overrides: dict[str, Any]) -> str:
+    """시나리오가 실제로 바꾼 가정 (입력에서 자동으로 만든다: 설명 문구와 어긋나지 않게)."""
+    parts = []
+    for path, value in _flatten("", overrides):
+        label, kind = SCENARIO_LABELS.get(path, (path, "raw"))
+        parts.append(f"{label} {_scenario_value(kind, value)}")
+    return "; ".join(parts) or "기준과 같음"
+
+
 def scenarios_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    overrides = {sc.name: sc.overrides for sc in inp.scenarios}
     rows = [
         [
             sc.name,
+            scenario_changes(overrides.get(sc.name, {})),
             sc.description or "",
             money(sc.tech_value),
             f"{sc.economic_life:.2f}",
@@ -472,10 +549,11 @@ def scenarios_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     ]
     return TableBlock(
         id="scenarios",
-        title="시나리오 분석 (기술요소법)",
-        columns=["시나리오", "설명", "기술가치", "수명(년)", "할인율", "기술기여도"],
+        title=f"시나리오 분석 (기술요소법, 단위: {inp.meta.currency_unit.value})",
+        columns=["시나리오", "바꾼 가정", "설명", "기술가치", "수명(년)", "할인율", "기술기여도"],
         rows=rows,
         source="engine",
+        note=None if rows else "시나리오 분석을 하지 않았다.",
     )
 
 

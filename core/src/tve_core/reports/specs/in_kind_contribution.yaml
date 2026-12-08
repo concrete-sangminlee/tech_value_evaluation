@@ -13,14 +13,12 @@ clauses:
     본 보고서는 「{{m:name}}」의 현물출자 가액 산정을 위한 감정 목적으로 작성되었으며, 다른 목적으로
     사용하거나 제3자에게 제공할 수 없다.
   legal_basis: >-
-    본 평가는 {{m:institution_name}}({{m:qualifications}})이 수행하였으며, {{m:in_kind_basis}}에 따라
+    본 평가는 {{m:institution_name}}({{m:in_kind_qualification}})에서 수행하였으며, {{m:in_kind_basis}}에 따라
     공인된 감정인의 감정으로 본다.
   conservatism: >-
     현물출자 가액이 과대평가되지 않도록 복수의 평가 결과, 민감도 분석, 보수적 시나리오 중 가장 낮은
     값(보수적 하한)과 출자 가액을 비교하였다.
-  ai_notice: >-
-    본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로
-    산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다.
+  ai_notice: "{{m:ai_notice}}"  # 실제 AI 활용 여부에 따라 문구가 바뀐다
 
 conservatism:
   # 현물출자는 IP 담보보다 엄격하게 본다 [가설: 기관 기준으로 조정]

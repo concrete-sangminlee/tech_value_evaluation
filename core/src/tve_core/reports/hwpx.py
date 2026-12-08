@@ -17,7 +17,7 @@ from tve_engine.models import ValuationInput, ValuationResult
 from .builder import evidence_numbers
 from .models import ReportDraft, strip_control
 from .placeholders import Resolver
-from .render import DRAFT_BANNER, FONT, render_text
+from .render import DRAFT_BANNER, FONT, SIGNATURE_COLUMNS, cover_lines, render_text, signature_rows
 from .spec import ReportSpec
 
 MIMETYPE = "application/hwp+zip"
@@ -206,17 +206,14 @@ def render_hwpx(
     extra_meta: dict[str, str] | None = None,
 ) -> bytes:
     """DOCX와 같은 내용(제목·섹션·문장·표)을 HWPX로. 숫자는 여기서 자리표시자를 채운다."""
-    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
+    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta, draft=draft)
     numbers = evidence_numbers(draft)
     sec = _Section()
     if draft.status != "issued":
         sec.para(DRAFT_BANNER, CHAR_BOLD)
     sec.para(draft.title, CHAR_TITLE)
-    sec.para(f"평가 대상: {inp.meta.name}")
-    sec.para(
-        f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
-    )
-    sec.para(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
+    for line in cover_lines(draft, inp, extra_meta):
+        sec.para(line)
     for section in draft.sections:
         sec.para(section.title, CHAR_BOLD)
         if section.requires_evaluator and not section.approved:
@@ -230,6 +227,8 @@ def render_hwpx(
                 sec.table(table.columns, table.rows)
             if table.note:
                 sec.para(table.note)
+    sec.para("평가 확인", CHAR_BOLD)
+    sec.table(SIGNATURE_COLUMNS, signature_rows(draft))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:

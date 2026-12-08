@@ -56,7 +56,7 @@ from .policy import (
 )
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
-from .reports.models import strip_control
+from .reports.models import Signature, strip_control
 from .reports.qa import QaReport, Severity
 from .scanning import ClamdScanner, Scanner, describe, find_injection, find_pii, mask_pii
 from .security import DataClass
@@ -454,6 +454,35 @@ class ProjectView(BaseModel):
     revision: int = 1
 
 
+def _report_no(row: ProjectRow, issued_at: datetime) -> str:
+    """보고서 번호: 발행연도-프로젝트-판. 기관 번호 체계가 있으면 양식에서 바꾼다 [확인]."""
+    return f"TVE-{issued_at:%Y}-{row.id.removeprefix('prj_')[:6].upper()}-{row.revision or 1:02d}"
+
+
+def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> ReportDraft:
+    """보고서를 다시 만들 때 평가자가 쓰거나 고친 문장을 잃지 않는다.
+
+    평가자 손을 탄 섹션(직접 쓴 문장 또는 고친 문장이 있음)은 이전 문장을 그대로 쓴다. 숫자는
+    자리표시자라서 새 산정 결과로 다시 채워진다. 표는 새로 만든 것을 쓴다. 승인 표시는 같은
+    산정 결과로 다시 만들 때만 유지한다 (숫자가 바뀌면 다시 확인해야 한다).
+    """
+    before = {sec.id: sec for sec in old.sections}
+    sections = []
+    for sec in new.sections:
+        prev = before.get(sec.id)
+        touched = prev is not None and any(
+            x.origin == "evaluator" or x.previous for x in prev.sentences
+        )
+        update: dict[str, Any] = {}
+        if touched:
+            assert prev is not None
+            update["sentences"] = [x.model_copy() for x in prev.sentences]
+        if prev is not None and keep_approvals and prev.approved:
+            update["approved"] = True
+        sections.append(sec.model_copy(update=update) if update else sec)
+    return new.model_copy(update={"sections": sections})
+
+
 class ProjectService:
     def __init__(
         self,
@@ -839,6 +868,7 @@ class ProjectService:
                     "username": r.username,
                     "display_name": r.display_name,
                     "roles": [Role(x).label for x in r.roles],
+                    "role_values": list(r.roles),
                     "active": r.active,
                     "mfa": r.mfa_enabled,
                     "sso": bool(r.sso_subject),
@@ -846,6 +876,47 @@ class ProjectService:
                 }
                 for r in s.scalars(select(UserRow).order_by(UserRow.username))
             ]
+
+    def set_user_roles(self, by: User, username: str, roles: list[Role]) -> None:
+        """역할을 바꾼다. 마지막 활성 관리자의 관리자 역할은 뺄 수 없다."""
+        require(by, Role.ADMIN)
+        if not roles:
+            raise ValueError("역할을 하나 이상 고르세요")
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            before = list(row.roles)
+            new = [r.value for r in roles]
+            if Role.ADMIN.value in before and Role.ADMIN.value not in new:
+                self._keep_an_admin(s, username)
+            row.roles = new
+        self.revoke_sessions(by, username, "역할 변경")
+        self.audit.append(
+            by.actor, "user.roles", None, {"user": username, "before": before, "after": new}
+        )
+
+    def set_user_active(self, by: User, username: str, active: bool) -> None:
+        """계정을 비활성화(퇴사·휴직)하거나 되살린다. 기록은 지우지 않는다."""
+        require(by, Role.ADMIN)
+        if not active and username == by.username:
+            raise ValueError("자기 계정은 비활성화할 수 없습니다")
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            if not active and Role.ADMIN.value in row.roles:
+                self._keep_an_admin(s, username)
+            row.active = active
+        if not active:
+            self.revoke_sessions(by, username, "계정 비활성화")
+        self.audit.append(by.actor, "user.active", None, {"user": username, "active": active})
+
+    @staticmethod
+    def _keep_an_admin(s: Any, losing: str) -> None:
+        others = [
+            r
+            for r in s.scalars(select(UserRow).where(UserRow.active.is_(True)))
+            if r.username != losing and Role.ADMIN.value in r.roles
+        ]
+        if not others:
+            raise ValueError("활성 관리자가 한 명은 있어야 합니다")
 
     def account(self, user: User) -> dict[str, Any]:
         with self.db.session() as s:
@@ -1453,6 +1524,12 @@ class ProjectService:
         new_pid = "prj_" + secrets.token_hex(6)
         graph = ValuationGraph.for_purpose(source["purpose"])
         with self.db.session() as s, s.begin():
+            existing = s.scalars(select(ProjectRow.id).where(ProjectRow.revision_of == pid)).first()
+            if existing is not None:
+                # 같은 판에서 개정판이 갈라지면 어느 쪽이 최신인지 알 수 없다
+                raise StateError(
+                    f"이 판의 개정판({existing})이 이미 있습니다. 개정판에서 이어서 작업하세요"
+                )
             s.add(
                 ProjectRow(
                     id=new_pid,
@@ -1525,11 +1602,15 @@ class ProjectService:
         """보고서 자리표시자 {{m:...}}에 쓰는 기관 정보."""
         inst = self.institution()
         on = inp.meta.valuation_date
+        q = inst.in_kind_qualification(
+            on, venture_company=bool(inp.in_kind and inp.in_kind.venture_company)
+        )
         return {
             "institution_name": inst.name or "(기관명 미등록)",
             "institution_designation": inst.designation or "",
             "qualifications": ", ".join(q.label for q in inst.active(on)) or "(등록된 자격 없음)",
             "in_kind_basis": self.in_kind_basis(inp) or "",
+            "in_kind_qualification": q.label if q is not None else "(해당 자격 없음)",
         }
 
     # ------------------------------------------------------------------ 문서
@@ -2035,6 +2116,12 @@ class ProjectService:
             project_id=pid,
             report_id=f"rpt_{secrets.token_hex(4)}",
         )
+        previous = self.latest_report(user, pid)
+        if previous is not None:
+            with self.db.session() as s:
+                prev_row = s.get(ReportRow, previous[0])
+                same_valuation = prev_row is not None and prev_row.valuation_id == vid
+            draft = _carry_over(previous[1], draft, keep_approvals=same_valuation)
         qa = check_report(draft, spec, inp, result, extra_meta=self.report_meta(inp))
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
@@ -2229,6 +2316,9 @@ class ProjectService:
             row = self._row(s, user, pid)
             self._check_duties(row, user, "issued")
             draft.status = "issued"
+            draft.issued_at = now()
+            draft.report_no = _report_no(row, draft.issued_at)
+            draft.signatures = self._signatures(s, row, user, draft.issued_at)
             rep = _must(s.get(ReportRow, rid), "보고서")
             rep.draft = draft.model_dump(mode="json")
             self._graph_update(s, row, "issued", NodeStatus.DONE, user, draft.id)
@@ -2236,6 +2326,25 @@ class ProjectService:
             user.actor, "report.issue", pid, {"report_id": draft.id, "tech_value": draft.tech_value}
         )
         return draft
+
+    def _signatures(self, s: Any, row: ProjectRow, issuer: User, at: datetime) -> list[Signature]:
+        """보고서 서명란: 작성 평가자, 검토자, 승인·발행자 (단계 기록의 수행자)."""
+        graph = self._graph(row)
+
+        def person(role: str, username: str | None, when: datetime | None) -> Signature | None:
+            if not username:
+                return None
+            user_row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            name = user_row.display_name if user_row is not None else username
+            return Signature(role=role, name=name, username=username, at=when)
+
+        evaluators = [row.created_by] + [m for m in (row.members or []) if m != row.created_by]
+        out = [person("평가자", u, graph.state["valuation"].updated_at) for u in evaluators]
+        out.append(person("검토자", graph.state["review"].by, graph.state["review"].updated_at))
+        out.append(person("승인자", graph.state["approval"].by, graph.state["approval"].updated_at))
+        if issuer.username != graph.state["approval"].by:
+            out.append(person("발행자", issuer.username, at))
+        return [x for x in out if x is not None]
 
     # ------------------------------------------------------------------ 내보내기
 

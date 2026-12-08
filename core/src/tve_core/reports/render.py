@@ -4,26 +4,49 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from typing import Any
 
 from tve_engine.models import ValuationInput, ValuationResult
 
 from .builder import evidence_numbers
 from .models import ReportDraft, clean_model
-from .placeholders import PLACEHOLDER, Resolver, UnresolvedPlaceholderError
+from .placeholders import Resolver
 from .spec import ReportSpec
 
 FONT = "맑은 고딕"
 DRAFT_BANNER = "AI 활용 초안 — 평가자 검토 전 (외부 제출 금지)"
 
 
-def render_text(resolver: Resolver, text: str) -> str:
-    def one(m: object) -> str:
-        try:
-            return resolver.value(m.group(1), m.group(2))  # type: ignore[attr-defined]
-        except UnresolvedPlaceholderError:
-            return f"【미해결: {m.group(0)}】"  # type: ignore[attr-defined]
+def cover_lines(draft: ReportDraft, inp: ValuationInput, meta: dict[str, str] | None) -> list[str]:
+    """표지 정보 (DOCX·HWPX 공통)."""
+    lines = [f"평가 대상: {inp.meta.name}"]
+    institution = (meta or {}).get("institution_name")
+    if institution:
+        lines.append(f"평가기관: {institution}")
+    lines.append(
+        f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
+    )
+    if draft.status == "issued" and draft.issued_at is not None:
+        lines.append(f"보고서 번호: {draft.report_no}  ·  발행일: {draft.issued_at:%Y-%m-%d}")
+        lines.append(f"계산 엔진 {draft.engine_version}")
+    else:
+        lines.append(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
+    return lines
 
-    return PLACEHOLDER.sub(one, text)
+
+SIGNATURE_COLUMNS = ["구분", "성명", "일자", "서명"]
+
+
+def signature_rows(draft: ReportDraft) -> list[list[str]]:
+    """서명란. 발행 전에는 자리만 보여 준다."""
+    if draft.status == "issued" and draft.signatures:
+        return [[x.role, x.name, f"{x.at:%Y-%m-%d}" if x.at else "", ""] for x in draft.signatures]
+    return [[role, "(발행 시 기재)", "", ""] for role in ("평가자", "검토자", "승인자")]
+
+
+def render_text(resolver: Resolver, text: str) -> str:
+    """보고서용: 풀 수 없는 자리표시자는 표시만 하고 계속한다 (QA가 오류로 잡는다)."""
+    return resolver.resolve(text, on_missing=lambda raw: f"【미해결: {raw}】")
 
 
 def render_docx(
@@ -45,7 +68,7 @@ def render_docx(
     from docx.oxml.ns import qn
     from docx.shared import Pt
 
-    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
+    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta, draft=draft)
     numbers = evidence_numbers(draft)
     if template is not None:
         doc = docx.Document(io.BytesIO(template))
@@ -75,11 +98,10 @@ def render_docx(
             doc.add_paragraph().add_run(text).bold = True
 
     heading(draft.title, 0)
-    doc.add_paragraph(f"평가 대상: {inp.meta.name}")
-    doc.add_paragraph(
-        f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
-    )
-    doc.add_paragraph(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
+    for line in cover_lines(draft, inp, extra_meta):
+        doc.add_paragraph(line)
+    if template is None:
+        _page_numbers(doc)
 
     for section in draft.sections:
         heading(section.title, 1)
@@ -113,6 +135,35 @@ def render_docx(
             if table.note:
                 doc.add_paragraph(table.note)
 
+    heading("평가 확인", 1)
+    sig = doc.add_table(rows=1 + len(signature_rows(draft)), cols=len(SIGNATURE_COLUMNS))
+    with contextlib.suppress(KeyError, ValueError):
+        sig.style = "Table Grid"
+    for j, col in enumerate(SIGNATURE_COLUMNS):
+        sig.cell(0, j).text = col
+    for i, row in enumerate(signature_rows(draft), start=1):
+        for j, cell in enumerate(row):
+            sig.cell(i, j).text = cell
+
     out = Path(path)
     doc.save(str(out))
     return out
+
+
+def _page_numbers(doc: Any) -> None:
+    """꼬리말 가운데에 쪽 번호 (기관 양식을 쓰면 양식의 꼬리말을 따른다)."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    footer = doc.sections[0].footer
+    para = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+    para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "1"
+    run.append(text)
+    field.append(run)
+    para._p.append(field)

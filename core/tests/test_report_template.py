@@ -111,7 +111,6 @@ def test_revision_after_issue(svc: ProjectService) -> None:
         f"/projects/{pid}/revision",
         data={"csrf": _csrf(client, f"/projects/{pid}"), "reason": "재평가"},
     )
-    assert (
-        r.status_code == 303
-        and svc.project(kim, r.headers["location"].rsplit("/", 1)[-1]).revision == 2
-    )
+    # 같은 판에서 두 번째 개정판은 만들 수 없다: 원래 화면으로 돌아가 이유를 보여 준다
+    assert r.status_code == 303 and r.headers["location"] == f"/projects/{pid}"
+    assert len([p for p in svc.list_projects(kim) if p.revision_of == pid]) == 1

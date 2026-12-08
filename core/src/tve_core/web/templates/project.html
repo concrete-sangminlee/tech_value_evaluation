@@ -131,7 +131,12 @@
   <h2>가치 산정</h2>
   {% if valuation %}
   <table>
-    <tr><th>기술가치</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.tech_value) }} {{ valuation.meta.currency_unit.value }}</strong></td></tr>
+    {% set unit = valuation.meta.currency_unit.value %}
+    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% endif %}</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.concluded_value) }} {{ unit }}</strong></td></tr>
+    <tr><th>기술요소법</th><td class="num">{{ '{:,.1f}'.format(valuation.tech_value) }} {{ unit }}</td></tr>
+    {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ '{:,.1f}'.format(valuation.royalty.value) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ '{:,.1f}'.format(valuation.rnpv.value) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.cost %}<tr><th>원가접근법 (참고)</th><td class="num">{{ '{:,.1f}'.format(valuation.cost.value) }} {{ unit }}</td></tr>{% endif %}
     <tr><th>기술기여도</th><td class="num">{{ '{:.2%}'.format(valuation.contribution.value) }}</td></tr>
     <tr><th>할인율</th><td class="num">{{ '{:.2%}'.format(valuation.discount_rate.rate) }}</td></tr>
     <tr><th>경제적 수명</th><td class="num">{{ '{:.2f}'.format(valuation.economic_life.years) }}년</td></tr>

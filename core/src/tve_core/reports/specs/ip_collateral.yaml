@@ -15,9 +15,7 @@ clauses:
   validity: >-
     본 보고서의 평가 결과는 평가기준일({{m:valuation_date}})로부터 {{m:validity}} 동안 유효하며,
     이후에는 재평가가 필요하다.
-  ai_notice: >-
-    본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로
-    산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다.
+  ai_notice: "{{m:ai_notice}}"  # 실제 AI 활용 여부에 따라 문구가 바뀐다
 
 conservatism:
   max_revenue_cagr: 0.30
@@ -30,8 +28,8 @@ sections:
     kind: template
     template:
       - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
-      - text: "평가기준일은 {{m:valuation_date}}이며, 평가 방법은 소득접근법(기술요소법)이다."
-      - text: "평가 결과 대상 기술의 가치는 {{v:tech_value}}으로 산정되었다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 평가 방법은 {{v:methods_text}}이다."
+      - text: "평가 결과 대상 기술의 가치는 {{v:concluded_value}}으로 산정되었다."
       - text: "{{clause:usage_restriction}}"
         clause: usage_restriction
       - text: "{{clause:validity}}"
@@ -109,7 +107,7 @@ sections:
     kind: tables
     template:
       - text: "주요 가정의 변화에 따른 기술가치의 변동은 다음 표와 같다."
-    tables: [sensitivity_one_way, sensitivity_two_way]
+    tables: [sensitivity_one_way, sensitivity_two_way, scenarios]
 
   - id: opinion
     title: 종합 의견

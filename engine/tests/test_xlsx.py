@@ -259,3 +259,55 @@ def test_xlsx_user_text_is_never_a_formula(tmp_path: Path) -> None:
     assert any(
         c.data_type == "f" for row in wb[CALC].iter_rows() for c in row if c.value is not None
     )
+
+
+@pytest.mark.parametrize(
+    "example", ["tech_transfer_example.yaml", "in_kind_example.yaml", "ip_collateral_example.yaml"]
+)
+def test_xlsx_conclusion_and_in_kind_recalculate(example: str, tmp_path: Path) -> None:
+    """최종 평가액(복수 방법 결론)과 현물출자 비율도 엑셀 수식으로 재계산된다."""
+    from tve_engine.xlsx import IN_KIND, SUMMARY
+
+    inp = load_input(ENGINE_DIR / "examples" / example)
+    evaluation = evaluate_full(inp)
+    result = evaluation.result
+    path = export_xlsx(evaluation, tmp_path / "c.xlsx")
+    wb = load_workbook(path)
+    assert wb.calculation.fullCalcOnLoad
+    xl = ExcelCompiler(filename=str(path))
+    summary = wb[SUMMARY]
+    labels = {summary.cell(r, 1).value: r for r in range(1, summary.max_row + 1)}
+    text = " ".join(str(c.value) for row in summary.iter_rows() for c in row if c.value)
+    assert "ip_collateral" not in text and "kr-guide" not in text
+    if result.conclusion is not None:
+        row = labels["최종 평가액 (복수 방법 결론, 엑셀 재계산)"]
+        assert _close(xl.evaluate(f"{SUMMARY}!B{row}"), result.conclusion.value)
+    if result.in_kind is not None:
+        ik = result.in_kind
+        assert _close(xl.evaluate(f"{IN_KIND}!B4"), ik.concluded_value)
+        assert _close(xl.evaluate(f"{IN_KIND}!B7"), ik.coverage)
+
+
+def test_xlsx_weighted_conclusion_follows_method_cells(tmp_path: Path) -> None:
+    from tve_engine.xlsx import SUMMARY
+
+    data = load_input(ENGINE_DIR / "examples" / "tech_transfer_example.yaml").model_dump(
+        mode="json"
+    )
+    data["conclusion"] = {
+        "method": "weighted",
+        "weights": {"기술요소법": 1, "로열티공제법": 3},
+        "external": [{"method": "거래사례비교법", "value": 50.0, "weight": 1}],
+        "rationale": "가중평균",
+    }
+    evaluation = evaluate_full(ValuationInput.model_validate(data))
+    path = export_xlsx(evaluation, tmp_path / "w.xlsx")
+    summary = load_workbook(path)[SUMMARY]
+    row = next(
+        r
+        for r in range(1, summary.max_row + 1)
+        if summary.cell(r, 1).value == "최종 평가액 (복수 방법 결론, 엑셀 재계산)"
+    )
+    xl = ExcelCompiler(filename=str(path))
+    assert evaluation.result.conclusion is not None
+    assert _close(xl.evaluate(f"{SUMMARY}!B{row}"), evaluation.result.conclusion.value)

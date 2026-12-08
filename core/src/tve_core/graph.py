@@ -125,15 +125,8 @@ class ValuationGraph:
         return [n for n in self.order if n in seen]
 
     def ready(self, node: str) -> bool:
-        """의존 단계가 모두 끝났는가 (선택 단계는 대기여도 통과)."""
-        for d in self.specs[node].depends_on:
-            st = self.state[d].status
-            if st in (NodeStatus.DONE, NodeStatus.CONFIRMED):
-                continue
-            if d in OPTIONAL and st == NodeStatus.PENDING:
-                continue
-            return False
-        return True
+        """의존 단계가 모두 끝났는가 (선택 단계는 대기·실패여도 통과)."""
+        return all(self._ok(d) for d in self.specs[node].depends_on)
 
     def _set(self, node: str, status: NodeStatus, by: str | None, note: str | None) -> None:
         self.state[node] = NodeState(status=status, updated_at=datetime.now(UTC), by=by, note=note)
@@ -158,8 +151,9 @@ class ValuationGraph:
 
     def _ok(self, d: str) -> bool:
         st = self.state[d].status
+        # 선택 단계(AI 분석)가 실패해도 평가자가 직접 입력해 진행할 수 있어야 한다
         return st in (NodeStatus.DONE, NodeStatus.CONFIRMED) or (
-            d in OPTIONAL and st == NodeStatus.PENDING
+            d in OPTIONAL and st in (NodeStatus.PENDING, NodeStatus.FAILED)
         )
 
     def invalidate_downstream(self, node: str) -> list[str]:

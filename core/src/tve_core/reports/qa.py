@@ -91,7 +91,7 @@ def check_report(
     qa = QaReport()
     add = qa.add
 
-    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta)
+    resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta, draft=draft)
 
     # 1. 입력·결과가 초안 이후 바뀌었는지
     if draft.input_hash != input_hash(inp):

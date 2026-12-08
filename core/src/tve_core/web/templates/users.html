@@ -20,7 +20,18 @@
           {% if u.sso %}<button class="secondary">통합 로그인 연결 풀기</button>
           {% else %}<input name="subject" placeholder="발급자|sub" required maxlength="255" style="width:170px;display:inline-block" aria-label="{{ u.username }} 통합 로그인 식별자">
           <button class="secondary">통합 로그인 연결</button>{% endif %}</form>
-      {% endif %}</td></tr>
+      {% endif %}
+        <details><summary>역할·상태</summary>
+        <form class="inline" method="post" action="/admin/users/{{ u.username }}/roles">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {% for r in roles %}<label style="margin-right:8px"><input type="checkbox" name="roles" value="{{ r.value }}" {% if r.value in u.role_values %}checked{% endif %}> {{ r.label }}</label>{% endfor %}
+          <button class="secondary">역할 저장</button></form>
+        <form class="inline" method="post" action="/admin/users/{{ u.username }}/active">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="active" value="{{ '0' if u.active else '1' }}">
+          <button class="secondary">{{ '비활성화' if u.active else '다시 활성화' }}</button></form>
+        </details></td></tr>
+    {% else %}<tr><td colspan="6" class="muted">없음</td></tr>
     {% endfor %}
   </table>
 </section>
