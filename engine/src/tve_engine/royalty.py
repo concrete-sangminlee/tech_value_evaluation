@@ -267,7 +267,7 @@ def royalty_rows(
     rows = []
     for period, rev in zip(periods, revenue, strict=True):
         royalty = rev * rate * period.length
-        tax_amount = tax.tax(royalty)
+        tax_amount = tax.period_tax(royalty, period.length)
         after_tax = royalty - tax_amount
         factor = (1 + discount_rate) ** -period.timing
         rows.append(

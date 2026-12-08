@@ -110,7 +110,7 @@
 | 묶음 | 상태 | PR |
 |---|---|---|
 | E0 계획·문서 정리 | 이 문서. 보안 문서의 보존 기한·서버 세션·SSO 상태를 실제와 맞춤 | concrete-sangminlee/tech_value_evaluation#23 |
-| E1 보안 시정 | 완료: S1~S14 전부. 공격 재현 테스트 `core/tests/test_e1_security.py`(SQLite·PostgreSQL), DB 마이그레이션 0007(로그인 실패 기록), 관리자 화면 통합 로그인 연결, 보안 설계서·점검표 갱신 | 이 PR |
-| E2 계산 정확성 | 예정 | |
+| E1 보안 시정 | 완료: S1~S14 전부. 공격 재현 테스트 `core/tests/test_e1_security.py`(SQLite·PostgreSQL), DB 마이그레이션 0007(로그인 실패 기록), 관리자 화면 통합 로그인 연결, 보안 설계서·점검표 갱신 | #24 |
+| E2 계산 정확성 | 완료: V1~V13 전부. 회귀 테스트 `engine/tests/test_e2_correctness.py`, 엑셀 동치성 사례 3개 추가(연중 기준일·법적 상한·1년 미만 누진세), 예시 입력의 쓰이지 않는 평가 점수 제거, 방법론 문서 §2 보정표 | 이 PR |
 | E3 사용 흐름·보고서 품질 | 예정 | |
 | E4 원문 산식 보강·문서 정리 | 예정 | |

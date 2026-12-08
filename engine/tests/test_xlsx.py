@@ -12,7 +12,7 @@ from pycel import ExcelCompiler
 from tve_engine import ValuationInput, evaluate_full, load_input
 from tve_engine.xlsx import CALC, COST, FIRST_PERIOD_COL, RNPV, ROYALTY, export_xlsx
 
-from .conftest import EXAMPLE, GOLDEN_DIR, make_input
+from .conftest import ENGINE_DIR, EXAMPLE, GOLDEN_DIR, make_input
 from .test_golden import _load
 
 CASES: list[tuple[str, ValuationInput]] = [("example", load_input(EXAMPLE))]
@@ -77,7 +77,37 @@ CASES += [
             }
         ),
     ),
+    # Phase E2: 연중 평가기준일, 법적 상한 반올림, 기중 할인 투자액 회수
+    (
+        "mid_year_valuation_date",
+        make_input(
+            {"meta": {"valuation_date": "2027-06-30"}, "discounting": {"convention": "mid_year"}}
+        ),
+    ),
+    (
+        "legal_cap_round",
+        make_input(
+            {
+                "economic_life": {"years": 5, "legal_remaining_years": 3.5},
+                "revenue": {"values": [1000] * 5},
+                "operating": {"capex_ratio": 0.1},
+            }
+        ),
+    ),
 ]
+
+
+def _transfer_partial() -> ValuationInput:
+    # 로열티공제법 + 누진세율 + 1년 미만 마지막 기간 (V11)
+    data = load_input(ENGINE_DIR / "examples" / "tech_transfer_example.yaml").model_dump(
+        mode="json"
+    )
+    data["economic_life"]["rounding"] = "prorate"
+    data["economic_life"]["legal_remaining_years"] = 4.5
+    return ValuationInput.model_validate(data)
+
+
+CASES.append(("transfer_partial_period", _transfer_partial()))
 
 ROW_FIELDS = [
     "revenue",

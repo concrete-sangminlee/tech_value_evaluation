@@ -194,6 +194,14 @@ def _write_inputs(
     refs["mid_year"] = kv.put(
         "기중 할인 여부 (1=기중, 0=기말)", 1 if inp.discounting.convention == "mid_year" else 0
     )
+    refs["offset"] = kv.put(
+        "평가기준일 → 첫 추정연도 시작",
+        inp.meta.discount_offset,
+        unit="년",
+        fmt=FMT_YEARS,
+        note="연말 기준일이면 0. 할인 시점에 더한다",
+    )
+    refs["rounding"] = life.rounding
 
     kv.section("기술기여도")
     industry = inp.contribution.industry_factor
@@ -392,7 +400,7 @@ def _write_calc(
     periods = resolved.periods
     n = len(periods)
     cols = [FIRST_PERIOD_COL + i for i in range(n)]
-    prorate = inp.economic_life.rounding == "prorate"
+    rounding = refs["rounding"]
 
     header = 3
     ws.cell(header, 1, "항목").font = HEADER_FONT
@@ -424,19 +432,20 @@ def _write_calc(
         ("business_pv", "사업 현금흐름 현재가치", unit, FMT_MONEY),
         ("tech_pv", "기술 현금흐름 현재가치", unit, FMT_MONEY),
     ]
-    for offset, (key, label, u, _) in enumerate(order, start=1):
-        rows[key] = header + offset
+    for k, (key, label, u, _) in enumerate(order, start=1):
+        rows[key] = header + k
         ws.cell(rows[key], 1, label)
         ws.cell(rows[key], 2, u)
 
     def c(key: str, i: int) -> str:
         return local(cols[i], rows[key])
 
-    life, mid, rate, contribution = (
+    life, mid, rate, contribution, offset = (
         refs["life"],
         refs["mid_year"],
         refs["rate"],
         refs["contribution"],
+        refs["offset"],
     )
     tax_spec = refs["tax"]
     assert isinstance(tax_spec, tuple)
@@ -444,8 +453,15 @@ def _write_calc(
     for i, p in enumerate(periods):
         formulas: dict[str, str | float] = {}
         formulas["start"] = p.start
-        formulas["length"] = f"=MAX(0,MIN(1,{life}-{c('start', i)}))" if prorate else 1.0
-        formulas["timing"] = f"={c('start', i)}+{c('length', i)}*IF({mid}=1,0.5,1)"
+        # 수명 칸을 바꾸면 기간 길이가 따라 바뀐다 (처리 방식별: 비례·반올림·내림).
+        # 열 개수는 엔진이 확정한 기간 수로 고정이라, 수명을 늘려도 열이 생기지는 않는다
+        horizon = {
+            "prorate": f"{life}",
+            "round": f"ROUND({life},0)",
+            "floor": f"ROUNDDOWN({life}+0.000000001,0)",
+        }[str(rounding)]
+        formulas["length"] = f"=MAX(0,MIN(1,{horizon}-{c('start', i)}))"
+        formulas["timing"] = f"={offset}+{c('start', i)}+{c('length', i)}*IF({mid}=1,0.5,1)"
         formulas["revenue"] = f"={per_year['revenue'][i]}"
         formulas["cogs"] = f"={c('revenue', i)}*{per_year['cogs'][i]}"
         formulas["sga"] = f"={c('revenue', i)}*{per_year['sga'][i]}"
@@ -479,8 +495,12 @@ def _write_calc(
         formulas["contribution"] = f"={contribution}"
         formulas["tech_fcf"] = f"={c('fcf_period', i)}*{c('contribution', i)}"
         formulas["discount_factor"] = f"=1/(1+{rate})^{c('timing', i)}"
-        formulas["business_pv"] = f"={c('fcf_period', i)}*{c('discount_factor', i)}"
-        formulas["tech_pv"] = f"={c('tech_fcf', i)}*{c('discount_factor', i)}"
+        # 투자액 회수는 기간 말 시점으로 할인한다 (기중 할인에서도)
+        formulas["business_pv"] = (
+            f"=({c('fcf_period', i)}-{c('recovery', i)})*{c('discount_factor', i)}"
+            f"+{c('recovery', i)}/(1+{rate})^({offset}+{c('start', i)}+{c('length', i)})"
+        )
+        formulas["tech_pv"] = f"={c('business_pv', i)}*{c('contribution', i)}"
         for key, _, _, fmt in order:
             cell = ws.cell(rows[key], cols[i], formulas[key])
             cell.number_format = fmt
@@ -583,7 +603,7 @@ def _write_royalty(
         formulas = {
             "revenue": f"={calc_ref('revenue')}",
             "royalty": f"={here('revenue')}*{final}*{calc_ref('length')}",
-            "tax": _tax_formula(tax_spec, here("royalty")),
+            "tax": _period_tax_formula(tax_spec, here("royalty"), calc_ref("length")),
             "after_tax": f"={here('royalty')}-{here('tax')}",
             "discount_factor": f"={calc_ref('discount_factor')}",
             "pv": f"={here('after_tax')}*{here('discount_factor')}",
@@ -699,7 +719,7 @@ def _write_rnpv(
                     "revenue": f"={calc_ref('revenue')}",
                     "running": f"={here('revenue')}*{rate_cell}*{calc_ref('length')}",
                     "pre_tax": f"={here('running')}+{here('front')}-{here('cost')}",
-                    "tax": _tax_formula(tax_spec, here("pre_tax")),
+                    "tax": _period_tax_formula(tax_spec, here("pre_tax"), calc_ref("length")),
                     "cash": f"={here('pre_tax')}-{here('tax')}",
                     "discount_factor": f"={calc_ref('discount_factor')}",
                     "pv": f"={here('cash')}*{here('discount_factor')}",
@@ -819,6 +839,12 @@ def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
         top = ebit if upper is None else f"MIN({ebit},{upper})"
         parts.append(f"{rate}*MAX(0,{top}-{lower})")
     return f"=({'+'.join(parts)})*{multiplier}"
+
+
+def _period_tax_formula(spec: tuple[object, ...], amount: str, length: str) -> str:
+    """연간 금액으로 세율 구간을 정하고 기간 비율을 곱한다 (엔진 ``TaxSchedule.period_tax``)."""
+    annual = f"IF({length}>0,{amount}/{length},0)"
+    return f"=({_tax_formula(spec, annual)[1:]})*{length}"
 
 
 # ---------------------------------------------------------------------------

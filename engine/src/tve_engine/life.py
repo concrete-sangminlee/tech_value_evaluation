@@ -9,6 +9,7 @@ from .models import EconomicLifeInput, LifeResult, Period, TctBasis
 from .trace import Recorder
 
 EPS = 1e-9
+MAX_LIFE_YEARS = 50
 
 Convention = Literal["end_of_year", "mid_year"]
 Rounding = Literal["prorate", "floor", "round"]
@@ -43,7 +44,11 @@ def tct_adjusted_life(
 
 
 def build_periods(
-    life_years: float, rounding: Rounding, start_year: int, convention: Convention
+    life_years: float,
+    rounding: Rounding,
+    start_year: int,
+    convention: Convention,
+    offset: float = 0.0,
 ) -> list[Period]:
     if rounding == "floor":
         lengths = [1.0] * math.floor(life_years + EPS)
@@ -59,9 +64,16 @@ def build_periods(
     periods: list[Period] = []
     start = 0.0
     for index, length in enumerate(lengths):
-        timing = start + (length / 2 if convention == "mid_year" else length)
+        timing = offset + start + (length / 2 if convention == "mid_year" else length)
         periods.append(
-            Period(index=index, year=start_year + index, start=start, length=length, timing=timing)
+            Period(
+                index=index,
+                year=start_year + index,
+                start=start,
+                length=length,
+                timing=timing,
+                offset=offset,
+            )
         )
         start += length
     return periods
@@ -133,8 +145,14 @@ def resolve_life(
     rec: Recorder,
     *,
     override_years: float | None = None,
+    offset: float = 0.0,
 ) -> LifeResult:
     computed = computed_life(inp, rec)
+    if not 0 < computed <= MAX_LIFE_YEARS:
+        raise ValueError(
+            f"계산된 경제적 수명 {computed:.2f}년이 허용 범위(0~{MAX_LIFE_YEARS}년)를 벗어납니다. "
+            "TCT·영향요인 입력을 확인하세요"
+        )
     if override_years is not None:
         final, evaluator_override = override_years, False
     elif inp.final_years is not None:
@@ -157,6 +175,7 @@ def resolve_life(
 
     legal = inp.legal_remaining_years
     lead = inp.commercialization_lead_years
+    capped = False
     if legal is not None and inp.term_extension_years is not None:
         # 의약품: (준비기간 + 수명)을 (법적 잔존기간 + 존속기간 연장)으로 제한 (pp.160~161)
         rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
@@ -175,6 +194,7 @@ def resolve_life(
                 f"{cap:.2f}년을 넘어 현금흐름 추정기간을 {cap:.2f}년으로 줄입니다"
             )
             final = cap - lead
+            capped = True
             if final <= 0:
                 raise ValueError("사업화 준비기간이 유효 존속기간보다 깁니다")
     elif legal is not None:
@@ -185,6 +205,14 @@ def resolve_life(
                 "잔존기간을 적용합니다"
             )
             final = legal
+            capped = True
+        if lead and final + lead > legal + EPS:
+            # 가이드 5단계(p.70): 준비기간은 법적 상한을 적용한 수명 뒤에 더한다. 값은 그대로 둔다
+            rec.warn(
+                f"사업화 준비기간 {lead:g}년 + 경제적 수명 {final:.2f}년이 법적 잔존기간 "
+                f"{legal:.2f}년을 넘습니다 (가이드 5단계 방식). 특허 만료 뒤 현금흐름이 "
+                "포함되는지 확인하세요"
+            )
     rec.step(
         "life.final",
         "경제적 수명 (확정)",
@@ -204,13 +232,23 @@ def resolve_life(
             note="현금흐름 추정기간 = 사업화 준비기간 + 경제적 수명 "
             "(준비기간 매출은 입력값 그대로)",
         )
-    periods = build_periods(final + lead, inp.rounding, start_year, convention)
+    rounding: Rounding = inp.rounding
+    horizon = final + lead
+    if capped and rounding == "round" and math.floor(horizon + 0.5) > horizon + EPS:
+        # 반올림하면 법적 상한을 넘는다 (예: 잔존 3.5년 → 4년치). 만료일까지만 비례 반영한다
+        rec.warn(
+            f"법적 상한이 걸린 수명 {final:.2f}년을 반올림하면 상한을 넘어, 마지막 해를 "
+            f"{horizon - math.floor(horizon):.2f}년만 반영합니다 (비례 배분)"
+        )
+        rounding = "prorate"
+        rec.assume("life.prorate")
+    periods = build_periods(horizon, rounding, start_year, convention, offset)
     return LifeResult(
         years=final,
         lead_years=lead,
         computed_years=computed,
         evaluator_override=evaluator_override,
         method=inp.method,
-        rounding=inp.rounding,
+        rounding=rounding,
         periods=periods,
     )

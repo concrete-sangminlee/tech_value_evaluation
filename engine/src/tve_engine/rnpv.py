@@ -127,7 +127,7 @@ def evaluate_rnpv(
         for i, (period, rev, (stage, p)) in enumerate(zip(periods, revenue, schedule, strict=True)):
             running = rev * rate * period.length
             pre_tax = running + fronts[i] - costs[i]
-            tax_amount = tax.tax(pre_tax)
+            tax_amount = tax.period_tax(pre_tax, period.length)
             cash = pre_tax - tax_amount
             factor = (1 + discount_rate) ** -period.timing
             pv = cash * factor

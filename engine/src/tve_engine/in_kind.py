@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from .models import (
@@ -24,6 +25,10 @@ def _conservative(result: ValuationResult) -> tuple[float, str]:
     candidates.append((result.tech_value, "기술요소법"))
     if result.royalty is not None:
         candidates.append((result.royalty.value, "로열티공제법"))
+    if result.rnpv is not None:
+        candidates.append((result.rnpv.value, "rNPV"))
+    if result.cost is not None:
+        candidates.append((result.cost.value, "원가접근법"))
     if result.conclusion is not None:
         candidates += [(o.value, o.method) for o in result.conclusion.outcomes]
     if result.sensitivity is not None:
@@ -55,7 +60,9 @@ def check_in_kind(inp: ValuationInput, result: ValuationResult) -> InKindResult:
     conservative, basis = _conservative(result)
     unit = inp.meta.currency_unit.value
 
-    if amount > value:
+    if not (math.isfinite(value) and math.isfinite(conservative)):
+        add("IK_NOT_FINITE", "error", "평가액이 숫자가 아닙니다 (입력값을 확인하세요)")
+    elif amount > value:
         add(
             "IK_OVER_VALUE",
             "error",
