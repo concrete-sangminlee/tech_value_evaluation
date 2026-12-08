@@ -8,12 +8,13 @@
   <h2>실행 #{{ h.id }} · {{ h.at.strftime('%Y-%m-%d %H:%M') }} · {{ h.by }}</h2>
   <p>기술요소법 {{ '{:,.1f}'.format(h.tech_value) }}{% if h.concluded_value != h.tech_value %} · 최종 평가액 <strong>{{ '{:,.1f}'.format(h.concluded_value) }}</strong>{% endif %}</p>
   {% if h.changes %}
+  <p class="muted">{{ h.baseline }} 대비 바뀐 입력</p>
   <table>
     <tr><th>입력 항목</th><th>이전</th><th>이번</th></tr>
     {% for c in h.changes %}<tr><td>{{ c.path }}</td><td class="muted">{{ c.before if c.before is not none else '—' }}</td><td>{{ c.after if c.after is not none else '—' }}</td></tr>{% endfor %}
   </table>
-  {% elif not loop.last %}<p class="muted">직전 실행과 입력이 같습니다.</p>
-  {% else %}<p class="muted">첫 실행</p>{% endif %}
+  {% elif not h.first %}<p class="muted">{{ h.baseline }}과 입력이 같습니다.</p>
+  {% else %}<p class="muted">첫 실행 (비교할 이전 산정이 없습니다)</p>{% endif %}
 </section>
 {% else %}
 <p class="muted">아직 가치 산정을 실행하지 않았습니다.</p>

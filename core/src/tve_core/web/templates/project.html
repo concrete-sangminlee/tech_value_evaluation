@@ -25,11 +25,13 @@
 <section class="card" id="documents">
   <h2>자료함 ({{ documents | length }})</h2>
   <table>
-    <tr><th>파일</th><th>유형</th><th>등급</th><th>경고</th></tr>
+    <tr><th>파일</th><th>유형</th><th>등급</th><th>경고</th><th></th></tr>
     {% for d in documents %}
-    <tr><td>{{ d.filename }}</td><td>{{ d.doc_type.label }}</td><td>{{ d.data_class.value }} {{ d.data_class.label }}</td>
-      <td class="muted">{{ d.warnings | join(' / ') }}</td></tr>
-    {% else %}<tr><td colspan="4" class="muted">문서가 없습니다</td></tr>{% endfor %}
+    <tr><td><a href="/projects/{{ project.id }}/documents/{{ d.id }}">{{ d.filename }}</a></td><td>{{ d.doc_type.label }}</td><td>{{ d.data_class.value }} {{ d.data_class.label }}</td>
+      <td class="muted">{{ d.warnings | join(' / ') }}</td>
+      <td><a href="/projects/{{ project.id }}/documents/{{ d.id }}/file">원본</a>
+        {% if not locked and user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/documents/{{ d.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">지우기</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">문서가 없습니다</td></tr>{% endfor %}
   </table>
   {% if not locked %}
   <form method="post" action="/projects/{{ project.id }}/documents" enctype="multipart/form-data" style="margin-top:10px">
@@ -157,9 +159,19 @@
      · <a href="/projects/{{ project.id }}/report">보고서 보기·편집</a> · <a href="/projects/{{ project.id }}/report.docx">DOCX</a>
      · <a href="/projects/{{ project.id }}/report.hwpx" title="구조 검증만 한 시험 기능입니다. 공식 제출본은 DOCX를 쓰세요">HWPX (시험용)</a></p>
   {% endif %}
-  <form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>
-  <form class="inline" method="post" action="/projects/{{ project.id }}/gates/review"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>검토 승인 (검토자)</button></form>
-  <form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>
+  {% for c in review_comments %}
+  <p class="issue-warning">{{ c.at[:16].replace('T', ' ') }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
+  {% endfor %}
+  {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>{% endif %}
+  {% if user.has('reviewer') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/review"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>검토 승인 (검토자)</button></form>{% endif %}
+  {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
+  {% if (user.has('reviewer') or user.has('approver')) and not locked and report %}
+  <form method="post" action="/projects/{{ project.id }}/return">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>반려 사유 (평가자에게 전달) <input type="text" name="comment" required maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label>
+    <button class="secondary">평가자에게 반려</button>
+  </form>
+  {% endif %}
   {% if locked %}
   <form method="post" action="/projects/{{ project.id }}/revision" style="margin-top:10px">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -167,7 +179,7 @@
     <button class="secondary">개정판 만들기</button>
   </form>
   {% endif %}
-  <form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>
+  {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>{% endif %}
 </section>
 
 {% if user.has('admin') %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>감사 기록</h1>
+<section class="card">
+  {% if verification.ok %}
+  <p>해시 체인 검증: <strong>정상</strong> ({{ verification.checked }}건 확인)</p>
+  {% else %}
+  <p class="issue-error">해시 체인 검증 실패: {{ verification.broken_at }}번 기록 ({{ verification.reason }}). 보안 담당자에게 알리세요.</p>
+  {% endif %}
+  <form method="get" action="/audit">
+    <label>프로젝트 ID <input name="project" value="{{ filters.project }}" placeholder="prj_…"></label>
+    <label>사용자 <input name="actor" value="{{ filters.actor }}" placeholder="아이디 일부"></label>
+    <label>작업 <select name="action">
+      <option value="">전체</option>
+      {% for key, label in labels.items() %}<option value="{{ key }}" {% if filters.action == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <button>찾기</button>
+  </form>
+  <p class="muted">최근 기록부터 최대 500건. 내용은 해시·개수만 남기는 항목이 있습니다 (보고서 문장, 반려 사유 등).</p>
+  <table>
+    <tr><th>번호</th><th>시각 (UTC)</th><th>사용자</th><th>작업</th><th>대상</th><th>내용</th></tr>
+    {% for e in events %}
+    <tr><td>{{ e.seq }}</td><td>{{ e.at.strftime('%Y-%m-%d %H:%M:%S') }}</td><td>{{ e.actor }}</td>
+      <td>{{ labels.get(e.action, e.action) }}</td>
+      <td>{% if e.subject and e.subject.startswith('prj_') %}<a href="/projects/{{ e.subject }}">{{ e.subject }}</a>{% else %}{{ e.subject or '' }}{% endif %}</td>
+      <td class="muted">{% for k, v in e.data.items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted">기록이 없습니다</td></tr>{% endfor %}
+  </table>
+</section>
+{% endblock %}

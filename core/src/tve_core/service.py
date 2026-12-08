@@ -18,7 +18,7 @@ import time
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, select
@@ -33,6 +33,7 @@ from .agents.registry import ANALYSIS_ORDER, run_analysis
 from .archive import ArchiveHit, ArchiveQuery
 from .archive import entry_from as archive_entry
 from .archive import search as archive_search
+from .audit import AuditEvent
 from .auth import AuthorizationError, Role, User, hash_password, require, verify_password
 from .confidential import ConfidentialTerms
 from .connectors.base import EgressPolicy
@@ -40,7 +41,7 @@ from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
 from .documents.safety import check_size, check_zip
 from .evidence.models import Evidence
-from .graph import NodeStatus, ValuationGraph
+from .graph import GraphLockedError, NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
 from .llm.gateway import Gateway, GatewayConfig
 from .policy import (
@@ -433,8 +434,43 @@ def _must(obj: T | None, what: str) -> T:
     return obj
 
 
+_ERROR_TEXT = {
+    "missing": "값이 필요합니다",
+    "extra_forbidden": "이 항목은 받지 않습니다 (이름을 확인하세요)",
+    "greater_than": "{gt}보다 커야 합니다",
+    "greater_than_equal": "{ge} 이상이어야 합니다",
+    "less_than": "{lt}보다 작아야 합니다",
+    "less_than_equal": "{le} 이하여야 합니다",
+    "float_parsing": "숫자가 아닙니다",
+    "float_type": "숫자가 아닙니다",
+    "int_parsing": "정수가 아닙니다",
+    "int_type": "정수가 아닙니다",
+    "int_from_float": "정수여야 합니다",
+    "finite_number": "유한한 숫자여야 합니다",
+    "bool_parsing": "예/아니오 값이 아닙니다",
+    "date_parsing": "날짜 형식이 아닙니다 (YYYY-MM-DD)",
+    "date_from_datetime_parsing": "날짜 형식이 아닙니다 (YYYY-MM-DD)",
+    "date_type": "날짜 형식이 아닙니다 (YYYY-MM-DD)",
+    "list_type": "목록이어야 합니다",
+    "dict_type": "항목 묶음이어야 합니다",
+    "string_type": "글자여야 합니다",
+    "string_too_short": "{min_length}자 이상 입력하세요",
+    "too_short": "{min_length}개 이상 필요합니다",
+    "too_long": "{max_length}개 이하여야 합니다",
+    "literal_error": "다음 중 하나여야 합니다: {expected}",
+    "enum": "다음 중 하나여야 합니다: {expected}",
+}
+
+
 def _error_line(e: Any) -> str:
+    """입력 검증 오류를 평가자가 읽을 수 있는 한국어로 (위치: 내용)."""
     where = ".".join(str(p) for p in e["loc"]) or "(전체)"
+    template = _ERROR_TEXT.get(str(e.get("type")))
+    if template is not None:
+        try:
+            return f"{where}: {template.format(**(e.get('ctx') or {}))}"
+        except (KeyError, IndexError):
+            pass
     return f"{where}: {str(e['msg']).removeprefix('Value error, ')}"
 
 
@@ -452,6 +488,13 @@ class ProjectView(BaseModel):
     retain_until: date | None = None
     revision_of: str | None = None
     revision: int = 1
+
+
+def _qr_data_uri(text: str) -> str:
+    """QR 코드 SVG (data URI). 키가 외부 서비스로 나가지 않게 서버에서 그린다."""
+    import segno
+
+    return str(segno.make(text, error="m").svg_data_uri(scale=4, border=2))
 
 
 def _report_no(row: ProjectRow, issued_at: datetime) -> str:
@@ -699,7 +742,8 @@ class ProjectService:
             if row.mfa_enabled or not row.mfa_secret:
                 return None
             secret = unseal(row.mfa_secret, self._mfa_master())
-        return {"secret": secret, "uri": otpauth_uri(secret, user.username)}
+        uri = otpauth_uri(secret, user.username)
+        return {"secret": secret, "uri": uri, "qr": _qr_data_uri(uri)}
 
     def mfa_confirm(self, user: User, code: str) -> list[str]:
         """인증 앱 코드로 등록을 마친다. 복구 코드(한 번만 보여 줌)를 돌려준다."""
@@ -1640,6 +1684,13 @@ class ProjectService:
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가에는 문서를 추가할 수 없습니다")
+            same = s.scalars(
+                select(DocumentRow.filename).where(
+                    DocumentRow.project_id == pid, DocumentRow.doc_id == doc.id
+                )
+            ).first()
+            if same is not None:
+                raise StateError(f"같은 내용의 자료를 이미 올렸습니다: {same}")
             s.add(
                 DocumentRow(
                     project_id=pid,
@@ -1950,10 +2001,70 @@ class ProjectService:
         self.audit.append(user.actor, "document.view", pid, {"doc_id": doc_id})
         return doc
 
+    def document_file(self, user: User, pid: str, doc_id: str) -> tuple[str, bytes]:
+        """올린 원본 파일 (내려받기). 기밀 자료이므로 열람 기록을 남긴다."""
+        with self.db.session() as s:
+            self._row(s, user, pid)
+            row = self._document_row(s, pid, doc_id)
+            filename, key = row.filename, row.blob_key
+        data = self.blobs.get(key)
+        self.audit.append(user.actor, "document.download", pid, {"doc_id": doc_id})
+        return filename, data
+
+    def delete_document(self, user: User, pid: str, doc_id: str) -> None:
+        """잘못 올린 자료를 지운다. 그 자료를 인용한 근거도 지우고 AI 분석은 다시 해야 한다."""
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가의 자료는 지울 수 없습니다")
+            doc = self._document_row(s, pid, doc_id)
+            key, filename, row_id = doc.blob_key, doc.filename, doc.id
+            s.delete(doc)
+            cited = [
+                r
+                for r in s.scalars(
+                    select(RecordRow).where(
+                        RecordRow.project_id == pid, RecordRow.kind == "evidence"
+                    )
+                )
+                if (r.data or {}).get("document_id") == doc_id
+            ]
+            for r in cited:
+                s.delete(r)
+            shared = s.scalars(
+                # 개정판은 같은 doc_id·저장 객체를 이어받는다: 행 번호로 다른 참조를 찾는다
+                select(DocumentRow.id).where(DocumentRow.blob_key == key, DocumentRow.id != row_id)
+            ).first()
+            graph = self._graph(row)
+            for node in ("extraction", "tech_analysis", "market_research", "business_analysis"):
+                if graph.status(node) in (NodeStatus.DONE, NodeStatus.CONFIRMED):
+                    graph.mark(
+                        node, NodeStatus.STALE, by=user.username, note=f"자료 삭제: {filename}"
+                    )
+            row.graph = graph.dump()
+        if shared is None:
+            self.blobs.delete(key)
+        self.audit.append(
+            user.actor,
+            "document.delete",
+            pid,
+            {"doc_id": doc_id, "evidence_removed": len(cited)},
+        )
+
+    @staticmethod
+    def _document_row(s: Any, pid: str, doc_id: str) -> DocumentRow:
+        row = s.scalars(
+            select(DocumentRow).where(DocumentRow.project_id == pid, DocumentRow.doc_id == doc_id)
+        ).first()
+        if row is None:
+            raise NotFoundError(f"문서를 찾을 수 없습니다: {doc_id}")
+        return cast(DocumentRow, row)
+
     def valuation_history(self, user: User, pid: str) -> list[dict[str, Any]]:
         """가치 산정 실행 이력과 직전 실행 대비 입력 변경."""
         with self.db.session() as s:
-            self._row(s, user, pid)
+            project = self._row(s, user, pid)
             rows = list(
                 s.scalars(
                     select(ValuationRow)
@@ -1962,9 +2073,19 @@ class ProjectService:
                 )
             )
             items = [(r.id, r.created_at, r.created_by, r.input, r.result) for r in rows]
+            parent = None
+            if project.revision_of:
+                # 개정판의 첫 실행은 이전 판의 마지막 산정과 비교한다
+                parent = s.scalars(
+                    select(ValuationRow)
+                    .where(ValuationRow.project_id == project.revision_of)
+                    .order_by(ValuationRow.id.desc())
+                ).first()
+            parent_input = parent.input if parent is not None else None
         history: list[dict[str, Any]] = []
-        previous: dict[str, Any] | None = None
+        previous: dict[str, Any] | None = _flatten(parent_input) if parent_input else None
         for vid, at, by, inp, result in items:
+            baseline = "이전 판" if not history and parent_input else "직전 실행"
             flat = _flatten(inp)
             changes = (
                 [
@@ -1986,6 +2107,8 @@ class ProjectService:
                     if conclusion is not None
                     else result.get("tech_value"),
                     "changes": changes,
+                    "baseline": baseline,
+                    "first": previous is None,
                 }
             )
             previous = flat
@@ -2277,7 +2400,9 @@ class ProjectService:
             )
         graph = self._graph(row)
         review = graph.state.get("review")
-        reviewer = review.by if review is not None else None
+        # 반려로 PENDING이 된 기록의 by는 반려한 사람이다: 통과한 검토만 본다
+        passed = review is not None and review.status == NodeStatus.CONFIRMED
+        reviewer = review.by if passed and review is not None else None
         if step in ("approval", "issued") and reviewer == user.username:
             raise AuthorizationError("검토한 사람은 승인·발행할 수 없습니다 (직무 분리)")
 
@@ -2303,11 +2428,54 @@ class ProjectService:
         if not qa.passed:
             raise StateError(
                 f"QA 오류 {len(qa.errors)}건이 남아 있습니다: "
-                + "; ".join(i.code for i in qa.errors)
+                + "; ".join(i.message for i in qa.errors[:5])
             )
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
+            graph = self._graph(row)
+            if gate == "review" and graph.status("approval") == NodeStatus.CONFIRMED:
+                # 다시 검토하면 최종 승인이 조용히 풀리므로 막는다: 반려 후 다시 진행한다
+                raise StateError("이미 최종 승인된 보고서입니다. 바꿀 것이 있으면 반려하세요")
             self._graph_update(s, row, gate, NodeStatus.CONFIRMED, user)
+
+    def return_to_evaluator(self, user: User, pid: str, comment: str) -> None:
+        """검토자·승인자가 의견과 함께 평가자에게 되돌린다. 검토·승인 단계는 다시 해야 한다."""
+        if not (user.has(Role.REVIEWER) or user.has(Role.APPROVER)):
+            raise AuthorizationError("검토자·승인자만 반려할 수 있습니다")
+        text = strip_control(comment).strip()
+        if not text:
+            raise ValueError("반려 사유를 적으세요")
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            graph = self._graph(row)
+            if graph.locked:
+                raise GraphLockedError("발행된 평가는 반려할 수 없습니다. 개정판을 만드세요")
+            for node in ("approval", "review"):
+                if graph.status(node) != NodeStatus.PENDING:
+                    graph.mark(node, NodeStatus.PENDING, by=user.username, note="반려")
+            row.graph = graph.dump()
+            role = "승인자" if user.has(Role.APPROVER) and not user.has(Role.REVIEWER) else "검토자"
+            row.review_comments = [
+                *(row.review_comments or []),
+                {
+                    "at": now().isoformat(),
+                    "by": user.username,
+                    "role": role,
+                    "kind": "return",
+                    "text": text[:2000],
+                },
+            ]
+        self.audit.append(
+            user.actor,
+            "gate.return",
+            pid,
+            {"comment_sha256": hashlib.sha256(text.encode()).hexdigest()},
+        )
+
+    def review_comments(self, user: User, pid: str) -> list[dict[str, Any]]:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            return list(row.review_comments or [])
 
     def issue(self, user: User, pid: str) -> ReportDraft:
         require(user, Role.APPROVER)
@@ -2415,6 +2583,30 @@ class ProjectService:
             with self.db.session() as s:
                 self._row(s, user, pid)
         return [e.model_dump(mode="json") for e in self.audit.query(pid)]
+
+    def audit_search(
+        self,
+        user: User,
+        *,
+        pid: str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        limit: int = 500,
+    ) -> list[AuditEvent]:
+        """감사자 화면: 전체 감사 기록을 최근 것부터 거른다 (열람도 기록한다)."""
+        require(user, Role.AUDITOR)
+        events = self.audit.query(pid or None)
+        if actor:
+            events = [e for e in events if actor in e.actor]
+        if action:
+            events = [e for e in events if e.action.startswith(action)]
+        self.audit.append(
+            user.actor,
+            "audit.view",
+            None,
+            {"project": pid or None, "actor": actor or None, "action": action or None},
+        )
+        return list(reversed(events))[:limit]
 
     def usage(self, user: User, pid: str | None = None) -> dict[str, Any]:
         """AI 사용량·비용 집계 (감사 기록 기준). 평가 1건의 원가 산정에 쓴다 (C4).
