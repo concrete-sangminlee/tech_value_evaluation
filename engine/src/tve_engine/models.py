@@ -20,7 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # NaN·무한대는 입력에서 거부한다 (조용히 NaN 결과가 되는 것 방지, E2 V4)
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
 Ratio = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -81,6 +82,27 @@ class Meta(StrictModel):
     @property
     def start_year(self) -> int:
         return self.first_projection_year or self.valuation_date.year + 1
+
+    @property
+    def discount_offset(self) -> float:
+        """평가기준일부터 첫 추정연도 시작(1월 1일)까지의 기간(년). 연말 기준일이면 0.
+
+        추정은 연 단위(1~12월)라서, 기준일이 연중이면 그만큼 할인 시점을 늦춘다.
+        """
+        days = (date(self.start_year, 1, 1) - self.valuation_date).days - 1
+        return max(days, 0) / 365
+
+    @model_validator(mode="after")
+    def _projection_start(self) -> Meta:
+        first = date(self.start_year, 1, 1)
+        if self.valuation_date > first:
+            raise ValueError(
+                f"첫 추정연도 {self.start_year}년이 평가기준일 {self.valuation_date} 이전에 "
+                "시작합니다. 첫 추정연도는 평가기준일 다음 해(또는 기준일이 1월 1일인 해)부터입니다"
+            )
+        if self.start_year < 1950 or self.start_year > 2200:
+            raise ValueError(f"첫 추정연도 {self.start_year}년을 확인하세요")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +503,13 @@ class SensitivityInput(StrictModel):
     revenue_multipliers: list[float] = Field(default_factory=lambda: [0.9, 1.0, 1.1])
     two_way: bool = True
 
+    @model_validator(mode="after")
+    def _positive_multipliers(self) -> SensitivityInput:
+        for name in ("contribution_multipliers", "revenue_multipliers"):
+            if any(m <= 0 for m in getattr(self, name)):
+                raise ValueError(f"{name}: 배수는 0보다 커야 합니다")
+        return self
+
 
 class ScenarioInput(StrictModel):
     name: str
@@ -650,6 +679,8 @@ class RoyaltyInput(StrictModel):
 
     @model_validator(mode="after")
     def _model_fields(self) -> RoyaltyInput:
+        if any(m <= 0 for m in self.rate_multipliers):
+            raise ValueError("rate_multipliers: 배수는 0보다 커야 합니다")
         if self.model == "model_1":
             if self.adjustment is None:
                 raise ValueError("로열티공제법 모델 Ⅰ에는 adjustment(조정계수1)가 필요합니다")
@@ -826,7 +857,14 @@ class ConclusionInput(StrictModel):
             raise ValueError("selected 방식에는 selected(채택 방법)가 필요합니다")
         if self.method == "manual" and self.value is None:
             raise ValueError("manual 방식에는 value가 필요합니다")
-        if self.method == "weighted" and sum(self.weights.values()) <= 0:
+        negative = sorted(k for k, w in self.weights.items() if w < 0)
+        if negative:
+            raise ValueError(f"가중치는 0 이상이어야 합니다: {negative}")
+        both = sorted(e.method for e in self.external if e.weight > 0 and e.method in self.weights)
+        if both:
+            raise ValueError(f"외부 방법 가중치를 두 곳에 넣었습니다 (weights와 external): {both}")
+        ext_total = sum(e.weight for e in self.external)
+        if self.method == "weighted" and sum(self.weights.values()) + ext_total <= 0:
             raise ValueError("weighted 방식에는 양의 가중치가 필요합니다")
         return self
 
@@ -938,6 +976,12 @@ class Period(StrictModel):
     start: float
     length: float
     timing: float
+    offset: float = Field(default=0.0, description="평가기준일 → 추정 시작까지 기간(년)")
+
+    @property
+    def end_timing(self) -> float:
+        """기간 말 할인 시점 (투자액 회수 등 기간 끝에 생기는 금액)."""
+        return self.offset + self.start + self.length
 
 
 class YearRow(StrictModel):

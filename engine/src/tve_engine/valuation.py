@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -180,6 +181,16 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
     elif royalty is not None or rnpv is not None or cost is not None:
         rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
 
+    _require_finite(
+        {
+            "기술요소법": tech_value,
+            "사업가치": business_value,
+            "로열티공제법": royalty.value if royalty is not None else 0.0,
+            "rNPV": rnpv.value if rnpv is not None else 0.0,
+            "원가접근법": cost.value if cost is not None else 0.0,
+            "최종 평가액": conclusion.value if conclusion is not None else 0.0,
+        }
+    )
     result = ValuationResult(
         engine_version=__version__,
         meta=inp.meta,
@@ -222,12 +233,28 @@ def _resolve(
     *,
     life_override: float | None = None,
 ) -> tuple[LifeResult, ContributionResult, DiscountRateResult, Resolved]:
+    offset = inp.meta.discount_offset
+    if offset > 0:
+        rec.step(
+            "discount.offset",
+            "평가기준일 → 첫 추정연도 시작",
+            offset,
+            "년",
+            formula="(첫 추정연도 1월 1일 − 평가기준일 − 1일) ÷ 365",
+            note="할인 시점에 더한다 (연중 평가기준일)",
+        )
+        if offset >= 1:
+            rec.warn(
+                f"첫 추정연도가 평가기준일보다 {offset:.1f}년 뒤에 시작합니다. 그 사이 "
+                "현금흐름이 없는지 확인하세요"
+            )
     life = resolve_life(
         inp.economic_life,
         inp.meta.start_year,
         inp.discounting.convention,
         rec,
         override_years=life_override,
+        offset=offset,
     )
     periods = life.periods
     n = len(periods)
@@ -241,6 +268,7 @@ def _resolve(
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
         investment_recovery=op.investment_recovery,
     )
+    _sanity(inp, ratios, rec)
     tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec, [p.year for p in periods])
     contribution = resolve_contribution(inp.contribution, inp.meta.methodology, rec)
     discount = resolve_discount_rate(inp.discount_rate, store, rec)
@@ -255,6 +283,33 @@ def _resolve(
         life_years=life.years,
     )
     return life, contribution, discount, resolved
+
+
+GROWTH_WARN = 1.0  # 연 성장률 100% 초과
+START_GAP_WARN = 5  # 첫 추정연도가 평가기준일보다 5년 넘게 뒤
+
+
+def _sanity(inp: ValuationInput, ratios: OperatingRatios, rec: Recorder) -> None:
+    """값은 바꾸지 않고, 오타일 가능성이 큰 입력을 평가자에게 알린다."""
+    high = [g for g in inp.revenue.growth_rates if g > GROWTH_WARN]
+    if inp.revenue.method == "growth" and high:
+        rec.warn(
+            f"연 성장률이 100%를 넘는 해가 있습니다 (최대 {max(high):.0%}). "
+            "비율(0.1 = 10%)로 넣었는지 확인하세요"
+        )
+    losses = [
+        i
+        for i, (cogs, sga) in enumerate(zip(ratios.cogs, ratios.sga, strict=True))
+        if cogs + sga > 1
+    ]
+    if losses:
+        rec.warn(
+            f"매출원가율 + 판관비율이 100%를 넘는 해가 {len(losses)}개 있습니다 "
+            "(영업손실). 비용 가정을 확인하세요"
+        )
+    gap = inp.meta.start_year - inp.meta.valuation_date.year
+    if gap > START_GAP_WARN:
+        rec.warn(f"첫 추정연도가 평가기준일보다 {gap}년 뒤입니다. 입력을 확인하세요")
 
 
 def _trace_rows(rows: Sequence[YearRow], rec: Recorder) -> None:
@@ -307,6 +362,16 @@ def _trace_rows(rows: Sequence[YearRow], rec: Recorder) -> None:
 # ---------------------------------------------------------------------------
 # 민감도
 # ---------------------------------------------------------------------------
+
+
+def _require_finite(values: dict[str, float]) -> None:
+    """계산 결과가 유한한 수인지 확인한다 (큰 입력의 넘침 등). 조용히 inf·NaN을 내지 않는다."""
+    bad = [name for name, v in values.items() if not math.isfinite(v)]
+    if bad:
+        raise ValueError(
+            f"계산 결과가 유한한 수가 아닙니다 ({', '.join(bad)}). "
+            "매출·성장률 등 입력값의 크기를 확인하세요"
+        )
 
 
 def _value(resolved: Resolved) -> float:
@@ -414,6 +479,24 @@ def _sensitivity(
 # ---------------------------------------------------------------------------
 
 
+def _drop_derived(data: Any) -> Any:
+    """입력 검증이 계산해 채운 값(기술구성표 → 기술의 비중, 평가 점수 → 위험프리미엄)을 뺀다.
+
+    시나리오가 표·점수를 바꾸면 기준 평가에서 계산된 값과 달라져 검증에 실패하므로,
+    파생값은 바뀐 표·점수로 다시 계산하게 한다.
+    """
+    if isinstance(data, list):
+        return [_drop_derived(v) for v in data]
+    if not isinstance(data, dict):
+        return data
+    out = {k: _drop_derived(v) for k, v in data.items()}
+    if out.get("tech_share_table"):
+        out.pop("tech_share", None)
+    if out.get("tech_risk_method") == "scores":
+        out.pop("tech_risk_premium", None)
+    return out
+
+
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in patch.items():
@@ -434,7 +517,7 @@ def _scenario(
 ) -> ScenarioResult:
     base = inp.model_dump(mode="json", exclude={"sensitivity", "scenarios"})
     try:
-        variant = ValuationInput.model_validate(deep_merge(base, overrides))
+        variant = ValuationInput.model_validate(deep_merge(_drop_derived(base), overrides))
         life, contribution, discount, resolved = _resolve(variant, store, NullRecorder())
     except ValueError as exc:
         raise ValueError(f"시나리오 '{name}' 계산 실패: {exc}") from exc

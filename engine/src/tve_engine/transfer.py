@@ -93,8 +93,12 @@ def conclude(inp: ConclusionInput, engine_values: dict[str, float]) -> Conclusio
         raise ValueError(f"결과가 없는 방법에 가중치를 주었습니다: {sorted(unknown)}")
     low, high = min(values.values()), max(values.values())
     if inp.method == "weighted":
-        total = sum(inp.weights.values())
-        weights = {k: inp.weights.get(k, 0.0) / total for k in values}
+        raw = dict(inp.weights)
+        for ext in inp.external:
+            if ext.weight > 0:
+                raw[ext.method] = ext.weight  # 외부 방법은 자기 항목의 weight로도 줄 수 있다
+        total = sum(raw.values())
+        weights = {k: raw.get(k, 0.0) / total for k in values}
         value = sum(values[k] * w for k, w in weights.items())
     elif inp.method == "selected":
         if inp.selected not in values:

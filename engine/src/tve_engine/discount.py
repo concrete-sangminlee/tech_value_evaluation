@@ -49,13 +49,19 @@ def resolve_discount_rate(
         ),
         note=(
             f"평가 점수 {b.tech_risk_scores} (합계 {sum(b.tech_risk_scores)})"
-            if b.tech_risk_scores
+            if b.tech_risk_scores and b.tech_risk_method == "scores"
             else None
         ),
         source=src,
     )
     if b.tech_risk_method == "scores":
         rec.assume("discount.tech_risk_scores")
+    elif b.tech_risk_scores:
+        rec.warn(
+            f"기술사업화 위험프리미엄을 직접 입력({b.tech_risk_premium:.2%})해 평가 점수 "
+            f"{sum(b.tech_risk_scores)}점은 쓰지 않습니다. 점수로 계산하려면 산정 방식을 "
+            "'평가 점수'로 바꾸세요"
+        )
     premium_on_equity = b.tech_risk_premium if b.tech_risk_premium_target == "equity" else 0.0
     cost_of_equity = rec.step(
         "discount.cost_of_equity",

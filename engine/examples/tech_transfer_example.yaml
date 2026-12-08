@@ -63,7 +63,6 @@ discount_rate:
     market_risk_premium: 0.07
     size_premium: 0.035
     tech_risk_premium: 0.045
-    tech_risk_scores: [3, 4, 3, 3, 4, 3, 3, 4, 3, 3]
     base_cost_of_debt: 0.042
     company_size: small
     debt_ratio: 0.3

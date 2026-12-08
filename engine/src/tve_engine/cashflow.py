@@ -78,6 +78,16 @@ class TaxSchedule:
             total += rate * max(0.0, top - lower)
         return total * self.local_multiplier
 
+    def period_tax(self, amount: float, length: float) -> float:
+        """1년 미만 기간의 세금: 연간 금액으로 세율 구간을 정한 뒤 기간 비율을 곱한다.
+
+        기술요소법은 연간 EBIT에 세금을 매긴 뒤 기간 길이를 곱하므로, 로열티공제법·rNPV도
+        같은 방식을 따른다 (누진 구간에서 짧은 기간의 세율이 낮아지는 왜곡을 막는다).
+        """
+        if length <= 0:
+            return 0.0
+        return self.tax(amount / length) * length
+
 
 def resolve_tax(
     inp: TaxInput,
@@ -193,6 +203,9 @@ def compute_rows(
         fcf_period = fcf_annual * period.length + recovery
         tech_fcf = fcf_period * contribution
         discount_factor = (1 + discount_rate) ** -period.timing
+        # 투자액 회수는 추정기간 말에 생긴다: 기중 할인이어도 기간 말 시점으로 할인한다
+        recovery_factor = (1 + discount_rate) ** -period.end_timing
+        business_pv = (fcf_period - recovery) * discount_factor + recovery * recovery_factor
         rows.append(
             YearRow(
                 period=period,
@@ -211,8 +224,8 @@ def compute_rows(
                 fcf_period=fcf_period,
                 tech_fcf=tech_fcf,
                 discount_factor=discount_factor,
-                business_pv=fcf_period * discount_factor,
-                tech_pv=tech_fcf * discount_factor,
+                business_pv=business_pv,
+                tech_pv=business_pv * contribution,
             )
         )
     return rows

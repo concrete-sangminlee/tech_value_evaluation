@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 
 from . import assumptions
@@ -38,6 +39,11 @@ class Recorder:
         note: str | None = None,
         source: str | None = None,
     ) -> float:
+        if not math.isfinite(value):
+            raise ValueError(
+                f"{label} 계산 결과가 유한한 수가 아닙니다. 매출·성장률 등 입력값의 크기를 "
+                "확인하세요"
+            )
         self.steps.append(
             TraceStep(
                 key=key,
