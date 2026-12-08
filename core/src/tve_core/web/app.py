@@ -502,7 +502,16 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             actions=service.account_actions(user),
             enrollment=service.mfa_pending(user),
             recovery=None,
+            qualification=service.qualification(user.username),
         )
+
+    @app.post("/account/qualification")
+    async def account_qualification(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        service.set_qualification(user_of(request), str(form.get("qualification") or ""))
+        flash(request, "자격·경력을 저장했습니다. 다음 보고서 초안부터 반영됩니다")
+        return RedirectResponse("/account#qualification", status_code=303)
 
     @app.post("/account/password")
     async def account_password(
@@ -539,6 +548,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             actions=service.account_actions(user),
             enrollment=None,
             recovery=codes,
+            qualification=service.qualification(user.username),
         )
 
     @app.post("/admin/users/{username}/reset-password")
@@ -690,6 +700,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         valid_until = str(form.get("valid_until") or "")
         profile = InstitutionProfile(
             name=str(form.get("name", "")).strip(),
+            head=str(form.get("head", "")).strip()[:128],
             qualifications=[Qualification(str(q)) for q in form.getlist("qualifications")],
             designation=str(form.get("designation") or "").strip() or None,
             valid_until=date.fromisoformat(valid_until) if valid_until else None,
@@ -754,7 +765,19 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             llm_ready=service.gateway is not None,
             usage=service.usage(user, pid),
             members=service.members(user, pid),
+            engagement=service.engagement(user, pid),
         )
+
+    @app.post("/projects/{pid}/engagement")
+    async def save_engagement(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        fields = ("client", "client_request", "scope", "value_basis", "method_rationale")
+        data: dict[str, Any] = {k: str(form.get(k) or "") for k in (*fields, "standards")}
+        data["limitations"] = str(form.get("limitations") or "").splitlines()
+        service.save_engagement(user_of(request), pid, data)
+        flash(request, "평가 기본사항을 저장했습니다")
+        return back(pid, "#engagement")
 
     @app.post("/projects/{pid}/documents")
     async def upload(request: Request, pid: str, file: UploadFile) -> Response:

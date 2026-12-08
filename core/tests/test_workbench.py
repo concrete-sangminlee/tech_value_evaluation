@@ -253,8 +253,34 @@ def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
             data={"csrf": token, "text": "평가자가 확인한 내용을 기술한다."},
         )
     client.post(f"/projects/{pid}/report/sections/opinion/approve", data={"csrf": token})
+    # 보고서 필수 기재사항(의뢰자·범위·선택 사유)이 비어 있으면 QA 오류 → 평가 기본사항에 적는다
+    rep = client.get(f"/api/projects/{pid}/report").json()
+    assert {"REQ_CLIENT", "REQ_SCOPE", "REQ_METHOD_RATIONALE"} <= {
+        i["code"] for i in rep["qa"]["issues"] if i["severity"] == "error"
+    }
+    limitations = "의뢰자 자료가 사실이라는 전제로 평가하였다.\n기준일 이후 사건은 반영하지 않았다."
+    r = client.post(
+        f"/projects/{pid}/engagement",
+        data={
+            "csrf": token,
+            "client": "가상기술 주식회사",
+            "client_request": "IP 담보대출 심사용",
+            "scope": "특허 제10-0000000호",
+            "value_basis": "공정시장가치",
+            "method_rationale": "거래사례 부족으로 수익접근법 적용",
+            "standards": "기술평가기준 운영지침",
+            "limitations": limitations,
+        },
+    )
+    assert r.status_code == 303
     rep = client.get(f"/api/projects/{pid}/report").json()
     assert not [i for i in rep["qa"]["issues"] if i["severity"] == "error"], rep["qa"]["issues"]
+    overview = next(s for s in rep["draft"]["sections"] if s["id"] == "overview")
+    general = next(t for t in overview["tables"] if t["id"] == "engagement")
+    assert ["의뢰자", "가상기술 주식회사"] in general["rows"]
+    assert ["보고일", "(발행 시 기재)"] in general["rows"]
+    lim = next(s for s in rep["draft"]["sections"] if s["id"] == "limitations")
+    assert [x["text"] for x in lim["sentences"]] == limitations.split("\n")
     assert "기술가치" in client.get(f"/projects/{pid}/report").text
 
     # 직무 분리: 작성자는 검토할 수 없다 (역할도 없음 → 403)
@@ -270,6 +296,9 @@ def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
     assert approver.post(f"/projects/{pid}/issue", data={"csrf": t3}).status_code == 303
     graph = {n["id"]: n["status"] for n in client.get(f"/api/projects/{pid}").json()["graph"]}
     assert graph["review"] == "confirmed" and graph["issued"] == "done"
+    issued = client.get(f"/api/projects/{pid}/report").json()["draft"]
+    general = next(t for s in issued["sections"] for t in s["tables"] if t["id"] == "engagement")
+    assert ["보고일", issued["issued_at"][:10]] in general["rows"]
 
     # 발행 후에는 잠긴다
     r = client.post(

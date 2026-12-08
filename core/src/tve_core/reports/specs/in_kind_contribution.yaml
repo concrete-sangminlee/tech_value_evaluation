@@ -38,7 +38,7 @@ sections:
         clause: legal_basis
       - text: "{{clause:usage_restriction}}"
         clause: usage_restriction
-    tables: [in_kind_summary]
+    tables: [engagement, in_kind_summary]
 
   - id: technology
     title: 출자 목적물(기술)의 표시와 개요
@@ -115,12 +115,23 @@ sections:
       - text: "보수적 하한은 {{v:conservative_value}}({{v:conservative_basis}})이다."
     tables: [sensitivity_one_way, scenarios, in_kind_checks]
 
+  - id: limitations
+    title: 제반 가정 및 제한조건
+    kind: template
+    required: false  # 문장은 평가 기본사항에서 온다 (빠지면 QA REQ_LIMITATIONS)
+
   - id: opinion
     title: 감정 의견
     kind: narrative
     topics: [tech.differentiation, market.overview, business.risks]
     requires_evaluator: true
     instructions: 출자 가액이 평가액을 넘지 않는지, 보수적 하한과의 관계, 유의 사항을 평가자 의견으로 기술한다. 평가자가 직접 작성·확정한다.
+
+  - id: qualification
+    title: 평가자의 적격성
+    kind: tables
+    required: false  # 표는 참여 평가자의 자격·경력에서 온다 (QA REQ_QUALIFICATION)
+    tables: [assessors]
 
   - id: appendix
     title: 부록

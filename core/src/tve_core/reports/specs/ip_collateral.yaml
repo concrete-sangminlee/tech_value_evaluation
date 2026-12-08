@@ -34,6 +34,7 @@ sections:
         clause: usage_restriction
       - text: "{{clause:validity}}"
         clause: validity
+    tables: [engagement]
 
   - id: technology
     title: 평가 대상 기술 개요
@@ -109,12 +110,23 @@ sections:
       - text: "주요 가정의 변화에 따른 기술가치의 변동은 다음 표와 같다."
     tables: [sensitivity_one_way, sensitivity_two_way, scenarios]
 
+  - id: limitations
+    title: 제반 가정 및 제한조건
+    kind: template
+    required: false  # 문장은 평가 기본사항에서 온다 (빠지면 QA REQ_LIMITATIONS)
+
   - id: opinion
     title: 종합 의견
     kind: narrative
     topics: [tech.differentiation, patent.collateral, market.overview, business.risks]
     requires_evaluator: true
     instructions: 앞선 분석을 바탕으로 평가 결과의 적정성과 유의 사항을 요약한다. 평가자가 최종 검토한다.
+
+  - id: qualification
+    title: 평가자의 적격성
+    kind: tables
+    required: false  # 표는 참여 평가자의 자격·경력에서 온다 (QA REQ_QUALIFICATION)
+    tables: [assessors]
 
   - id: appendix
     title: 부록

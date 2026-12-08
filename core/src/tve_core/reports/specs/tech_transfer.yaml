@@ -29,12 +29,13 @@ sections:
     kind: template
     template:
       - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
-      - text: "평가기준일은 {{m:valuation_date}}이며, 주된 평가 방법은 로열티공제법이고 소득접근법(기술요소법)을 함께 적용하였다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 주된 평가 방법은 로열티공제법이고 수익접근법(기술요소법)을 함께 적용하였다."
       - text: "평가방법별 결과를 검토하여 대상 기술의 가치를 {{v:concluded_value}}으로 결론지었다."
       - text: "{{clause:usage_restriction}}"
         clause: usage_restriction
       - text: "{{clause:validity}}"
         clause: validity
+    tables: [engagement]
 
   - id: technology
     title: 평가 대상 기술 개요
@@ -108,12 +109,23 @@ sections:
       - text: "주요 가정을 함께 바꾼 시나리오별 기술요소법 결과는 시나리오 분석 표와 같다."
     tables: [royalty_sensitivity, scenarios]
 
+  - id: limitations
+    title: 제반 가정 및 제한조건
+    kind: template
+    required: false  # 문장은 평가 기본사항에서 온다 (빠지면 QA REQ_LIMITATIONS)
+
   - id: opinion
     title: 종합 의견
     kind: narrative
     topics: [tech.differentiation, market.overview, business.risks]
     requires_evaluator: true
     instructions: 앞선 분석을 바탕으로 평가 결과의 적정성, 기술료 협상 시 유의 사항(정액·경상 기술료 구조, 실시권 유형)을 요약한다. 평가자가 최종 검토한다.
+
+  - id: qualification
+    title: 평가자의 적격성
+    kind: tables
+    required: false  # 표는 참여 평가자의 자격·경력에서 온다 (QA REQ_QUALIFICATION)
+    tables: [assessors]
 
   - id: appendix
     title: 부록

@@ -75,12 +75,25 @@ def seed(service: ProjectService) -> str:
         admin,
         InstitutionProfile(
             name="가상기술평가원 (시연)",
+            head="가상 원장 (시연)",
             qualifications=[Qualification.TECH_TRANSFER_ACT, Qualification.INVENTION_ACT],
             designation="시연용 가상 지정",
         ),
     )
     evaluator = service.get_user("evaluator")
+    service.set_qualification(evaluator, "기술가치평가사 (시연용 가상 경력), 기술평가 경력 7년")
     pid = service.create_project(evaluator, "예시: 가상 소재 기술 IP 담보 평가", date(2026, 12, 31))
+    engagement = service.engagement(evaluator, pid).model_dump()
+    engagement.update(
+        client="가상소재 주식회사 (시연)",
+        client_request="협약은행 IP 담보대출 심사용 기술가치 산정",
+        scope="황화물계 고체전해질 저온 합성 공정 특허 (시연용 가상 특허) 및 관련 공정 노하우",
+        method_rationale=(
+            "대상 기술의 거래사례를 찾기 어려워 시장접근법은 적용하지 않고, 사업계획과 재무 "
+            "자료로 현금흐름을 추정할 수 있어 수익접근법(기술요소법)을 적용함"
+        ),
+    )
+    service.save_engagement(evaluator, pid, engagement)
     service.upload(
         evaluator,
         pid,

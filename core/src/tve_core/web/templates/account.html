@@ -50,5 +50,16 @@
   {% endif %}
 </section>
 {% endif %}
+{% if user.has('evaluator') %}
+<section class="card" id="qualification" style="max-width:560px">
+  <h2>평가자 자격·경력</h2>
+  <p class="muted">보고서 '평가자의 적격성' 표에 들어갑니다 (운영지침 제71조: 평가자의 전문성과 자격).</p>
+  <form method="post" action="/account/qualification">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>자격·경력<textarea name="qualification" rows="3" maxlength="1000" placeholder="예: 기술가치평가사, 공학박사(전자공학), 기술평가 경력 8년">{{ qualification }}</textarea></label></p>
+    <button>저장</button>
+  </form>
+</section>
+{% endif %}
 {% if not actions %}<p><a href="/">← 처음으로</a></p>{% endif %}
 {% endblock %}

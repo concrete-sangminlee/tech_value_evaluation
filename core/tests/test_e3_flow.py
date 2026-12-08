@@ -164,7 +164,7 @@ def test_issued_report_has_number_signatures_and_honest_ai_notice(
     # LLM을 쓰지 않았으니 활용했다고 적지 않는다
     assert "활용되지 않았다" in draft_text and "활용되었으며" not in draft_text
     assert "(발행 시 기재)" in draft_text and 'w:instr="PAGE"' in draft_text
-    assert "백만원와" not in draft_text and "소득접근법(기술요소법)" in draft_text
+    assert "백만원와" not in draft_text and "수익접근법(기술요소법)" in draft_text
 
     service.pass_gate(u["lee"], pid, "review")
     service.pass_gate(u["park"], pid, "approval")

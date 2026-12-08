@@ -64,6 +64,9 @@ class UserRow(Base):
     sso_subject: Mapped[str | None] = mapped_column(
         String(255), nullable=True, unique=True, index=True
     )  # SSO(OIDC) 사용자 식별자
+    qualification: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )  # 평가자 자격·경력 (보고서 '평가자의 적격성')
 
 
 class SessionRow(Base):
@@ -139,6 +142,9 @@ class ProjectRow(Base):
     review_comments: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, default=list, server_default="[]"
     )  # 검토·승인 의견과 반려 기록 (보고서에는 나오지 않음)
+    engagement: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )  # 평가 기본사항: 의뢰자·평가범위·가치 기준·제한조건 (운영지침 제71조)
 
 
 class DocumentRow(Base):

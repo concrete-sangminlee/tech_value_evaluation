@@ -32,6 +32,7 @@
   <h2>{{ s.title }}
     {% if s.requires_evaluator %}<span class="chip {{ 's-done' if s.approved else 's-stale' }}">{{ '평가자 승인됨' if s.approved else '평가자 승인 필요' }}</span>{% endif %}
   </h2>
+  {% if s.id in ('limitations', 'overview') %}<p class="muted">일반사항 표와 제한조건은 <a href="/projects/{{ project.id }}#engagement">평가 기본사항</a>에서 고칩니다.</p>{% elif s.id == 'qualification' %}<p class="muted">자격·경력은 각 평가자가 <a href="/account#qualification">내 계정</a>에서 적습니다.</p>{% endif %}
   {% for x in s.sentences %}
   <div class="sentence" id="{{ x.id }}">
     {{ render(x.text) }}{% for e in x.evidence_ids %}{% if e in numbers %} <sup>[{{ numbers[e] }}]</sup>{% endif %}{% endfor %}
@@ -53,7 +54,7 @@
   {% if t.rows %}
   <div style="overflow-x:auto"><table>
     <tr>{% for c in t.columns %}<th>{{ c }}</th>{% endfor %}</tr>
-    {% for r in t.rows %}<tr>{% for c in r %}<td{% if not loop.first %} class="num"{% endif %}>{{ c }}</td>{% endfor %}</tr>{% endfor %}
+    {% for r in t.rows %}<tr>{% for c in r %}<td{% if not loop.first and t.id not in ('engagement', 'assessors') %} class="num"{% endif %}>{{ c }}</td>{% endfor %}</tr>{% endfor %}
   </table></div>
   {% endif %}
   {% if t.note %}<p class="muted">{{ t.note }}</p>{% endif %}
