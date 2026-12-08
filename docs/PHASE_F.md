@@ -104,5 +104,5 @@
 
 | 묶음 | 상태 | PR |
 |---|---|---|
-| F1 보고서 필수 기재사항 | 완료: 평가 기본사항(`core/src/tve_core/engagement.py`), 보고서 일반사항 표·제한조건·평가자 적격성·기관장 서명란, QA `REQ_*`, 마이그레이션 0009, 테스트 `core/tests/test_f1_engagement.py`(SQLite·PostgreSQL), E2E 갱신 | 이 PR |
-| F2 내부 품질관리 점검표 | 예정 | |
+| F1 보고서 필수 기재사항 | 완료: 평가 기본사항(`core/src/tve_core/engagement.py`), 보고서 일반사항 표·제한조건·평가자 적격성·기관장 서명란, QA `REQ_*`, 마이그레이션 0009, 테스트 `core/tests/test_f1_engagement.py`(SQLite·PostgreSQL), E2E 갱신 | #30 |
+| F2 내부 품질관리 점검표 | 완료: 점검표 16개 항목(`core/src/tve_core/quality.py`), 검토 통과 조건(전부 적합·해당 없음), 보고서 해시로 묶은 승인 확인, 보완 항목을 붙인 반려, 자동 점검 참고(`web/quality_view.py`), 마이그레이션 0010, 테스트 `core/tests/test_f2_quality.py`(SQLite·PostgreSQL), E2E 갱신. **Phase F 완료** | 이 PR |

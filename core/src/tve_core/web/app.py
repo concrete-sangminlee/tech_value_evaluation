@@ -30,9 +30,11 @@ from ..auth import AuthorizationError, Role, User
 from ..graph import GraphLockedError, GraphOrderError
 from ..institution import InstitutionProfile, Qualification
 from ..logs import request_id, setup_logging
+from ..quality import CHECKLIST, GROUPS
 from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
 from ..sso import OidcClient, SsoError
 from . import forms
+from .quality_view import quality_hints
 
 HERE = Path(__file__).parent
 EMPTY_FORM = Form("")
@@ -747,6 +749,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         draft, errors = service.input_draft(user, pid)
         latest = service.latest_valuation(user, pid)
         report = service.latest_report(user, pid)
+        engagement = service.engagement(user, pid)
         return page(
             request,
             "project.html",
@@ -765,7 +768,17 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             llm_ready=service.gateway is not None,
             usage=service.usage(user, pid),
             members=service.members(user, pid),
-            engagement=service.engagement(user, pid),
+            engagement=engagement,
+            checklist=CHECKLIST,
+            groups=GROUPS,
+            quality=service.quality_review(user, pid),
+            hints=quality_hints(
+                report[2] if report else None,
+                engagement,
+                draft,
+                service.input_notes(user, pid),
+                latest[2] if latest else None,
+            ),
         )
 
     @app.post("/projects/{pid}/engagement")
@@ -923,15 +936,31 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         await check_csrf(request)
         if gate not in ("review", "approval"):
             raise HTTPException(404)
-        service.pass_gate(user_of(request), pid, gate)  # type: ignore[arg-type]
+        form = await request.form()
+        checklist = _checklist(form) if gate == "review" else None
+        service.pass_gate(user_of(request), pid, gate, checklist)  # type: ignore[arg-type]
         flash(request, "검토를 승인했습니다" if gate == "review" else "최종 승인했습니다")
         return back(pid, "#gates")
+
+    def _checklist(form: Any) -> dict[str, dict[str, str]] | None:
+        """점검표 칸(q.항목, n.항목)을 모은다. 점검표가 없는 요청이면 None."""
+        if not any(str(k).startswith("q.") or str(k).startswith("n.") for k in form):
+            return None
+        return {
+            item.id: {
+                "verdict": str(form.get(f"q.{item.id}") or ""),
+                "note": str(form.get(f"n.{item.id}") or ""),
+            }
+            for item in CHECKLIST
+        }
 
     @app.post("/projects/{pid}/return")
     async def return_project(request: Request, pid: str) -> Response:
         await check_csrf(request)
         form = await request.form()
-        service.return_to_evaluator(user_of(request), pid, str(form.get("comment") or ""))
+        service.return_to_evaluator(
+            user_of(request), pid, str(form.get("comment") or ""), _checklist(form)
+        )
         flash(request, "평가자에게 반려했습니다. 검토·승인은 다시 해야 합니다")
         return back(pid, "#gates")
 

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from tve_engine.io import read_document
 
 from tve_core.auth import Role
+from tve_core.quality import all_ok
 from tve_core.service import ProjectService, StateError
 from tve_core.web.app import create_app
 from tve_core.web.forms import FormError, _number, _royalty_post
@@ -131,7 +132,7 @@ def test_rebuilding_report_keeps_evaluator_work(service: ProjectService) -> None
 def test_only_one_revision_per_issued_version(service: ProjectService) -> None:  # noqa: F811
     u = _users(service)
     pid = _ready(service, u["kim"])
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     service.issue(u["park"], pid)
     rev = service.create_revision(u["kim"], pid, "오기 정정")
@@ -166,7 +167,7 @@ def test_issued_report_has_number_signatures_and_honest_ai_notice(
     assert "(발행 시 기재)" in draft_text and 'w:instr="PAGE"' in draft_text
     assert "백만원와" not in draft_text and "수익접근법(기술요소법)" in draft_text
 
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     issued = service.issue(u["park"], pid)
     assert issued.report_no and issued.report_no.startswith("TVE-")

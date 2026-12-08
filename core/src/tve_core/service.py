@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 import zipfile
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -33,7 +34,7 @@ from .agents.registry import ANALYSIS_ORDER, run_analysis
 from .archive import ArchiveHit, ArchiveQuery
 from .archive import entry_from as archive_entry
 from .archive import search as archive_search
-from .audit import AuditEvent
+from .audit import AuditEvent, canonical_json
 from .auth import AuthorizationError, Role, User, hash_password, require, verify_password
 from .confidential import ConfidentialTerms
 from .connectors.base import EgressPolicy
@@ -56,6 +57,7 @@ from .policy import (
     unseal,
     verify_totp,
 )
+from .quality import ItemResult, QualityReview, parse_checklist, problems_for_pass
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.builder import apply_engagement
@@ -527,6 +529,11 @@ def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> 
             update["approved"] = True
         sections.append(sec.model_copy(update=update) if update else sec)
     return new.model_copy(update={"sections": sections})
+
+
+def _report_sha(draft: ReportDraft) -> str:
+    """점검표가 어느 보고서 내용에 대한 것인지 묶는 해시."""
+    return hashlib.sha256(canonical_json(draft.model_dump(mode="json")).encode()).hexdigest()
 
 
 class ProjectService:
@@ -2614,7 +2621,15 @@ class ProjectService:
         if step in ("approval", "issued") and reviewer == user.username:
             raise AuthorizationError("검토한 사람은 승인·발행할 수 없습니다 (직무 분리)")
 
-    def pass_gate(self, user: User, pid: str, gate: Literal["review", "approval"]) -> None:
+    def pass_gate(
+        self,
+        user: User,
+        pid: str,
+        gate: Literal["review", "approval"],
+        checklist: Mapping[str, Any] | None = None,
+    ) -> None:
+        """검토·최종 승인. 검토는 내부 품질관리 점검표(실무가이드 <표 8>)를 모두 적합 또는
+        해당 없음으로 채워야 통과한다. 승인은 검토한 그 보고서 내용일 때만 된다."""
         role = Role.REVIEWER if gate == "review" else Role.APPROVER
         require(user, role)
         rep = self._require_report(user, pid)
@@ -2625,6 +2640,21 @@ class ProjectService:
             row = self._row(s, user, pid)
             self._check_duties(row, user, gate)
             purpose = row.purpose
+            stored = row.quality_review
+        items: dict[str, ItemResult] = {}
+        if gate == "review":
+            if checklist is None:
+                raise StateError("내부 품질관리 점검표를 작성해야 검토를 통과시킬 수 있습니다")
+            items = parse_checklist(checklist)
+            problems = problems_for_pass(items)
+            if problems:
+                raise StateError("품질관리 점검표: " + "; ".join(problems))
+        else:
+            review = QualityReview.model_validate(stored) if stored else None
+            if review is None or review.outcome != "passed":
+                raise StateError("검토자의 품질관리 점검표가 없습니다. 검토를 먼저 받으세요")
+            if review.report_sha256 != _report_sha(draft):
+                raise StateError("검토 뒤 보고서가 바뀌었습니다. 다시 검토를 받으세요")
         qa = self._check(
             draft, pid, self._spec(purpose), latest[1], latest[2], for_issue=gate == "approval"
         )
@@ -2640,12 +2670,59 @@ class ProjectService:
                 # 다시 검토하면 최종 승인이 조용히 풀리므로 막는다: 반려 후 다시 진행한다
                 raise StateError("이미 최종 승인된 보고서입니다. 바꿀 것이 있으면 반려하세요")
             self._graph_update(s, row, gate, NodeStatus.CONFIRMED, user)
+            if gate == "review":
+                review = QualityReview(
+                    items=items,
+                    by=user.username,
+                    at=now(),
+                    report_sha256=_report_sha(draft),
+                    outcome="passed",
+                )
+                row.quality_review = review.model_dump(mode="json")
+        if gate == "review" and review is not None:
+            self.audit.append(
+                user.actor,
+                "quality.review",
+                pid,
+                {"outcome": "passed", "counts": review.counts(), "report_id": draft.id},
+            )
 
-    def return_to_evaluator(self, user: User, pid: str, comment: str) -> None:
-        """검토자·승인자가 의견과 함께 평가자에게 되돌린다. 검토·승인 단계는 다시 해야 한다."""
+    def quality_review(self, user: User, pid: str) -> QualityReview | None:
+        with self.db.session() as s:
+            stored = self._row(s, user, pid).quality_review
+        return QualityReview.model_validate(stored) if stored else None
+
+    def return_to_evaluator(
+        self,
+        user: User,
+        pid: str,
+        comment: str,
+        checklist: Mapping[str, Any] | None = None,
+    ) -> None:
+        """검토자·승인자가 의견과 함께 평가자에게 되돌린다. 검토·승인 단계는 다시 해야 한다.
+
+        검토자가 점검표를 함께 보내면(일부만 적어도 된다) 보완 항목과 의견을 반려 사유에 붙인다.
+        """
         if not (user.has(Role.REVIEWER) or user.has(Role.APPROVER)):
             raise AuthorizationError("검토자·승인자만 반려할 수 있습니다")
         text = strip_control(comment).strip()
+        review: QualityReview | None = None
+        if checklist is not None:
+            items = parse_checklist(checklist)
+            rep = self._require_report(user, pid)
+            review = QualityReview(
+                items=items,
+                by=user.username,
+                at=now(),
+                report_sha256=_report_sha(rep[1]),
+                outcome="returned",
+            )
+            blank = [i.id for i, note in review.fixes() if not note]
+            if blank:
+                raise ValueError(f"보완 항목에는 의견을 적으세요: {', '.join(blank)}")
+            fixes = "; ".join(f"[{i.id}] {note}" for i, note in review.fixes())
+            if fixes:
+                text = f"{text} (품질관리 보완: {fixes})" if text else f"품질관리 보완: {fixes}"
         if not text:
             raise ValueError("반려 사유를 적으세요")
         with self.db.session() as s, s.begin():
@@ -2657,6 +2734,8 @@ class ProjectService:
                 if graph.status(node) != NodeStatus.PENDING:
                     graph.mark(node, NodeStatus.PENDING, by=user.username, note="반려")
             row.graph = graph.dump()
+            if review is not None:
+                row.quality_review = review.model_dump(mode="json")
             role = "승인자" if user.has(Role.APPROVER) and not user.has(Role.REVIEWER) else "검토자"
             row.review_comments = [
                 *(row.review_comments or []),
@@ -2665,7 +2744,7 @@ class ProjectService:
                     "by": user.username,
                     "role": role,
                     "kind": "return",
-                    "text": text[:2000],
+                    "text": text[:4000],
                 },
             ]
         self.audit.append(
@@ -2674,6 +2753,13 @@ class ProjectService:
             pid,
             {"comment_sha256": hashlib.sha256(text.encode()).hexdigest()},
         )
+        if review is not None:
+            self.audit.append(
+                user.actor,
+                "quality.review",
+                pid,
+                {"outcome": "returned", "counts": review.counts()},
+            )
 
     def review_comments(self, user: User, pid: str) -> list[dict[str, Any]]:
         with self.db.session() as s:

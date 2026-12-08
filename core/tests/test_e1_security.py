@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from tve_engine.io import read_document
 
 from tve_core.auth import AuthorizationError, Role, User
+from tve_core.quality import all_ok
 from tve_core.service import ProjectService, StateError
 from tve_core.web.app import create_app
 
@@ -103,7 +104,7 @@ def test_s1_separation_of_duties_covers_members_editors_and_reviewer(
     # 참여자로 추가된 겸임자가 입력을 고치면 검토할 수 없다
     service.set_member(u["kim"], pid, "dual", add=True)
     with pytest.raises(AuthorizationError, match="직무 분리"):
-        service.pass_gate(u["dual"], pid, "review")
+        service.pass_gate(u["dual"], pid, "review", all_ok())
     # 참여자에서 빠져도 수정 기록이 남아 있으면 여전히 안 된다
     service.save_input_section(
         u["dual"], pid, service.input_draft(u["dual"], pid)[0], {"x": "메모"}, "basics"
@@ -113,10 +114,10 @@ def test_s1_separation_of_duties_covers_members_editors_and_reviewer(
     service.run_valuation(u["kim"], pid)
     _report(service, u["kim"], pid)
     with pytest.raises(AuthorizationError, match="직무 분리"):
-        service.pass_gate(u["dual"], pid, "review")
+        service.pass_gate(u["dual"], pid, "review", all_ok())
 
     # 검토·승인을 함께 가진 사람이 검토하면, 같은 사람이 승인·발행할 수 없다
-    service.pass_gate(u["both"], pid, "review")
+    service.pass_gate(u["both"], pid, "review", all_ok())
     with pytest.raises(AuthorizationError, match="검토한 사람"):
         service.pass_gate(u["both"], pid, "approval")
     service.pass_gate(u["park"], pid, "approval")
@@ -149,7 +150,7 @@ def test_s8_delete_requires_whole_revision_family(
 ) -> None:
     u = _users(service)
     pid = _ready(service, u["kim"], "회사명: 사본테스트\n본문".encode())
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     service.issue(u["park"], pid)
     rev = service.create_revision(u["kim"], pid, "오기 정정")
