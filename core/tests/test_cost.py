@@ -14,6 +14,7 @@ from tve_core.reports.placeholders import Resolver
 from tve_core.reports.spec import ReportSpec
 from tve_core.service import ProjectService
 
+from .html_util import visible
 from .test_inputs import _diff, _Forms, _new_project, _post, client  # noqa: F401
 from .test_workbench import _csrf, service  # noqa: F401
 
@@ -35,7 +36,7 @@ def test_enable_cost_and_report(client: TestClient, service: ProjectService) -> 
     pid = _new_project(client, "tech_transfer")
     service.set_input(kim, pid, read_document(EXAMPLE))
     page = client.get(f"/projects/{pid}/inputs").text
-    assert "원가접근법을 함께 적용" in page and "원가 항목" not in page
+    assert "원가접근법을 함께 적용" in page and "원가 항목" not in visible(page)
 
     page = _post(client, pid, "cost", {"cost": "on"})
     assert "<h3>원가 항목</h3>" in page

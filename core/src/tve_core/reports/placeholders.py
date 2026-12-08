@@ -155,6 +155,7 @@ class Resolver:
                 values |= {
                     "contribution_amount": fmt_money(r.in_kind.contribution_amount, self.unit),
                     "conservative_value": fmt_money(r.in_kind.conservative_value, self.unit),
+                    "conservative_basis": r.in_kind.conservative_basis,
                     "coverage": f"{r.in_kind.coverage:.2f}배",
                 }
             if key not in values:

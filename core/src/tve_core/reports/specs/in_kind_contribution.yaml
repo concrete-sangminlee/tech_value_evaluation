@@ -73,6 +73,15 @@ sections:
       - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였으며, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
     tables: [life, discount, contribution, cashflow]
 
+  - id: royalty
+    title: 가치 산정 — 로열티공제법
+    kind: tables
+    requires_result: [royalty]
+    template:
+      - text: "{{v:royalty_rate_text}}"
+      - text: "{{v:royalty_value_text}}"
+    tables: [royalty_rate, royalty_cashflow]
+
   - id: rnpv
     title: 가치 산정 — 위험조정 순현재가치법 (rNPV)
     kind: tables
@@ -89,13 +98,21 @@ sections:
       - text: "{{v:cost_text}}"
     tables: [cost]
 
+  - id: conclusion
+    title: 평가 결론
+    kind: tables
+    requires_result: [conclusion]
+    template:
+      - text: "평가방법별 결과와 결론 근거는 다음 표와 같으며, 최종 평가액은 {{v:concluded_value}}이다."
+    tables: [conclusion]
+
   - id: conservatism
     title: 과대평가 방지 점검
     kind: tables
     template:
       - text: "{{clause:conservatism}}"
         clause: conservatism
-      - text: "보수적 하한은 {{v:conservative_value}}이다."
+      - text: "보수적 하한은 {{v:conservative_value}}({{v:conservative_basis}})이다."
     tables: [sensitivity_one_way, scenarios, in_kind_checks]
 
   - id: opinion

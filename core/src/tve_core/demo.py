@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from .auth import Role
+from .institution import InstitutionProfile, Qualification
 from .service import ProjectService, Settings
 
 DEMO_PASSWORD = "demo-password-1"
@@ -68,6 +69,16 @@ def seed(service: ProjectService) -> str:
     for username, name, roles in USERS:
         user = service.create_user(username, name, DEMO_PASSWORD, roles, by=admin)
         admin = admin or user
+    assert admin is not None
+    # 가상 기관: 세 목적을 모두 시연할 수 있게 자격을 등록한다 (실제 기관은 관리자 화면에서 등록)
+    service.set_institution(
+        admin,
+        InstitutionProfile(
+            name="가상기술평가원 (시연)",
+            qualifications=[Qualification.TECH_TRANSFER_ACT, Qualification.INVENTION_ACT],
+            designation="시연용 가상 지정",
+        ),
+    )
     evaluator = service.get_user("evaluator")
     pid = service.create_project(evaluator, "예시: 가상 소재 기술 IP 담보 평가", date(2026, 12, 31))
     service.upload(

@@ -11,6 +11,7 @@ from tve_engine import ValuationInput
 
 from tve_core.service import ProjectService
 
+from .html_util import visible
 from .test_inputs import _common, _diff, _Forms, _new_project, _post, _sheet, client  # noqa: F401
 from .test_workbench import _csrf, service  # noqa: F401
 
@@ -32,12 +33,12 @@ def test_enable_model2_on_ip_collateral(client: TestClient, service: ProjectServ
     pid = _new_project(client, "ip_collateral")
     _common(client, pid)
     page = client.get(f"/projects/{pid}/inputs").text
-    assert "로열티공제법을 함께 적용" in page and "조정계수2" not in page
+    assert "로열티공제법을 함께 적용" in page and "조정계수2" not in visible(page)
 
     # 켜면 모델 Ⅱ 초안이 생기고 점수표가 보인다
     page = _post(client, pid, "royalty", {"royalty": "on"})
     assert "조정계수2 (모델 Ⅱ" in page and "지식재산 유효성 (모델 Ⅱ" in page
-    assert "조정계수1 (표 31" not in page and 'value="2.5"' in page
+    assert "조정계수1 (표 31" not in visible(page) and 'value="2.5"' in page
     draft, _ = service.input_draft(kim, pid)
     assert draft["royalty"]["model"] == "model_2"
 

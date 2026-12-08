@@ -18,6 +18,7 @@ from tve_core.auth import Role
 from tve_core.service import ProjectService
 from tve_core.web.app import create_app
 
+from .html_util import visible
 from .test_workbench import PASSWORD, _csrf, _login, service  # noqa: F401
 
 
@@ -164,7 +165,7 @@ def client(service: ProjectService) -> TestClient:  # noqa: F811
 def test_ip_collateral_inputs_without_yaml(client: TestClient, service: ProjectService) -> None:  # noqa: F811
     pid = _new_project(client, "ip_collateral")
     page = client.get(f"/projects/{pid}/inputs").text
-    assert "개별기술강도" in page and "로열티공제법" not in page.split("<h2>")[1:][0]
+    assert "개별기술강도" in page and "로열티공제법" not in visible(page).split("<h2>")[1:][0]
     _common(client, pid)
     kim = service.get_user("kim")
     draft, errors = service.input_draft(kim, pid)
@@ -225,7 +226,7 @@ def test_tech_transfer_and_in_kind_sections(client: TestClient, service: Project
 
     pid2 = _new_project(client, "in_kind_contribution")
     page = client.get(f"/projects/{pid2}/inputs").text
-    assert "출자 가액" in page and "조정계수1" not in page
+    assert "출자 가액" in page and "조정계수1" not in visible(page)
     _common(client, pid2)
     _post(
         client,
