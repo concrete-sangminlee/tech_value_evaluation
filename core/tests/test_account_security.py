@@ -117,10 +117,11 @@ def test_forced_password_change_and_mfa_enrollment(strict: ProjectService) -> No
     boss.post("/account/mfa/confirm", data={"csrf": token, "code": "000000"})
     assert "코드가 맞지 않습니다" in boss.get("/account").text
     token = _csrf(boss, "/account")
-    boss.post("/account/mfa/confirm", data={"csrf": token, "code": policy.totp(secret)})
-    page = boss.get("/account").text
+    page = boss.post("/account/mfa/confirm", data={"csrf": token, "code": policy.totp(secret)}).text
     codes = re.findall(r"[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}", page)
     assert len(codes) == 8
+    # 복구 코드는 확인 응답에서 한 번만 보이고 쿠키에 싣지 않는다
+    assert not re.findall(r"[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}", boss.get("/account").text)
     assert boss.get("/admin/users").status_code == 200
     later = boss.get("/account").text  # 복구 코드는 한 번만 표시
     assert not re.findall(r"[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}", later)

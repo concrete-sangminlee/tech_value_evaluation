@@ -16,7 +16,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from tve_core.auth import Role
+from tve_core.auth import AuthorizationError, Role
 from tve_core.service import ProjectService, Settings
 from tve_core.sso import OidcConfig
 from tve_core.web.app import create_app
@@ -117,24 +117,65 @@ def _sso(client: TestClient, idp: FakeIdp) -> httpx.Response:
     return client.get(idp.authorize(start.headers["location"]))
 
 
-def test_sso_login_binds_subject_and_skips_local_mfa(svc: ProjectService, idp: FakeIdp) -> None:
+def test_sso_login_requires_admin_link_and_blocks_local_password(
+    svc: ProjectService, idp: FakeIdp
+) -> None:
     admin = svc.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
     svc.create_user("kim", "김평가", "temporary-pass-1", [Role.EVALUATOR, Role.ADMIN], by=admin)
     client = TestClient(create_app(svc), follow_redirects=False)
     assert "기관 통합 로그인" in client.get("/login").text
+
+    # 연결 전: preferred_username이 같아도 자동 연결하지 않는다 (기본값)
+    r = _sso(client, idp)
+    assert r.headers["location"] == "/login"
+    assert "연결되지 않은 통합 로그인" in client.get("/login").text
+    assert not svc.account(svc.get_user("kim"))["sso"]
+
+    # 관리자가 IdP 식별자로 연결한 뒤에는 들어온다
+    svc.link_sso(admin, "kim", f"{ISSUER}|u-123")
     r = _sso(client, idp)
     assert r.headers["location"] == "/"
     # 통합 로그인 계정은 임시 비밀번호 변경·자체 2단계 인증 강제 대상이 아니다
     assert client.get("/").status_code == 200
     assert svc.account(svc.get_user("kim"))["sso"]
 
+    # 연결된 계정은 로컬 비밀번호로 로그인할 수 없다 (2단계 인증 우회 방지)
+    assert svc.login("kim", "temporary-pass-1") == (None, "invalid")
+    assert "auth.local_blocked" in {e.action for e in svc.audit.events}
+
     # 같은 사용자명이라도 다른 IdP 식별자로는 들어올 수 없다
     idp.claims = {"sub": "attacker", "preferred_username": "kim"}
     other = TestClient(create_app(svc), follow_redirects=False)
     assert _sso(other, idp).headers["location"] == "/login"
-    assert "다른 통합 로그인 계정" in other.get("/login").text
     actions = {e.action for e in svc.audit.events}
-    assert {"auth.sso", "auth.sso_failed"} <= actions
+    assert {"auth.sso", "auth.sso_failed", "user.sso_link"} <= actions
+
+    # 연결을 풀면 로컬 비밀번호가 다시 된다
+    svc.link_sso(admin, "kim", None)
+    assert svc.login("kim", "temporary-pass-1")[1] in ("ok", "mfa")
+
+
+def test_sso_auto_link_never_binds_privileged_accounts(svc: ProjectService, idp: FakeIdp) -> None:
+    admin = svc.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
+    svc.create_user("kim", "김평가", "temporary-pass-1", [Role.EVALUATOR], by=admin)
+    svc.create_user("lee", "이검토", "temporary-pass-2", [Role.REVIEWER], by=admin)
+    claims_kim = {"iss": ISSUER, "sub": "u-1", "preferred_username": "kim"}
+    user = svc.sso_login(claims_kim, "preferred_username", auto_link=True)
+    assert user.username == "kim"
+    with pytest.raises(AuthorizationError):
+        svc.sso_login(
+            {"iss": ISSUER, "sub": "u-2", "preferred_username": "lee"},
+            "preferred_username",
+            auto_link=True,
+        )
+    with pytest.raises(AuthorizationError):
+        svc.sso_login(
+            {"iss": ISSUER, "sub": "u-3", "preferred_username": "admin"},
+            "preferred_username",
+            auto_link=True,
+        )
+    with pytest.raises(ValueError):
+        svc.link_sso(admin, "lee", f"{ISSUER}|u-1")  # 이미 kim에 연결된 식별자
 
 
 def test_sso_rejects_unknown_user_and_bad_tokens(svc: ProjectService, idp: FakeIdp) -> None:
@@ -142,7 +183,7 @@ def test_sso_rejects_unknown_user_and_bad_tokens(svc: ProjectService, idp: FakeI
     client = TestClient(create_app(svc), follow_redirects=False)
     idp.claims = {"sub": "u-9", "preferred_username": "nobody"}
     assert _sso(client, idp).headers["location"] == "/login"
-    assert "등록되지 않은 계정" in client.get("/login").text
+    assert "연결되지 않은 통합 로그인" in client.get("/login").text
 
     idp.claims = {"sub": "u-1", "preferred_username": "admin"}
     for override, message in [

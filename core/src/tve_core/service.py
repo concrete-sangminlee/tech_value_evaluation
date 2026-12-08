@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -14,12 +15,13 @@ import secrets
 import socket
 import threading
 import time
+import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from tve_engine import ValuationInput, evaluate_full
 from tve_engine.models import ValuationResult
 from tve_engine.reference import ReferenceStore, ReferenceTable
@@ -36,6 +38,7 @@ from .confidential import ConfidentialTerms
 from .connectors.base import EgressPolicy
 from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
+from .documents.safety import check_size, check_zip
 from .evidence.models import Evidence
 from .graph import NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
@@ -53,11 +56,13 @@ from .policy import (
 )
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
+from .reports.models import strip_control
 from .reports.qa import QaReport, Severity
 from .scanning import ClamdScanner, Scanner, describe, find_injection, find_pii, mask_pii
 from .security import DataClass
 from .sso import OidcConfig
 from .storage import (
+    AuthFailureRow,
     BlobStore,
     Database,
     DbAuditLog,
@@ -95,6 +100,54 @@ def _token_hash(token: str) -> str:
 
 def _utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+# 직무 분리 판단에 쓰는 "작성·수정" 감사 행위
+AUTHOR_ACTIONS = frozenset(
+    {
+        "document.upload",
+        "input.update",
+        "proposal.accept",
+        "proposal.reject",
+        "report.edit",
+        "report.add_sentence",
+        "report.approve_section",
+        "terms.update",
+        "job.enqueue",
+    }
+)
+GATE_NODES = frozenset({"review", "approval", "issued"})
+
+PRIVILEGED_ROLES = frozenset({Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN})
+
+
+def _docx_external_links(data: bytes) -> set[str]:
+    """DOCX 관계 파일에서 외부(TargetMode=External) 연결의 종류를 모은다. 하이퍼링크는 허용."""
+    import defusedxml.ElementTree as SafeET
+
+    kinds: set[str] = set()
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for name in zf.namelist():
+            if not name.endswith(".rels"):
+                continue
+            root = SafeET.fromstring(zf.read(name))
+            for rel in root:
+                if rel.get("TargetMode") == "External":
+                    kind = (rel.get("Type") or "").rsplit("/", 1)[-1]
+                    if kind != "hyperlink":
+                        kinds.add(kind or "unknown")
+    return kinds
+
+
+MAX_SENTENCE_HISTORY = 20
+
+
+def _clean_text(text: str) -> str:
+    """평가자가 쓴 문장: 제어 문자 제거 (DOCX·HWPX가 열리지 않는 원인), 앞뒤 공백 정리."""
+    cleaned = strip_control(text).strip()
+    if not cleaned:
+        raise ValueError("문장이 비어 있습니다")
+    return cleaned
 
 
 class _Heartbeat:
@@ -426,7 +479,6 @@ class ProjectService:
         self.scanner: Scanner | None = (
             ClamdScanner.from_url(settings.av_url) if settings.av_url else None
         )
-        self._failures: dict[str, list[float]] = {}
 
     # ------------------------------------------------------------------ 사용자
 
@@ -469,37 +521,74 @@ class ProjectService:
         )
         return User(username=username, display_name=display_name, roles=roles)
 
-    def authenticate(self, username: str, password: str) -> User | None:
-        """로그인. 연속 실패가 한도를 넘으면 일정 시간 잠근다 (프로세스 단위)."""
-        import time
+    def _failure_key(self, kind: str, username: str) -> str:
+        if kind == "login":
+            return "login:" + hashlib.sha256(username.encode()).hexdigest()[:40]
+        return f"{kind}:{username}"[:128]
 
-        failures = [
-            t
-            for t in self._failures.get(username, [])
-            if time.monotonic() - t < self.settings.login_lockout_seconds
-        ]
-        if len(failures) >= self.settings.login_max_failures:
-            self.audit.append(f"user:{username}", "auth.locked", None, {})
-            return None
+    def _recent_failures(self, key: str) -> int:
+        since = now() - timedelta(seconds=self.settings.login_lockout_seconds)
+        with self.db.session() as s:
+            rows = s.scalars(
+                select(AuthFailureRow.id).where(
+                    AuthFailureRow.key == key, AuthFailureRow.at >= since
+                )
+            )
+            return len(list(rows))
+
+    def _record_failure(self, key: str) -> None:
+        cutoff = now() - timedelta(seconds=max(self.settings.login_lockout_seconds, 86400))
+        with self.db.session() as s, s.begin():
+            s.add(AuthFailureRow(key=key, at=now()))
+            s.execute(delete(AuthFailureRow).where(AuthFailureRow.at < cutoff))
+
+    def _clear_failures(self, key: str) -> None:
+        with self.db.session() as s, s.begin():
+            s.execute(delete(AuthFailureRow).where(AuthFailureRow.key == key))
+
+    def _login_actor(self, username: str, exists: bool) -> str:
+        # 없는 아이디는 원문을 남기지 않는다
+        # (아이디 칸에 잘못 친 비밀번호가 감사 로그에 영구히 남는 것 방지)
+        if exists:
+            return f"user:{username}"
+        return "unknown:" + hashlib.sha256(username.encode()).hexdigest()[:16]
+
+    def authenticate(self, username: str, password: str) -> User | None:
+        """로그인. 연속 실패가 한도를 넘으면 일정 시간 잠근다 (DB 기록, 모든 워커 공통).
+
+        통합 로그인(SSO)에 연결된 계정은 로컬 비밀번호로 로그인할 수 없다 (2단계 인증 우회 방지).
+        관리자가 연결을 풀면 다시 쓸 수 있다.
+        """
+        key = self._failure_key("login", username)
         with self.db.session() as s:
             row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
-        ok = row is not None and row.active and verify_password(password, row.password_hash)
-        self.audit.append(f"user:{username}", "auth.login" if ok else "auth.failed", None, {})
+            exists = row is not None
+            sso_bound = bool(row is not None and row.sso_subject)
+            ok = row is not None and row.active and verify_password(password, row.password_hash)
+        actor = self._login_actor(username, exists)
+        if self._recent_failures(key) >= self.settings.login_max_failures:
+            self.audit.append(actor, "auth.locked", None, {})
+            return None
+        if ok and sso_bound:
+            self.audit.append(actor, "auth.local_blocked", None, {"reason": "sso_bound"})
+            self._record_failure(key)
+            return None
+        self.audit.append(actor, "auth.login" if ok else "auth.failed", None, {})
         if ok:
-            self._failures.pop(username, None)
+            self._clear_failures(key)
             return self.get_user(username)
-        self._failures[username] = [*failures, time.monotonic()]
+        self._record_failure(key)
         return None
 
     def is_locked(self, username: str) -> bool:
-        import time
+        return self._recent_failures(self._failure_key("login", username)) >= (
+            self.settings.login_max_failures
+        )
 
-        recent = [
-            t
-            for t in self._failures.get(username, [])
-            if time.monotonic() - t < self.settings.login_lockout_seconds
-        ]
-        return len(recent) >= self.settings.login_max_failures
+    def is_sso_bound(self, username: str) -> bool:
+        with self.db.session() as s:
+            row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            return bool(row is not None and row.sso_subject)
 
     def get_user(self, username: str) -> User:
         with self.db.session() as s:
@@ -540,8 +629,8 @@ class ProjectService:
 
     def verify_second_factor(self, username: str, code: str) -> bool:
         """TOTP 코드(재사용 불가) 또는 1회용 복구 코드 확인."""
-        key = f"mfa:{username}"
-        if self.is_locked(key):
+        key = self._failure_key("mfa", username)
+        if self._recent_failures(key) >= self.settings.login_max_failures:
             self.audit.append(f"user:{username}", "auth.mfa_locked", None, {})
             return False
         ok, method = False, "totp"
@@ -557,8 +646,10 @@ class ProjectService:
         self.audit.append(
             f"user:{username}", "auth.mfa" if ok else "auth.mfa_failed", None, {"method": method}
         )
-        if not ok:
-            self._failures[key] = [*self._failures.get(key, []), time.monotonic()]
+        if ok:
+            self._clear_failures(key)
+        else:
+            self._record_failure(key)
         return ok
 
     def mfa_begin(self, user: User) -> tuple[str, str]:
@@ -570,6 +661,16 @@ class ProjectService:
                 raise StateError("이미 2단계 인증을 쓰고 있습니다")
             row.mfa_secret = seal(secret, self._mfa_master())
         return secret, otpauth_uri(secret, user.username)
+
+    def mfa_pending(self, user: User) -> dict[str, str] | None:
+        """등록을 시작했지만 아직 확인하지 않은 2단계 인증 (인증 앱에 넣을 키·주소).
+        코드를 잘못 넣어도 같은 키로 다시 시도할 수 있다."""
+        with self.db.session() as s:
+            row = self._user_row(s, user.username)
+            if row.mfa_enabled or not row.mfa_secret:
+                return None
+            secret = unseal(row.mfa_secret, self._mfa_master())
+        return {"secret": secret, "uri": otpauth_uri(secret, user.username)}
 
     def mfa_confirm(self, user: User, code: str) -> list[str]:
         """인증 앱 코드로 등록을 마친다. 복구 코드(한 번만 보여 줌)를 돌려준다."""
@@ -628,29 +729,68 @@ class ProjectService:
             {"user": username, "by_admin": by.username != username},
         )
 
-    def sso_login(self, claims: dict[str, Any], username_claim: str) -> User:
-        """검증된 OIDC 클레임으로 계정을 찾는다. 계정은 관리자가 미리 만들어 둬야 한다."""
+    def sso_login(
+        self, claims: dict[str, Any], username_claim: str, *, auto_link: bool = False
+    ) -> User:
+        """검증된 OIDC 클레임으로 계정을 찾는다. 계정은 관리자가 미리 만들어 둬야 한다.
+
+        계정은 IdP 식별자(iss|sub)로만 찾는다. 관리자가 미리 연결하거나(`link_sso`),
+        auto_link를 켠 경우에만 첫 로그인 때 username_claim으로 연결한다. 이 값은 IdP에서
+        바뀔 수 있어, 검토·승인·감사·관리자 역할 계정은 자동 연결하지 않는다.
+        """
         subject = f"{claims['iss']}|{claims['sub']}"
         with self.db.session() as s, s.begin():
             row = s.scalars(select(UserRow).where(UserRow.sso_subject == subject)).first()
             if row is None:
                 username = str(claims.get(username_claim) or "")
-                row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
-                if row is None or not username:
+                cand = (
+                    s.scalars(select(UserRow).where(UserRow.username == username)).first()
+                    if auto_link and username
+                    else None
+                )
+                privileged = {r.value for r in PRIVILEGED_ROLES}
+                if cand is None or cand.sso_subject is not None or privileged & set(cand.roles):
                     self.audit.append(
-                        f"sso:{subject}", "auth.sso_unknown", None, {"username": username}
+                        f"sso:{subject}",
+                        "auth.sso_unknown",
+                        None,
+                        {"username_len": len(username)},
                     )
                     raise AuthorizationError(
-                        "워크벤치에 등록되지 않은 계정입니다. 관리자에게 계정 생성을 요청하세요"
+                        "워크벤치 계정에 연결되지 않은 통합 로그인입니다. 관리자에게 이 식별자로 "
+                        f"계정 연결을 요청하세요: {subject}"
                     )
-                if row.sso_subject is not None:
-                    raise AuthorizationError("이미 다른 통합 로그인 계정에 연결된 사용자입니다")
-                row.sso_subject = subject
+                cand.sso_subject = subject
+                row = cand
+                self.audit.append(
+                    f"user:{row.username}", "auth.sso_link", None, {"issuer": claims["iss"]}
+                )
             if not row.active:
                 raise AuthorizationError("비활성 계정입니다")
             username = row.username
         self.audit.append(f"user:{username}", "auth.sso", None, {"issuer": claims["iss"]})
         return self.get_user(username)
+
+    def link_sso(self, by: User, username: str, subject: str | None) -> None:
+        """관리자가 계정에 IdP 식별자(iss|sub)를 연결하거나 푼다. 연결된 계정은 로컬 비밀번호
+        로그인이 막힌다."""
+        require(by, Role.ADMIN)
+        if subject is not None:
+            subject = subject.strip()
+            if "|" not in subject or len(subject) > 255:
+                raise ValueError("식별자는 '발급자|sub' 형식이어야 합니다")
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, username)
+            if subject is not None:
+                other = s.scalars(select(UserRow).where(UserRow.sso_subject == subject)).first()
+                if other is not None and other.username != username:
+                    raise ValueError("이미 다른 계정에 연결된 식별자입니다")
+            row.sso_subject = subject or None
+        self.audit.append(
+            by.actor, "user.sso_link" if subject else "user.sso_unlink", None, {"user": username}
+        )
+        if subject:
+            self.revoke_sessions(by, username, "통합 로그인 연결")
 
     def account_actions(self, user: User) -> list[str]:
         """로그인 후 먼저 해야 할 일: change_password, enroll_mfa."""
@@ -756,12 +896,21 @@ class ProjectService:
         self.audit.append(user.actor, "project.create", pid, {"purpose": purpose})
         return pid
 
-    def _row(self, s: Any, user: User, pid: str) -> ProjectRow:
+    def _row(self, s: Any, user: User, pid: str, *, write: bool = False) -> ProjectRow:
+        """프로젝트 행과 접근 권한.
+
+        읽기: 참여자, 또는 검토·승인·감사·관리자 역할 (전체 열람).
+        쓰기(평가자 작업: 자료·입력·산정·보고서 편집): 참여자만. 다른 역할을 함께 가진
+        사용자라도 참여하지 않은 프로젝트는 고칠 수 없다.
+        """
         row = s.get(ProjectRow, pid)
         if row is None:
             raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+        member = user.username in (row.members or [])
+        if write and not member:
+            raise AuthorizationError("프로젝트 참여 평가자만 바꿀 수 있습니다")
         reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
-        if user.username not in row.members and not reviewers & set(user.roles):
+        if not member and not reviewers & set(user.roles):
             raise AuthorizationError("이 프로젝트에 접근할 권한이 없습니다")
         return row  # type: ignore[no-any-return]
 
@@ -870,12 +1019,51 @@ class ProjectService:
     def _graph(self, row: ProjectRow) -> ValuationGraph:
         return ValuationGraph.for_purpose(row.purpose, row.graph)
 
-    def delete_project(self, user: User, pid: str, reason: str) -> dict[str, int]:
+    def revision_family(self, pid: str) -> list[str]:
+        """같은 평가의 판 묶음 (원본과 모든 개정판). 개정판에는 원문·입력 사본이 있다."""
+        with self.db.session() as s:
+            rows = {r.id: r.revision_of for r in s.scalars(select(ProjectRow))}
+        if pid not in rows:
+            raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+        root = pid
+        seen: set[str] = set()
+        while rows.get(root) and rows[root] in rows and root not in seen:
+            seen.add(root)
+            root = rows[root]  # type: ignore[assignment]
+        family, frontier = [root], [root]
+        while frontier:
+            nxt = [c for c, parent in rows.items() if parent in frontier and c not in family]
+            family.extend(nxt)
+            frontier = nxt
+        return family
+
+    def delete_project(
+        self, user: User, pid: str, reason: str, *, include_revisions: bool = False
+    ) -> dict[str, int]:
         """데이터 삭제 요청 처리 (관리자). 업무 데이터와 원본 파일을 지우고, 감사 로그에는
-        삭제 사실만 남긴다 (원문 없음)."""
+        삭제 사실만 남긴다 (원문 없음).
+
+        개정판에는 원문·입력 사본이 들어 있어, 한 판만 지우면 사본이 남는다. 그래서 판이
+        여럿이면 include_revisions로 묶음 전체를 지울 때만 삭제한다.
+        """
         require(user, Role.ADMIN)
         if not reason.strip():
             raise ValueError("삭제 사유가 필요합니다")
+        family = self.revision_family(pid)
+        if len(family) > 1:
+            if not include_revisions:
+                raise ValueError(
+                    f"이 평가에는 판이 {len(family)}개 있습니다 (개정판에 원문 사본 포함). "
+                    "판 묶음 전체를 함께 삭제하세요"
+                )
+            total: dict[str, int] = {}
+            for member in reversed(family):  # 개정판부터
+                for k, v in self._delete_one(user, member, reason).items():
+                    total[k] = total.get(k, 0) + v
+            return total
+        return self._delete_one(user, pid, reason)
+
+    def _delete_one(self, user: User, pid: str, reason: str) -> dict[str, int]:
         counts: dict[str, int] = {}
         with self.db.session() as s, s.begin():
             row = s.get(ProjectRow, pid)
@@ -941,8 +1129,11 @@ class ProjectService:
             return
         with self.db.session() as s, s.begin():
             row = s.get(SessionRow, _token_hash(token))
-            if row is not None and row.revoked_at is None:
-                row.revoked_at = now()
+            if row is None or row.revoked_at is not None:
+                return
+            row.revoked_at = now()
+            username = row.username
+        self.audit.append(f"user:{username}", "auth.logout", None, {})
 
     def revoke_sessions(self, by: User | None, username: str, reason: str) -> int:
         """사용자의 모든 세션을 끊는다 (관리자 또는 본인, 비밀번호 변경 시 자동)."""
@@ -987,6 +1178,10 @@ class ProjectService:
 
     def set_retention(self, user: User, pid: str, until: date | None) -> None:
         require(user, Role.ADMIN)
+        if until is not None and until < date.today():
+            raise ValueError(
+                "보존 기한은 오늘 이후여야 합니다 (지난 날짜는 다음 만료 삭제 때 바로 지워짐)"
+            )
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             row.retain_until = until
@@ -1007,10 +1202,25 @@ class ProjectService:
     def purge_expired(self, user: User, on: date | None = None) -> list[str]:
         """보존 기한이 지난 프로젝트를 삭제한다 (관리자, crypto-shredding)."""
         require(user, Role.ADMIN)
-        purged = []
-        for p in self.expired_projects(on):
-            self.delete_project(user, p["id"], f"보존 기간 만료 ({p['retain_until']})")
-            purged.append(p["id"])
+        purged: list[str] = []
+        expired = {p["id"]: p for p in self.expired_projects(on)}
+        for pid, p in expired.items():
+            if pid in purged:
+                continue
+            family = self.revision_family(pid)
+            if any(m not in expired for m in family):
+                # 보존 기한이 남은 판이 있으면 묶음 전체를 남긴다 (사본만 지우면 의미가 없다)
+                self.audit.append(
+                    user.actor, "project.purge_skipped", pid, {"reason": "revision_retained"}
+                )
+                continue
+            self.delete_project(
+                user,
+                pid,
+                f"보존 기간 만료 ({p['retain_until']})",
+                include_revisions=len(family) > 1,
+            )
+            purged.extend(family)
         return purged
 
     # ------------------------------------------------------------------ 기준표
@@ -1125,6 +1335,20 @@ class ProjectService:
 
         import docx
 
+        # 업로드 문서와 같은 안전 검사 (크기·압축 폭탄·백신), 그리고 외부 연결 금지:
+        # 양식은 모든 보고서에 복사되므로 원격 이미지·첨부 양식 등을 부르는 연결을 거부한다
+        check_size(data)
+        try:
+            check_zip(data)
+        except zipfile.BadZipFile as exc:
+            raise ValueError("DOCX 양식을 열 수 없습니다 (ZIP 형식이 아님)") from exc
+        self._scan(user, "_institution", filename, data)
+        external = _docx_external_links(data)
+        if external:
+            raise ValueError(
+                "양식에 외부 연결(원격 이미지·첨부 양식 등)이 있어 등록할 수 없습니다: "
+                + ", ".join(sorted(external))[:200]
+            )
         try:
             docx.Document(io.BytesIO(data))
         except Exception as exc:
@@ -1205,7 +1429,7 @@ class ProjectService:
         if not reason.strip():
             raise ValueError("개정 사유가 필요합니다")
         with self.db.session() as s:
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if not self._graph(row).locked:
                 raise StateError("발행된 평가만 개정판을 만들 수 있습니다")
             source: dict[str, Any] = {
@@ -1315,7 +1539,7 @@ class ProjectService:
     ) -> Document:
         require(user, Role.EVALUATOR)
         with self.db.session() as s:
-            self._row(s, user, pid)  # 권한 확인 뒤에 검사·저장
+            self._row(s, user, pid, write=True)  # 권한 확인 뒤에 검사·저장
         self._scan(user, pid, filename, data)
         doc = ingest(data, filename, data_class=data_class)
         doc = self._pii(doc)
@@ -1332,7 +1556,7 @@ class ProjectService:
             )
         key = self.blobs.put(data, namespace=pid)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가에는 문서를 추가할 수 없습니다")
             s.add(
@@ -1420,7 +1644,9 @@ class ProjectService:
     def set_terms(self, user: User, pid: str, terms: list[str]) -> list[str]:
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
             row.confidential_terms = ConfidentialTerms(terms).terms
             result = row.confidential_terms
         self.audit.append(user.actor, "terms.update", pid, {"count": len(result)})
@@ -1488,12 +1714,12 @@ class ProjectService:
             "finding": {f.id for f in ctx.findings},
         }
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             for a in agents:
                 self._graph_update(s, row, AGENT_NODES[a], NodeStatus.RUNNING, user)
         runs = run_analysis(self.gateway, ctx, agents)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             for e in ctx.evidence.values():
                 if e.id not in before["evidence"]:
                     s.add(
@@ -1561,7 +1787,7 @@ class ProjectService:
     ) -> Proposal:
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
             data = next(
@@ -1618,7 +1844,7 @@ class ProjectService:
     def set_input(self, user: User, pid: str, data: dict[str, Any]) -> list[str]:
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
             data = jsonable(data)
@@ -1694,11 +1920,13 @@ class ProjectService:
         """입력 화면 한 섹션을 저장한다 (초안 + 근거 메모)."""
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
             draft = jsonable(draft)
-            changed = draft != row.input_draft
+            notes = jsonable(notes)
+            # 근거 메모도 평가 기록의 일부다: 바뀌면 확정·검토·승인을 다시 받는다
+            changed = draft != row.input_draft or notes != (row.input_notes or {})
             row.input_draft = draft
             row.input_notes = notes
             if changed:
@@ -1724,7 +1952,7 @@ class ProjectService:
     def confirm_parameters(self, user: User, pid: str) -> ValuationInput:
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             inp, errors = validation_errors(row.input_draft)
             if inp is None:
                 raise StateError("입력이 완성되지 않았습니다: " + "; ".join(errors[:5]))
@@ -1737,7 +1965,7 @@ class ProjectService:
     def run_valuation(self, user: User, pid: str) -> ValuationResult:
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             if (
                 row.confirmed_input is None
                 or self._graph(row).status("parameters") != NodeStatus.CONFIRMED
@@ -1790,7 +2018,7 @@ class ProjectService:
         require(user, Role.EVALUATOR)
         latest = self.latest_valuation(user, pid)
         with self.db.session() as s:
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             graph = self._graph(row)
             purpose = row.purpose
         if latest is None or graph.status("valuation") != NodeStatus.DONE:
@@ -1809,7 +2037,7 @@ class ProjectService:
         )
         qa = check_report(draft, spec, inp, result, extra_meta=self.report_meta(inp))
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             s.add(
                 ReportRow(
                     project_id=pid,
@@ -1844,10 +2072,10 @@ class ProjectService:
         assert latest is not None
         _, inp, result = latest
         with self.db.session() as s:
-            purpose = self._row(s, user, pid).purpose
+            purpose = self._row(s, user, pid, write=True).purpose
         qa = check_report(draft, self._spec(purpose), inp, result, extra_meta=self.report_meta(inp))
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
+            row = self._row(s, user, pid, write=True)
             rep = _must(s.get(ReportRow, report_id), "보고서")
             rep.draft = draft.model_dump(mode="json")
             rep.qa = qa.model_dump(mode="json")
@@ -1863,18 +2091,31 @@ class ProjectService:
 
     def edit_sentence(self, user: User, pid: str, sentence_id: str, text: str) -> QaReport:
         require(user, Role.EVALUATOR)
+        text = _clean_text(text)
         rid, draft, _ = self._require_report(user, pid)
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
                 if sentence.clause:
                     raise StateError("필수 문구는 수정할 수 없습니다")
+                before = sentence.text
+                if before != text:
+                    sentence.previous = [*sentence.previous, before][-MAX_SENTENCE_HISTORY:]
                 sentence.text = text
                 sentence.origin = "evaluator"
                 section.approved = False
                 break
         else:
             raise NotFoundError(f"문장을 찾을 수 없습니다: {sentence_id}")
-        self.audit.append(user.actor, "report.edit", pid, {"sentence_id": sentence_id})
+        self.audit.append(
+            user.actor,
+            "report.edit",
+            pid,
+            {
+                "sentence_id": sentence_id,
+                "before_sha256": hashlib.sha256(before.encode()).hexdigest(),
+                "after_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            },
+        )
         return self._save_report(user, pid, rid, draft)
 
     def add_sentence(
@@ -1886,6 +2127,7 @@ class ProjectService:
         evidence_ids: list[str] | None = None,
     ) -> QaReport:
         require(user, Role.EVALUATOR)
+        text = _clean_text(text)
         rid, draft, _ = self._require_report(user, pid)
         section = draft.section(section_id)
         known = self.evidence(user, pid)
@@ -1919,6 +2161,39 @@ class ProjectService:
 
     # ------------------------------------------------------------------ 게이트·발행
 
+    def _authors(self, row: ProjectRow) -> set[str]:
+        """이 평가를 작성·수정한 사람: 작성자, 참여자, 평가자 단계를 진행했거나 자료·입력·
+        보고서를 고친 기록이 있는 사람 (나중에 참여자에서 빠진 사람 포함)."""
+        names = {row.created_by, *(row.members or [])}
+        graph = self._graph(row)
+        for spec in graph.specs.values():
+            st = graph.state.get(spec.id)
+            if st is not None and st.by and not spec.gate and spec.id != "issued":
+                names.add(st.by)
+        for e in self.audit.query(row.id):
+            if not e.actor.startswith("user:"):
+                continue
+            node = e.data.get("node") if isinstance(e.data, dict) else None
+            edit = e.action in AUTHOR_ACTIONS or (
+                e.action == "graph.update" and node not in GATE_NODES
+            )
+            if edit:
+                names.add(e.actor.removeprefix("user:"))
+        return names
+
+    def _check_duties(self, row: ProjectRow, user: User, step: str) -> None:
+        """직무 분리: 작성·수정한 사람은 검토·승인·발행할 수 없고, 검토한 사람은 승인할 수
+        없다. 발행은 승인자 본인 또는 작성·검토에 관여하지 않은 다른 승인자가 한다."""
+        if user.username in self._authors(row):
+            raise AuthorizationError(
+                "이 평가를 작성·수정한 사람은 검토·승인·발행할 수 없습니다 (직무 분리)"
+            )
+        graph = self._graph(row)
+        review = graph.state.get("review")
+        reviewer = review.by if review is not None else None
+        if step in ("approval", "issued") and reviewer == user.username:
+            raise AuthorizationError("검토한 사람은 승인·발행할 수 없습니다 (직무 분리)")
+
     def pass_gate(self, user: User, pid: str, gate: Literal["review", "approval"]) -> None:
         role = Role.REVIEWER if gate == "review" else Role.APPROVER
         require(user, role)
@@ -1928,8 +2203,7 @@ class ProjectService:
         assert latest is not None
         with self.db.session() as s:
             row = self._row(s, user, pid)
-            if user.username == row.created_by:
-                raise AuthorizationError("평가를 작성한 사람은 검토·승인할 수 없습니다 (직무 분리)")
+            self._check_duties(row, user, gate)
             purpose = row.purpose
         qa = check_report(
             draft,
@@ -1953,6 +2227,7 @@ class ProjectService:
         rid, draft, _ = self._require_report(user, pid)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
+            self._check_duties(row, user, "issued")
             draft.status = "issued"
             rep = _must(s.get(ReportRow, rid), "보고서")
             rep.draft = draft.model_dump(mode="json")
@@ -2095,7 +2370,7 @@ class ProjectService:
 
     def enqueue(self, user: User, pid: str, kind: str, payload: dict[str, Any]) -> int:
         with self.db.session() as s, s.begin():
-            self._row(s, user, pid)
+            self._row(s, user, pid, write=True)
             job = JobRow(project_id=pid, kind=kind, payload=payload, requested_by=user.username)
             s.add(job)
             s.flush()

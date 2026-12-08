@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -114,9 +115,43 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws.column_dimensions["B"].width = 16
         ws.column_dimensions["D"].width = 16
 
+    _neutralize_user_formulas(wb, inp, result)
     out = Path(path)
     wb.save(out)
     return out
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _neutralize_user_formulas(wb: Workbook, inp: ValuationInput, result: ValuationResult) -> None:
+    """수식 주입 방지: 평가명·메모 등 사용자 문자열이 '='로 시작하면 엑셀이 수식으로 읽는다.
+
+    엔진이 만든 수식은 그대로 두고, 사용자 문자열에서 온 칸만 텍스트로 바꾼다.
+    """
+    risky = {
+        s
+        for s in _strings([inp.model_dump(mode="json"), result.model_dump(mode="json")])
+        if s.lstrip().startswith("=")
+    }
+    if not risky:
+        return
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                value = cell.value
+                if cell.data_type == "f" and isinstance(value, str):
+                    if any(value.startswith(s.lstrip()) for s in risky):
+                        cell.data_type = "s"
 
 
 # ---------------------------------------------------------------------------

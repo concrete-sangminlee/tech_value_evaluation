@@ -8,7 +8,7 @@ from pathlib import Path
 from tve_engine.models import ValuationInput, ValuationResult
 
 from .builder import evidence_numbers
-from .models import ReportDraft
+from .models import ReportDraft, clean_model
 from .placeholders import PLACEHOLDER, Resolver, UnresolvedPlaceholderError
 from .spec import ReportSpec
 
@@ -37,6 +37,8 @@ def render_docx(
 ) -> Path:
     """보고서 DOCX. template(기관 양식 DOCX)이 있으면 그 문서의 스타일·머리말·꼬리말·용지 설정을
     그대로 두고 본문만 채운다."""
+    draft = clean_model(draft)
+    inp = inp.model_copy(update={"meta": clean_model(inp.meta)})
     import io
 
     import docx

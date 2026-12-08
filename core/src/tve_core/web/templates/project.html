@@ -177,6 +177,8 @@
   <form method="post" action="/projects/{{ project.id }}/delete">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>삭제 사유 <input name="reason" required placeholder="예: 의뢰기업 삭제 요청 (2026-12-02 공문)"></label>
+    <label>확인: 프로젝트 ID를 그대로 입력 <input name="confirm" required autocomplete="off" placeholder="{{ project.id }}"></label>
+    <label><input type="checkbox" name="include_revisions" value="1"> 원본·개정판 묶음 전체 삭제 (판이 여럿이면 필수)</label>
     <button class="danger">프로젝트 영구 삭제</button>
   </form>
 </section>

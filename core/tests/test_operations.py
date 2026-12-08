@@ -221,6 +221,14 @@ def test_heartbeat_updates_running_job(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- 보존 기간
 
 
+def _expire(svc: ProjectService, pid: str) -> None:
+    """보존 기한이 지난 상태를 만든다 (화면·서비스는 지난 날짜를 받지 않는다)."""
+    from tve_core.storage import ProjectRow
+
+    with svc.db.session() as s, s.begin():
+        s.get(ProjectRow, pid).retain_until = date.today() - timedelta(days=1)
+
+
 def test_retention_and_purge(tmp_path: Path) -> None:
     svc = ProjectService(_settings(tmp_path, retention_days=30))
     admin = svc.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
@@ -230,7 +238,10 @@ def test_retention_and_purge(tmp_path: Path) -> None:
     assert svc.expired_projects() == []
     with pytest.raises(Exception, match="관리자"):
         svc.set_retention(kim, pid, date(2020, 1, 1))
-    svc.set_retention(admin, pid, date.today() - timedelta(days=1))
+    with pytest.raises(ValueError, match="오늘 이후"):
+        svc.set_retention(admin, pid, date.today() - timedelta(days=1))
+    svc.set_retention(admin, pid, date.today() + timedelta(days=1))
+    _expire(svc, pid)
     assert [p["id"] for p in svc.expired_projects()] == [pid]
     assert svc.purge_expired(admin) == [pid]
     assert svc.list_projects(admin) == []
@@ -251,7 +262,7 @@ def test_admin_cli_operations(
     admin = svc.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
     kim = svc.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR], by=admin)
     pid = svc.create_project(kim, "만료", date(2026, 12, 31))
-    svc.set_retention(admin, pid, date.today() - timedelta(days=1))
+    _expire(svc, pid)
     assert cli.main(["purge-expired"]) == 0 and "--apply" in capsys.readouterr().out
     assert svc.list_projects(admin)
     assert cli.main(["purge-expired", "--apply"]) == 0

@@ -15,6 +15,11 @@
           <input type="password" name="temporary" placeholder="임시 비밀번호" required minlength="10" style="width:150px;display:inline-block" aria-label="{{ u.username }} 임시 비밀번호">
           <button class="secondary">비밀번호 초기화</button></form>
         {% if u.mfa %}<form class="inline" method="post" action="/admin/users/{{ u.username }}/reset-mfa"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">2단계 인증 초기화</button></form>{% endif %}
+        <form class="inline" method="post" action="/admin/users/{{ u.username }}/sso">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {% if u.sso %}<button class="secondary">통합 로그인 연결 풀기</button>
+          {% else %}<input name="subject" placeholder="발급자|sub" required maxlength="255" style="width:170px;display:inline-block" aria-label="{{ u.username }} 통합 로그인 식별자">
+          <button class="secondary">통합 로그인 연결</button>{% endif %}</form>
       {% endif %}</td></tr>
     {% endfor %}
   </table>
