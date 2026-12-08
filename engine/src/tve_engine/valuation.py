@@ -95,6 +95,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
     if inp.operating.investment_recovery:
         rec.assume("fcf.investment_recovery")
     rec.assume("nwc.base_year")
+    if inp.operating.capex_method == "industry_average":
+        rec.assume("capex.industry_average")
     rec.assume(
         "discount.mid_year" if inp.discounting.convention == "mid_year" else "discount.end_of_year"
     )
@@ -267,6 +269,9 @@ def _resolve(
         capex=tuple(expand_series("operating.capex_ratio", op.capex_ratio, n)),
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
         investment_recovery=op.investment_recovery,
+        asset_intensity=tuple(expand_series("operating.asset_intensity", op.asset_intensity, n))
+        if op.capex_method == "industry_average" and op.asset_intensity is not None
+        else None,
     )
     _sanity(inp, ratios, rec)
     tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec, [p.year for p in periods])
@@ -306,6 +311,11 @@ def _sanity(inp: ValuationInput, ratios: OperatingRatios, rec: Recorder) -> None
         rec.warn(
             f"매출원가율 + 판관비율이 100%를 넘는 해가 {len(losses)}개 있습니다 "
             "(영업손실). 비용 가정을 확인하세요"
+        )
+    if ratios.asset_intensity is not None:
+        rec.warn(
+            "자본적지출을 업종 평균 재무정보로 추정했습니다. 가이드는 직접 추정을 원칙으로 하므로 "
+            f"사유를 보고서에 적으세요: {inp.operating.capex_rationale}"
         )
     gap = inp.meta.start_year - inp.meta.valuation_date.year
     if gap > START_GAP_WARN:

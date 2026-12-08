@@ -169,4 +169,4 @@
 | E1 보안 시정 | 완료: S1~S14 전부. 공격 재현 테스트 `core/tests/test_e1_security.py`(SQLite·PostgreSQL), DB 마이그레이션 0007(로그인 실패 기록), 관리자 화면 통합 로그인 연결, 보안 설계서·점검표 갱신 | #24 |
 | E2 계산 정확성 | 완료: V1~V13 전부. 회귀 테스트 `engine/tests/test_e2_correctness.py`, 엑셀 동치성 사례 3개 추가(연중 기준일·법적 상한·1년 미만 누진세), 예시 입력의 쓰이지 않는 평가 점수 제거, 방법론 문서 §2 보정표 | #25 |
 | E3 사용 흐름·보고서 품질 | E3a 완료: §3.1 F1~F8, §3.2 R1~R11. 테스트 `core/tests/test_e3_flow.py`, 엑셀 결론·현물출자 재계산 테스트. E3b 완료: §3.3 U1~U11, 테스트 `core/tests/test_e3b_flow.py`(SQLite·PostgreSQL), DB 마이그레이션 0008(반려 의견). E3c 완료: §3.4 W1~W6, 테스트 `core/tests/test_e3c_flow.py`, 브라우저 E2E `core/e2e/workflow.e2e.mjs`(세 목적 발행·개정). **E3 완료 기준 충족** | E3a: #26, E3b: #27, E3c: 이 PR |
-| E4 원문 산식 보강·문서 정리 | 예정 | |
+| E4 원문 산식 보강·문서 정리 | 완료: 업종 평균 자본적지출(엔진·엑셀 수식·입력 화면, 테스트 `engine/tests/test_e4_capex.py`), rNPV 엑셀 단계 기간 칸 → 연도별 단계·승인확률 수식 연결(재계산 테스트), README·ROADMAP·방법론·코어 README 현행화. 자문 [확인] 항목은 §4 그대로 | 이 PR |
