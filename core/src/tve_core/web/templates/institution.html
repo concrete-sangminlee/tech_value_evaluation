@@ -5,6 +5,7 @@
   <form method="post" action="/admin/institution">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label>기관명<input type="text" name="name" value="{{ institution.name }}" required></label></p>
+    <p><label>기술평가기관장 성명 (보고서 서명란)<input type="text" name="head" maxlength="128" value="{{ institution.head }}"></label></p>
     <p>평가 자격 (해당하는 것 모두):</p>
     {% for q in all_qualifications %}
     <p><label><input type="checkbox" name="qualifications" value="{{ q.value }}" {% if q in institution.qualifications %}checked{% endif %}> {{ q.label }}</label></p>

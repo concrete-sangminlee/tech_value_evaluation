@@ -37,11 +37,16 @@ def cover_lines(draft: ReportDraft, inp: ValuationInput, meta: dict[str, str] | 
 SIGNATURE_COLUMNS = ["구분", "성명", "일자", "서명"]
 
 
-def signature_rows(draft: ReportDraft) -> list[list[str]]:
-    """서명란. 발행 전에는 자리만 보여 준다."""
+def signature_rows(draft: ReportDraft, meta: dict[str, str] | None = None) -> list[list[str]]:
+    """서명란 (평가자·검토자·승인자와 기술평가기관장, 운영지침 제71조). 발행 전에는 자리만
+    보여 준다."""
+    head = (meta or {}).get("institution_head", "")
     if draft.status == "issued" and draft.signatures:
-        return [[x.role, x.name, f"{x.at:%Y-%m-%d}" if x.at else "", ""] for x in draft.signatures]
-    return [[role, "(발행 시 기재)", "", ""] for role in ("평가자", "검토자", "승인자")]
+        rows = [[x.role, x.name, f"{x.at:%Y-%m-%d}" if x.at else "", ""] for x in draft.signatures]
+        when = f"{draft.issued_at:%Y-%m-%d}" if draft.issued_at else ""
+        return [*rows, ["기술평가기관장", head, when, ""]]
+    rows = [[role, "(발행 시 기재)", "", ""] for role in ("평가자", "검토자", "승인자")]
+    return [*rows, ["기술평가기관장", head or "(발행 시 기재)", "", ""]]
 
 
 def render_text(resolver: Resolver, text: str) -> str:
@@ -136,12 +141,13 @@ def render_docx(
                 doc.add_paragraph(table.note)
 
     heading("평가 확인", 1)
-    sig = doc.add_table(rows=1 + len(signature_rows(draft)), cols=len(SIGNATURE_COLUMNS))
+    signatures = signature_rows(draft, extra_meta)
+    sig = doc.add_table(rows=1 + len(signatures), cols=len(SIGNATURE_COLUMNS))
     with contextlib.suppress(KeyError, ValueError):
         sig.style = "Table Grid"
     for j, col in enumerate(SIGNATURE_COLUMNS):
         sig.cell(0, j).text = col
-    for i, row in enumerate(signature_rows(draft), start=1):
+    for i, row in enumerate(signatures, start=1):
         for j, cell in enumerate(row):
             sig.cell(i, j).text = cell
 

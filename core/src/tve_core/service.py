@@ -40,6 +40,7 @@ from .connectors.base import EgressPolicy
 from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
 from .documents.safety import check_size, check_zip
+from .engagement import Assessor, Engagement
 from .evidence.models import CitationCheck, CitationStatus, Evidence, Reliability, SourceType
 from .graph import GraphLockedError, NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
@@ -57,6 +58,7 @@ from .policy import (
 )
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
+from .reports.builder import apply_engagement
 from .reports.models import Signature, strip_control
 from .reports.qa import QaReport, Severity
 from .scanning import ClamdScanner, Scanner, describe, find_injection, find_pii, mask_pii
@@ -114,6 +116,7 @@ AUTHOR_ACTIONS = frozenset(
         "report.add_sentence",
         "report.approve_section",
         "terms.update",
+        "project.engagement",
         "job.enqueue",
     }
 )
@@ -1538,7 +1541,7 @@ class ProjectService:
     def create_revision(self, user: User, pid: str, reason: str) -> str:
         """발행된 평가의 개정판을 만든다.
 
-        문서·입력·근거 메모·기밀어를 옮기고, 평가 단계는 처음부터 다시 진행한다.
+        문서·입력·근거 메모·평가 기본사항·기밀어를 옮기고, 평가 단계는 처음부터 다시 진행한다.
         """
         require(user, Role.EVALUATOR)
         if not reason.strip():
@@ -1553,6 +1556,7 @@ class ProjectService:
                 "valuation_date": row.valuation_date,
                 "input": row.confirmed_input or row.input_draft,
                 "notes": dict(row.input_notes or {}),
+                "engagement": dict(row.engagement or {}),
                 "terms": list(row.confidential_terms or []),
                 "revision": (row.revision or 1) + 1,
                 "retain_until": row.retain_until,
@@ -1584,6 +1588,7 @@ class ProjectService:
                     graph=graph.dump(),
                     input_draft=source["input"],
                     input_notes=source["notes"],
+                    engagement=source["engagement"],
                     confidential_terms=source["terms"],
                     members=[user.username],
                     retain_until=source["retain_until"],
@@ -1651,6 +1656,7 @@ class ProjectService:
         )
         return {
             "institution_name": inst.name or "(기관명 미등록)",
+            "institution_head": inst.head,
             "institution_designation": inst.designation or "",
             "qualifications": ", ".join(q.label for q in inst.active(on)) or "(등록된 자격 없음)",
             "in_kind_basis": self.in_kind_basis(inp) or "",
@@ -2304,7 +2310,8 @@ class ProjectService:
                 prev_row = s.get(ReportRow, previous[0])
                 same_valuation = prev_row is not None and prev_row.valuation_id == vid
             draft = _carry_over(previous[1], draft, keep_approvals=same_valuation)
-        qa = check_report(draft, spec, inp, result, extra_meta=self.report_meta(inp))
+        self._apply_engagement(draft, pid, spec, inp, result)
+        qa = self._check(draft, pid, spec, inp, result)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             s.add(
@@ -2336,13 +2343,139 @@ class ProjectService:
                 return None
             return r.id, ReportDraft.model_validate(r.draft), QaReport.model_validate(r.qa)
 
+    # ------------------------------------------------------------------ 평가 기본사항 (F1)
+
+    def engagement(self, user: User, pid: str) -> Engagement:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            return Engagement.load(row.engagement, row.purpose)
+
+    def _engagement_of(self, pid: str) -> Engagement:
+        with self.db.session() as s:
+            row = _must(s.get(ProjectRow, pid), "프로젝트")
+            return Engagement.load(row.engagement, row.purpose)
+
+    def assessors(self, pid: str) -> list[Assessor]:
+        """보고서 '평가자의 적격성': 작성자와 참여 평가자 (자격·경력은 각자 계정에 적는다)."""
+        with self.db.session() as s:
+            row = _must(s.get(ProjectRow, pid), "프로젝트")
+            names = [row.created_by] + [m for m in (row.members or []) if m != row.created_by]
+            out = []
+            for username in names:
+                u = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+                out.append(
+                    Assessor(
+                        role="평가자",
+                        name=u.display_name if u is not None else username,
+                        qualification=(u.qualification or "") if u is not None else "",
+                    )
+                )
+            return out
+
+    def _institution_line(self, on: date) -> str:
+        inst = self.institution()
+        if not inst.name:
+            return ""
+        quals = ", ".join(q.label for q in inst.active(on))
+        return f"평가기관: {inst.name}" + (f" ({quals})" if quals else "")
+
+    def _apply_engagement(
+        self,
+        draft: ReportDraft,
+        pid: str,
+        spec: ReportSpec,
+        inp: ValuationInput,
+        result: ValuationResult,
+    ) -> bool:
+        return apply_engagement(
+            draft,
+            spec,
+            inp,
+            result,
+            self._engagement_of(pid),
+            self.assessors(pid),
+            self._institution_line(inp.meta.valuation_date),
+        )
+
+    def _check(
+        self,
+        draft: ReportDraft,
+        pid: str,
+        spec: ReportSpec,
+        inp: ValuationInput,
+        result: ValuationResult,
+        *,
+        for_issue: bool = False,
+    ) -> QaReport:
+        return check_report(
+            draft,
+            spec,
+            inp,
+            result,
+            for_issue=for_issue,
+            extra_meta=self.report_meta(inp),
+            engagement=self._engagement_of(pid),
+            assessors=self.assessors(pid),
+        )
+
+    def save_engagement(self, user: User, pid: str, data: dict[str, Any]) -> Engagement:
+        """평가 기본사항을 저장한다. 보고서 초안이 있으면 일반사항 표·제한조건에 바로 반영하고,
+        검토·승인은 다시 받는다 (보고서 내용이 바뀌므로)."""
+        require(user, Role.EVALUATOR)
+        try:
+            engagement = Engagement.model_validate(data)
+        except ValidationError as exc:
+            raise ValueError(
+                "평가 기본사항: "
+                + "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
+            ) from None
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            before = Engagement.load(row.engagement, row.purpose)
+            changed = [
+                k for k in Engagement.model_fields if getattr(before, k) != getattr(engagement, k)
+            ]
+            row.engagement = engagement.model_dump(mode="json")
+        if not changed:
+            return engagement
+        # 의뢰자명 등은 기밀일 수 있어 감사 기록에는 바뀐 항목 이름만 남긴다
+        self.audit.append(user.actor, "project.engagement", pid, {"changed": changed})
+        rep = self.latest_report(user, pid)
+        latest = self.latest_valuation(user, pid)
+        if rep is not None and latest is not None:
+            rid, draft, _ = rep
+            _, inp, result = latest
+            if self._apply_engagement(draft, pid, self._spec(inp.meta.purpose.value), inp, result):
+                self._save_report(user, pid, rid, draft)
+        return engagement
+
+    def set_qualification(self, user: User, text: str, username: str | None = None) -> None:
+        """평가자 자격·경력 (보고서 '평가자의 적격성'). 본인이나 관리자가 적는다."""
+        target = username or user.username
+        if target != user.username:
+            require(user, Role.ADMIN)
+        text = strip_control(text).strip()
+        if len(text) > 1000:
+            raise ValueError("자격·경력은 1000자 이하로 적으세요")
+        with self.db.session() as s, s.begin():
+            row = self._user_row(s, target)
+            row.qualification = text or None
+        self.audit.append(user.actor, "user.qualification", None, {"username": target})
+
+    def qualification(self, username: str) -> str:
+        with self.db.session() as s:
+            row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            return (row.qualification or "") if row is not None else ""
+
     def _save_report(self, user: User, pid: str, report_id: int, draft: ReportDraft) -> QaReport:
         latest = self.latest_valuation(user, pid)
         assert latest is not None
         _, inp, result = latest
         with self.db.session() as s:
             purpose = self._row(s, user, pid, write=True).purpose
-        qa = check_report(draft, self._spec(purpose), inp, result, extra_meta=self.report_meta(inp))
+        qa = self._check(draft, pid, self._spec(purpose), inp, result)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             rep = _must(s.get(ReportRow, report_id), "보고서")
@@ -2492,13 +2625,8 @@ class ProjectService:
             row = self._row(s, user, pid)
             self._check_duties(row, user, gate)
             purpose = row.purpose
-        qa = check_report(
-            draft,
-            self._spec(purpose),
-            latest[1],
-            latest[2],
-            for_issue=gate == "approval",
-            extra_meta=self.report_meta(latest[1]),
+        qa = self._check(
+            draft, pid, self._spec(purpose), latest[1], latest[2], for_issue=gate == "approval"
         )
         if not qa.passed:
             raise StateError(
@@ -2555,6 +2683,13 @@ class ProjectService:
     def issue(self, user: User, pid: str) -> ReportDraft:
         require(user, Role.APPROVER)
         rid, draft, _ = self._require_report(user, pid)
+        latest = self.latest_valuation(user, pid)
+        if latest is None:
+            raise StateError("가치 산정 결과가 없습니다")
+        _, inp, result = latest
+        spec = self._spec(inp.meta.purpose.value)
+        engagement, assessors = self._engagement_of(pid), self.assessors(pid)
+        institution = self._institution_line(inp.meta.valuation_date)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             self._check_duties(row, user, "issued")
@@ -2562,6 +2697,8 @@ class ProjectService:
             draft.issued_at = now()
             draft.report_no = _report_no(row, draft.issued_at)
             draft.signatures = self._signatures(s, row, user, draft.issued_at)
+            # 일반사항 표의 보고일을 채운다 (내용은 승인된 그대로)
+            apply_engagement(draft, spec, inp, result, engagement, assessors, institution)
             rep = _must(s.get(ReportRow, rid), "보고서")
             rep.draft = draft.model_dump(mode="json")
             self._graph_update(s, row, "issued", NodeStatus.DONE, user, draft.id)

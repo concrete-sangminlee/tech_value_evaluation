@@ -40,6 +40,7 @@ class Qualification(StrEnum):
 
 class InstitutionProfile(BaseModel):
     name: str = ""
+    head: str = Field(default="", description="기술평가기관장 성명 (보고서 서명란)")
     qualifications: list[Qualification] = Field(default_factory=list)
     designation: str | None = Field(default=None, description="지정 번호·고시")
     valid_until: date | None = Field(default=None, description="지정 유효기간 (있으면)")

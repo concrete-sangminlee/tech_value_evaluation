@@ -82,7 +82,7 @@ def ai_notice(draft: ReportDraft | None) -> str:
 
 def methods_text(r: ValuationResult) -> str:
     """적용한 평가 방법 나열 (보고서 개요)."""
-    names = ["소득접근법(기술요소법)"]
+    names = ["수익접근법(기술요소법)"]
     if r.royalty is not None:
         names.append("로열티공제법")
     if r.rnpv is not None:

@@ -47,8 +47,24 @@ def _ready(svc: ProjectService, author: User, doc: bytes | None = None) -> str:
     return pid
 
 
+ENGAGEMENT = {
+    "client": "가상기술 주식회사",
+    "client_request": "IP 담보대출 심사용 기술가치 산정",
+    "scope": "특허 제10-0000000호 (시험용 가상 특허)",
+    "method_rationale": "거래사례가 부족하여 수익접근법을 적용함",
+}
+
+
+def fill_engagement(svc: ProjectService, author: User, pid: str) -> None:
+    """보고서 필수 기재사항(평가 기본사항)을 채운다. 나머지는 목적별 기본값."""
+    data = svc.engagement(author, pid).model_dump()
+    data.update(ENGAGEMENT)
+    svc.save_engagement(author, pid, data)
+
+
 def _report(svc: ProjectService, author: User, pid: str) -> None:
     """LLM 없이 만든 초안은 서술 섹션이 비어 있다: 평가자가 직접 채운다."""
+    fill_engagement(svc, author, pid)
     _, qa = svc.build_report(author, pid)
     for issue in qa.errors:
         if issue.code == "EMPTY_SECTION" and issue.section_id:

@@ -15,6 +15,7 @@ from tve_core.auth import Role
 from tve_core.service import ProjectService, StateError
 from tve_core.web.app import create_app
 
+from .test_e1_security import fill_engagement
 from .test_workbench import PASSWORD, _csrf, _login, service  # noqa: F401
 
 EXAMPLE = Path(__file__).parents[2] / "engine" / "examples" / "ip_collateral_example.yaml"
@@ -78,6 +79,7 @@ def test_revision_after_issue(svc: ProjectService) -> None:
     svc.set_input(kim, pid, read_document(EXAMPLE))
     svc.confirm_parameters(kim, pid)
     svc.run_valuation(kim, pid)
+    fill_engagement(svc, kim, pid)
     report, _ = svc.build_report(kim, pid)
     for sec in report.sections:
         if sec.requires_evaluator or not sec.sentences:

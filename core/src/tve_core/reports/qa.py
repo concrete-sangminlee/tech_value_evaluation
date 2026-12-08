@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 from tve_engine.models import ValuationInput, ValuationResult, VerificationStatus
@@ -16,6 +18,9 @@ from .builder import input_hash
 from .models import ReportDraft, Sentence
 from .placeholders import PLACEHOLDER, Resolver, UnresolvedPlaceholderError
 from .spec import ReportSpec
+
+if TYPE_CHECKING:  # engagement가 reports.models를 쓰므로 순환을 피한다
+    from ..engagement import Assessor, Engagement
 
 
 class Severity(StrEnum):
@@ -87,6 +92,8 @@ def check_report(
     *,
     for_issue: bool = False,
     extra_meta: dict[str, str] | None = None,
+    engagement: Engagement | None = None,
+    assessors: Sequence[Assessor] | None = None,
 ) -> QaReport:
     qa = QaReport()
     add = qa.add
@@ -212,6 +219,31 @@ def check_report(
             sev = Severity.ERROR if for_issue else Severity.WARNING
             add(sev, "EVALUATOR_REVIEW", f"'{s.title}'은 평가자 검토·승인이 필요합니다", s.id)
 
+    # 9. 보고서 필수 기재사항 (운영지침 제71조, 실무가이드 <표 7>)
+    if engagement is not None:
+        for code, level, label in engagement.missing():
+            add(
+                Severity(level),
+                code,
+                f"보고서 필수 기재사항 '{label}'이 비어 있습니다 (프로젝트 화면의 평가 기본사항)",
+            )
+    if assessors is not None:
+        if not assessors:
+            add(Severity.WARNING, "REQ_QUALIFICATION", "평가자의 적격성 표에 평가자가 없습니다")
+        for a in assessors:
+            if not a.qualification:
+                add(
+                    Severity.WARNING,
+                    "REQ_QUALIFICATION",
+                    f"평가자 {a.name}의 자격·경력이 등록되지 않았습니다 (내 계정 화면)",
+                )
+        if not (extra_meta or {}).get("institution_head"):
+            add(
+                Severity.WARNING,
+                "REQ_INSTITUTION_HEAD",
+                "기술평가기관장 성명이 등록되지 않아 서명란이 비어 있습니다 (관리자 화면)",
+            )
+
     if "미확인" in draft.form_status:
         add(Severity.INFO, "FORM_UNVERIFIED", f"보고서 양식: {draft.form_status}")
     return qa
@@ -229,7 +261,9 @@ def _check_numbers(x: Sentence, draft: ReportDraft, qa: QaReport, sec: str) -> N
             quoted |= _digits(ev.quote or "")
     stray = sorted(found - quoted)
     if stray:
-        sev = Severity.WARNING if x.origin == "evaluator" else Severity.ERROR
+        # 평가자가 직접 쓴 문장(제한조건 포함)의 숫자는 경고만 한다
+        typed = x.origin == "evaluator" or x.id.startswith("lim")
+        sev = Severity.WARNING if typed else Severity.ERROR
         qa.add(
             sev,
             "RAW_NUMBER",

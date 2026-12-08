@@ -66,6 +66,14 @@ for (const [purpose, file] of CASES) {
   await evaluator.selectOption('select[name=purpose]', purpose);
   await click(evaluator, '만들기');
   const pid = evaluator.url().split('/projects/')[1].split(/[#?]/)[0];
+  // 평가 기본사항 (보고서 필수 기재사항, 운영지침 제71조)
+  const eng = evaluator.locator('section#engagement');
+  await eng.locator('input[name=client]').fill('가상 의뢰기업 (E2E)');
+  await eng.locator('textarea[name=scope]').fill('가상 특허 제10-0000000호와 관련 노하우');
+  await eng.locator('textarea[name=method_rationale]').fill('거래사례가 부족하여 수익접근법을 주된 방법으로 적용함');
+  await eng.locator('button').click();
+  await evaluator.waitForLoadState();
+  assert.equal(await evaluator.locator('section#engagement input[name=client]').inputValue(), '가상 의뢰기업 (E2E)');
   await evaluator.locator('details:has(textarea[name=input_yaml]) summary').click();
   await evaluator.fill('textarea[name=input_yaml]', yaml);
   await evaluator.locator('form[action$="/input"] button').click();
@@ -92,6 +100,8 @@ for (const [purpose, file] of CASES) {
       await evaluator.waitForLoadState();
     }
   }
+  const general = await evaluator.locator('section.card#overview table').first().textContent();
+  assert.match(general, /가상 의뢰기업 \(E2E\)/, `${purpose} 일반사항 표: ${general}`);
   const qa = await evaluator.locator('section.card h2:has-text("QA 결과")').textContent();
   assert.match(qa, /오류 0/, `${purpose} 보고서 QA: ${qa}`);
 

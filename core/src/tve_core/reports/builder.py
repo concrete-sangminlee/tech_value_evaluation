@@ -12,7 +12,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Sequence
 from itertools import count
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tve_engine.models import ValuationInput, ValuationResult
 
@@ -22,9 +22,13 @@ from ..evidence.models import Evidence
 from ..llm.gateway import Gateway
 from ..llm.types import LlmRequest, Message, TextPart, ToolSpec
 from ..security import DataClass
-from .models import ReportDraft, SectionDraft, Sentence
+from .models import ReportDraft, SectionDraft, Sentence, TableBlock
+from .placeholders import PURPOSE_LABELS, methods_text
 from .spec import ReportSpec, SectionSpec
 from .tables import BUILDERS, evidence_table
+
+if TYPE_CHECKING:  # engagement가 reports.models를 쓰므로 순환을 피한다
+    from ..engagement import Assessor, Engagement
 
 DRAFT_RULES = """\
 당신은 기술가치평가 보고서의 한 섹션 초안을 쓰는 보조자다. 평가자가 검토·수정한다.
@@ -87,6 +91,9 @@ def build_report(
     gateway: Gateway | None = None,
     project_id: str | None = None,
     report_id: str = "report_1",
+    engagement: Engagement | None = None,
+    assessors: Sequence[Assessor] = (),
+    institution: str = "",
 ) -> ReportDraft:
     ids = count(1)
     known: dict[str, Evidence] = {e.id: e for e in evidence}
@@ -134,7 +141,7 @@ def build_report(
         if "evidence" in sec_spec.tables:
             draft.tables.append(evidence_table(numbered))
 
-    return ReportDraft(
+    report = ReportDraft(
         id=report_id,
         spec_id=spec.id,
         title=spec.title,
@@ -148,6 +155,112 @@ def build_report(
         assumptions=result.assumptions,
         warnings=warnings,
     )
+    if engagement is not None:
+        apply_engagement(report, spec, inp, result, engagement, assessors, institution)
+    return report
+
+
+ENGAGEMENT_TABLE = "engagement"
+ASSESSOR_TABLE = "assessors"
+LIMITATIONS_SECTION = "limitations"
+
+
+def engagement_table(
+    draft: ReportDraft,
+    spec: ReportSpec,
+    inp: ValuationInput,
+    result: ValuationResult,
+    e: Engagement,
+) -> TableBlock:
+    """일반사항 표 (운영지침 제71조, 실무가이드 <표 7>). 보고일은 발행할 때 채운다."""
+    blank = "(미기재)"
+    report_date = f"{draft.issued_at:%Y-%m-%d}" if draft.issued_at is not None else "(발행 시 기재)"
+    rows = [
+        ["의뢰자", e.client or blank],
+        ["의뢰자의 요구사항", e.client_request or blank],
+        ["평가의 목적 및 용도", PURPOSE_LABELS.get(inp.meta.purpose.value, inp.meta.purpose.value)],
+        ["평가대상과 평가범위", e.scope or blank],
+        ["평가기준일", inp.meta.valuation_date.isoformat()],
+        ["보고일", report_date],
+        ["가치 기준", e.value_basis or blank],
+        ["적용한 평가방법", methods_text(result)],
+        ["평가방법 선택 사유", e.method_rationale or blank],
+        ["유효기간", f"평가기준일로부터 {spec.validity}"],
+        ["적용 법규·기준", e.standards or blank],
+    ]
+    return TableBlock(
+        id=ENGAGEMENT_TABLE,
+        title="평가 일반사항",
+        columns=["구분", "내용"],
+        rows=rows,
+        source="input",
+    )
+
+
+def assessor_table(assessors: Sequence[Assessor], institution: str) -> TableBlock:
+    rows = [[a.role, a.name, a.qualification or "(미등록)"] for a in assessors]
+    return TableBlock(
+        id=ASSESSOR_TABLE,
+        title="평가자의 전문성과 자격",
+        columns=["구분", "성명", "자격·경력"],
+        rows=rows,
+        note=institution or None,
+        source="input",
+    )
+
+
+def apply_engagement(
+    draft: ReportDraft,
+    spec: ReportSpec,
+    inp: ValuationInput,
+    result: ValuationResult,
+    engagement: Engagement,
+    assessors: Sequence[Assessor] = (),
+    institution: str = "",
+) -> bool:
+    """평가 기본사항을 보고서에 반영한다 (일반사항 표, 제한조건 문장, 평가자 적격성 표).
+
+    사양에 그 표·섹션이 있을 때만 넣는다. 바뀐 것이 있으면 해당 섹션의 평가자 승인을 푼다.
+    돌려주는 값: 바뀐 것이 있는지.
+    """
+    changed = False
+
+    def put(section: SectionDraft, table: TableBlock) -> None:
+        nonlocal changed
+        for i, t in enumerate(section.tables):
+            if t.id == table.id:
+                if t != table:
+                    section.tables[i] = table
+                    section.approved = False
+                    changed = True
+                return
+
+    for section in draft.sections:
+        sec_spec = next((x for x in spec.sections if x.id == section.id), None)
+        wanted = sec_spec.tables if sec_spec is not None else []
+        if ENGAGEMENT_TABLE in wanted:
+            if not any(t.id == ENGAGEMENT_TABLE for t in section.tables):
+                section.tables.insert(0, engagement_table(draft, spec, inp, result, engagement))
+                changed = True
+            put(section, engagement_table(draft, spec, inp, result, engagement))
+        if ASSESSOR_TABLE in wanted:
+            if not any(t.id == ASSESSOR_TABLE for t in section.tables):
+                section.tables.append(assessor_table(assessors, institution))
+                changed = True
+            put(section, assessor_table(assessors, institution))
+        if section.id == LIMITATIONS_SECTION:
+            # 기본사항에서 온 문장(id가 lim으로 시작)만 바꾸고 평가자가 더한 문장은 둔다
+            fixed = [x for x in section.sentences if x.id.startswith("lim")]
+            texts = [x.text for x in fixed]
+            if texts != engagement.limitations:
+                extra = [x for x in section.sentences if not x.id.startswith("lim")]
+                section.sentences = [
+                    Sentence(id=f"lim{i}", text=text, origin="template")
+                    for i, text in enumerate(engagement.limitations, start=1)
+                ] + extra
+                section.approved = False
+                changed = True
+    return changed
 
 
 def _citation_order(sections: Sequence[SectionDraft]) -> list[str]:

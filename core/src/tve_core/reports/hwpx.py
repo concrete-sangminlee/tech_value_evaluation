@@ -228,7 +228,7 @@ def render_hwpx(
             if table.note:
                 sec.para(table.note)
     sec.para("평가 확인", CHAR_BOLD)
-    sec.table(SIGNATURE_COLUMNS, signature_rows(draft))
+    sec.table(SIGNATURE_COLUMNS, signature_rows(draft, extra_meta))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
