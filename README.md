@@ -2,14 +2,14 @@
 
 지정 평가기관의 평가자가 **공식 기술가치평가 보고서**를 빠르고 방어 가능하게 만들도록 돕는 AI 워크벤치입니다. 자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토를 지원합니다.
 
-> 현재 단계: **Phase C 파일럿 준비 완료** ([기록](docs/PHASE_B.md)): IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서·엑셀까지 처리. [Phase C 고도화](docs/PHASE_C.md)(파일럿 준비: 운영 기반·입력 화면·보안·실사용 검증 준비·기관 양식·기준 데이터 팩) 완료. 다음은 실제 키 검증과 파일럿
+> 현재 단계: **Phase E 실무 투입 품질** ([계획](docs/PHASE_E.md)): Phase B~D로 IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서(DOCX·HWPX)·엑셀까지 처리하고, 기술요소법·로열티공제법(모델 Ⅰ·Ⅱ)·rNPV·원가접근법을 지원한다. Phase E는 계산 정확성·보안·사용 흐름의 결함을 없앤다. 그다음은 실제 키 검증과 파일럿
 > 평가 목적 지원 순서: IP 담보 → 기술이전 → 현물출자
 
 ## 구성
 
 | 디렉터리 | 내용 |
 |---|---|
-| [engine/](engine/README.md) | 가치산정 엔진 (Python): 기술요소법, 계산 추적, 민감도·시나리오, 수식 보존 엑셀 |
+| [engine/](engine/README.md) | 가치산정 엔진 (Python): 기술요소법, 로열티공제법 모델 Ⅰ·Ⅱ, rNPV, 원가접근법, 복수 방법 결론, 현물출자 점검, 계산 추적, 민감도·시나리오, 수식 보존 엑셀 |
 | [core/](core/README.md) | 워크벤치 코어 (Python): 문서·근거, LLM 게이트웨이, 에이전트, 보고서, 평가 그래프, 웹 워크벤치 |
 | [deploy/](docs/ops/deployment.md) | 컨테이너 이미지, docker compose, 백업·복원 스크립트 |
 | [docs/](docs/PLAN.md) | 사업·제품 계획, 아키텍처, 도메인 조사, 의사결정 기록 |
@@ -29,6 +29,8 @@
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 마일스톤별 완료 정의, 의사결정 체크포인트 |
 | [docs/PHASE_B.md](docs/PHASE_B.md) | Phase B(M2~M9) 실행 계획과 진행 기록 |
 | [docs/PHASE_C.md](docs/PHASE_C.md) | Phase C 고도화 계획 (파일럿 준비 → 파일럿 → 확장) |
+| [docs/PHASE_D.md](docs/PHASE_D.md) | Phase D 방법론 확장(로열티공제법 모델 Ⅱ·rNPV·원가접근법)과 기관 업무 지원 |
+| [docs/PHASE_E.md](docs/PHASE_E.md) | Phase E 실무 투입 품질 (보안 시정·계산 정확성·사용 흐름) |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
 | [docs/architecture/security.md](docs/architecture/security.md) | 보안 아키텍처 |
 | [docs/domain/purposes.md](docs/domain/purposes.md) | 평가 목적별 요건 (IP 담보, 기술이전, 현물출자) |
