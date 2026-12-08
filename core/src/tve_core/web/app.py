@@ -869,18 +869,24 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             qa=rep[2],
             render=lambda t: render_text(resolver, t),
             numbers=evidence_numbers(rep[1]),
+            evidence=list(service.evidence(user, pid).values()),
         )
 
     @app.post("/projects/{pid}/report/sentences/{sid}")
     async def edit_sentence(request: Request, pid: str, sid: str, text: str = Form()) -> Response:
         await check_csrf(request)
-        service.edit_sentence(user_of(request), pid, sid, text)
+        form = await request.form()
+        # 근거 선택 칸이 있는 화면에서만 근거를 바꾼다 (없으면 그대로 둔다)
+        cited = [str(v) for v in form.getlist("evidence")] if "evidence_shown" in form else None
+        service.edit_sentence(user_of(request), pid, sid, text, cited)
         return RedirectResponse(f"/projects/{pid}/report#{sid}", status_code=303)
 
     @app.post("/projects/{pid}/report/sections/{sec}/sentences")
     async def add_sentence(request: Request, pid: str, sec: str, text: str = Form()) -> Response:
         await check_csrf(request)
-        service.add_sentence(user_of(request), pid, sec, text)
+        form = await request.form()
+        cited = [str(v) for v in form.getlist("evidence")]
+        service.add_sentence(user_of(request), pid, sec, text, cited)
         return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
 
     @app.post("/projects/{pid}/report/sections/{sec}/approve")
@@ -977,7 +983,29 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             doc=doc,
             at=at,
             target=target,
+            cited={
+                e.anchor.locator
+                for e in service.evidence(user, pid).values()
+                if e.document_id == doc.id and e.anchor is not None
+            },
         )
+
+    @app.post("/projects/{pid}/documents/{doc_id}/evidence")
+    async def add_document_evidence(request: Request, pid: str, doc_id: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        from ..evidence.models import Reliability
+
+        try:
+            block = int(str(form.get("block") or ""))
+            reliability = Reliability(str(form.get("reliability") or "C"))
+        except ValueError as exc:
+            raise ValueError("근거로 등록할 위치·신뢰도를 확인하세요") from exc
+        ev = service.add_document_evidence(
+            user_of(request), pid, doc_id, block, reliability, str(form.get("note") or "")
+        )
+        flash(request, f"근거로 등록했습니다 ({ev.anchor}). 보고서 문장에서 고를 수 있습니다")
+        return RedirectResponse(f"/projects/{pid}/documents/{doc_id}#b{block}", status_code=303)
 
     @app.get("/projects/{pid}/documents/{doc_id}/file")
     async def document_file(request: Request, pid: str, doc_id: str) -> Response:

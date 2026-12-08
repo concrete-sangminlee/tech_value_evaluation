@@ -65,3 +65,7 @@ h3 { font-size: 15px; margin: 16px 0 6px; }
 .doc .cells span { display: inline-block; min-width: 80px; padding-right: 10px; }
 .doc .page-mark { color: var(--muted); font-size: 12px; border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 4px; }
 pre.codes { background: var(--chip); padding: 8px 12px; border-radius: 6px; font-size: 15px; letter-spacing: 1px; }
+[hidden] { display: none !important; }
+.picker { border: 1px solid var(--line, #ddd); border-radius: 6px; padding: 6px 10px; margin: 6px 0; max-height: 220px; overflow-y: auto; }
+.picker .pick { display: block; font-size: 13px; margin: 3px 0; }
+details.cite { display: inline-block; margin-left: 8px; font-size: 13px; }

@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
+from markupsafe import Markup, escape
 from tve_engine.scoring import (
     IP_VALIDITY_ITEMS,
     LIFE_FACTORS,
@@ -752,7 +754,7 @@ SECTIONS: tuple[Section, ...] = (
             Field("conclusion.rationale", "결론 근거 (필수)", "textarea"),
         ),
         special=("external",),
-        purposes=("tech_transfer", "in_kind_contribution"),
+        purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
         error_prefixes=("conclusion",),
     ),
     Section(
@@ -821,6 +823,48 @@ def visible(f: Field | Section | Sheet, draft: Mapping[str, Any]) -> bool:
         if any(p.startswith(f"{block}.") for p in paths) and not isinstance(draft.get(block), dict):
             return False  # 로열티공제법·rNPV를 켜지 않은 평가
     return all(str(get_path(draft, p)) in vals for p, vals in f.show.items())
+
+
+def _block_of(paths: list[str]) -> str | None:
+    return next((b for b in OPTIONAL_BLOCKS if any(p.startswith(f"{b}.") for p in paths)), None)
+
+
+def view_draft(draft: Mapping[str, Any]) -> dict[str, Any]:
+    """화면용 사본: 켜지 않은 평가방법 블록은 기본 초안으로 채워 숨긴 칸도 그릴 수 있게 한다."""
+    view = copy.deepcopy(dict(draft))
+    for block in OPTIONAL_BLOCKS:
+        if not isinstance(view.get(block), dict):
+            view[block] = copy.deepcopy(TEMPLATES[block])
+    return view
+
+
+def rule_attrs(
+    draft: Mapping[str, Any],
+    *,
+    block: str | None = None,
+    show: Mapping[str, tuple[str, ...]] | None = None,
+) -> Markup:
+    """표시 조건을 data-show로 싣는다 (static/inputs.js가 저장 없이 바로 보이고 숨긴다)."""
+    show = dict(show or {})
+    if block is None and not show:
+        return Markup("")
+    view = view_draft(draft)
+    rule = {
+        "block": block,
+        "on": block is not None and isinstance(draft.get(block), dict),
+        "show": {p: list(v) for p, v in show.items()},
+        "now": {p: str(get_path(view, p)) for p in show},
+    }
+    visible_now = (block is None or isinstance(draft.get(block), dict)) and all(
+        str(get_path(draft, p)) in v for p, v in show.items()
+    )
+    attrs = f'data-show="{escape(json.dumps(rule, ensure_ascii=False))}"'
+    return Markup(attrs if visible_now else attrs + " hidden")
+
+
+def show_attrs(f: Field | Sheet, draft: Mapping[str, Any]) -> Markup:
+    paths = [p for p, _, _ in f.paths] if isinstance(f, Sheet) else [f.path]
+    return rule_attrs(draft, block=_block_of(paths), show=f.show)
 
 
 def period_count(draft: Mapping[str, Any]) -> int:
@@ -938,9 +982,18 @@ def apply_section(
     notes = copy.deepcopy(notes)
     if section.id in OPTIONAL_BLOCKS and not _toggle(section, shown, draft, form):
         return draft, notes
+    # 선택 칸(방법·모델 등)을 먼저 반영한다: 화면에서 바로 바꾼 표시 조건을 같은 저장에서 따른다
+    for _ in range(3):
+        before = copy.deepcopy(draft)
+        for f in section.fields:
+            if f.kind == "select" and visible(f, draft):
+                _apply_field(f, draft, form, getlist)
+        if draft == before:
+            break
+    shown = copy.deepcopy(draft)
     for f in section.fields:
-        if f.kind == "checkbox" and not visible(f, shown):
-            continue
+        if not visible(f, shown):
+            continue  # 숨은 칸 값은 반영하지 않는다
         _apply_field(f, draft, form, getlist)
     for sheet in section.sheets:
         if visible(sheet, shown):

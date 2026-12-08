@@ -14,6 +14,7 @@ from tve_core.reports.placeholders import Resolver
 from tve_core.reports.spec import ReportSpec
 from tve_core.service import ProjectService
 
+from .html_util import visible
 from .test_inputs import _diff, _Forms, _new_project, _post, client  # noqa: F401
 from .test_workbench import _csrf, service  # noqa: F401
 
@@ -39,10 +40,10 @@ def test_enable_rnpv_and_report(client: TestClient, service: ProjectService) -> 
     pid = _new_project(client, "tech_transfer")
     service.set_input(kim, pid, read_document(EXAMPLE))
     page = client.get(f"/projects/{pid}/inputs").text
-    assert "rNPV를 함께 적용" in page and "개발 단계 (현재 단계부터" not in page
+    assert "rNPV를 함께 적용" in page and "개발 단계 (현재 단계부터" not in visible(page)
 
     page = _post(client, pid, "rnpv", {"rnpv": "on"})
-    assert "개발 단계 (현재 단계부터" in page and "Front 수입·기술개발비용" not in page
+    assert "개발 단계 (현재 단계부터" in page and "Front 수입·기술개발비용" not in visible(page)
     _post(
         client,
         pid,

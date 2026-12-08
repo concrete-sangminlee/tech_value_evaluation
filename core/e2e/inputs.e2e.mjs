@@ -43,8 +43,6 @@ await save('basics', async (f) => {
 await save('life', async (f) => {
   await f.locator('select[name="economic_life.method"]').selectOption('direct');
   await f.locator('select[name="economic_life.rounding"]').selectOption('round');
-});
-await save('life', async (f) => {
   await f.locator('input[name="economic_life.years"]').fill('5');
   await f.locator('input[name="economic_life.legal_remaining_years"]').fill('14');
 });
@@ -59,8 +57,11 @@ await save('operating', async (f) => {
   for (const [name, v] of [['cogs_ratio', '55'], ['sga_ratio', '20'], ['depreciation_ratio', '3'], ['capex_ratio', '3'], ['nwc_ratio', '10']])
     await f.locator(`input[name="operating.${name}"]`).first().fill(v);
 });
-await save('tax', async (f) => { await f.locator('select[name="tax.method"]').selectOption('flat'); });
-await save('tax', async (f) => { await f.locator('input[name="tax.rate"]').fill('22'); });
+// 방법을 고르면 관련 칸이 바로 보인다: 한 번에 저장
+await save('tax', async (f) => {
+  await f.locator('select[name="tax.method"]').selectOption('flat');
+  await f.locator('input[name="tax.rate"]').fill('22');
+});
 await save('contribution', async (f) => {
   await f.locator('input[name="contribution.industry_factor.value"]').fill('50');
   await radios(f, 'strength', 20, 4);
@@ -73,8 +74,8 @@ await save('contribution', async (f) => {
   await f.locator('input[name="comp.0.el.1.name"]').fill('정제');
   await f.locator('input[name="comp.0.el.1.weight"]').fill('40');
 });
-await save('discount', async (f) => { await f.locator('select[name="discount_rate.method"]').selectOption('wacc_buildup'); });
 await save('discount', async (f) => {
+  await f.locator('select[name="discount_rate.method"]').selectOption('wacc_buildup');
   const set = async (k, v) => f.locator(`input[name="discount_rate.buildup.${k}"]`).fill(v);
   await set('risk_free_rate', '3'); await set('beta', '1.1'); await set('market_risk_premium', '6');
   await set('size_premium', '2'); await set('base_cost_of_debt', '4.5'); await set('debt_ratio', '30');

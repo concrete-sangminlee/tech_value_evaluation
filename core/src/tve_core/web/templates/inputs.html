@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}입력 — {{ project.name }}{% endblock %}
 {% block content %}
+{% set vdraft = f.view_draft(draft) %}
 <p class="muted"><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
 <h1>평가 입력</h1>
 
@@ -45,37 +46,38 @@
   <form method="post" action="/projects/{{ project.id }}/inputs/{{ s.id }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="fields">
-    {% for fld in s.fields if f.visible(fld, draft) %}
-      {% set val = f.display_value(fld, draft) %}
+    {% for fld in s.fields %}{% set attrs = f.show_attrs(fld, draft) %}
+      {% set val = f.display_value(fld, draft if fld.path in f.OPTIONAL_BLOCKS else vdraft) %}
       {% if fld.kind == 'series' %}
-      <div class="field wide">
+      <div {{ attrs }} class="field wide">
         <label>{{ fld.label }}{% if fld.percent_series %} (%){% elif fld.unit %} ({{ draft.meta.currency_unit if fld.unit == '금액' else fld.unit }}){% endif %}</label>
         <div class="series">
           {% for v in val %}<input type="text" inputmode="decimal" name="{{ fld.path }}" value="{{ v }}" aria-label="{{ fld.label }} {{ loop.index }}년차" placeholder="{{ loop.index }}년">{% endfor %}
         </div>
       </div>
       {% elif fld.kind == 'checkbox' %}
-      <div class="field wide"><label><input type="checkbox" name="{{ fld.path }}" {% if val %}checked{% endif %}> {{ fld.label }}</label></div>
+      <div {{ attrs }} class="field wide"><label><input type="checkbox" name="{{ fld.path }}" {% if val %}checked{% endif %}> {{ fld.label }}</label></div>
       {% elif fld.kind == 'select' %}
-      <div class="field"><label>{{ fld.label }}
+      <div {{ attrs }} class="field"><label>{{ fld.label }}
         <select name="{{ fld.path }}">
           <option value="">(선택)</option>
           {% set opts = fld.options if fld.path != 'tax.table' else tax_options %}
           {% for k, lbl in opts %}<option value="{{ k }}" {% if val == k %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
         </select></label></div>
       {% elif fld.kind == 'textarea' %}
-      <div class="field wide"><label>{{ fld.label }}<textarea name="{{ fld.path }}" rows="3">{{ val }}</textarea></label></div>
+      <div {{ attrs }} class="field wide"><label>{{ fld.label }}<textarea name="{{ fld.path }}" rows="3">{{ val }}</textarea></label></div>
       {% else %}
-      <div class="field {{ 'wide' if fld.kind == 'text' }}"><label>{{ fld.label }}{% if fld.kind == 'percent' %} (%){% elif fld.unit %} ({{ draft.meta.currency_unit if fld.unit == '금액' else fld.unit }}){% endif %}
+      <div {{ attrs }} class="field {{ 'wide' if fld.kind == 'text' }}"><label>{{ fld.label }}{% if fld.kind == 'percent' %} (%){% elif fld.unit %} ({{ draft.meta.currency_unit if fld.unit == '금액' else fld.unit }}){% endif %}
         <input type="{{ 'date' if fld.kind == 'date' else 'text' }}" {% if fld.kind in ('number', 'percent') %}inputmode="decimal"{% endif %} name="{{ fld.path }}" value="{{ val }}"></label>
         {% if fld.help %}<span class="muted">{{ fld.help }}</span>{% endif %}</div>
       {% endif %}
     {% endfor %}
     </div>
 
-    {% for sheet in s.sheets if f.visible(sheet, draft) %}
-    {% set scores = f.sheet_scores(sheet, draft) %}
-    {% set weights = f.sheet_weights(sheet, draft) %}
+    {% for sheet in s.sheets %}
+    <div {{ f.show_attrs(sheet, draft) }}>
+    {% set scores = f.sheet_scores(sheet, vdraft) %}
+    {% set weights = f.sheet_weights(sheet, vdraft) %}
     {% set memos = notes.get(sheet.id, {}) %}
     <h3>{{ sheet.title }}</h3>
     <p class="muted">{{ sheet.help }}</p>
@@ -97,6 +99,7 @@
       <tr><td></td><td><strong>합계</strong></td>{% if sheet.weights %}<td></td>{% endif %}<td colspan="{{ sheet.values|length + 1 }}">
         {% if done|length == scores|length %}{{ done | sum }}점{% else %}{{ done|length }}/{{ scores|length }} 항목 입력{% endif %}</td></tr>
     </table>
+    </div>
     {% endfor %}
 
     {% if 'composition' in s.special %}
@@ -120,8 +123,8 @@
     {% endfor %}
     {% endif %}
 
-    {% if 'comparables' in s.special and draft.royalty %}
-    {% set rows = draft.royalty.base_rate.comparables or [] %}
+    {% if 'comparables' in s.special %}<div {{ f.rule_attrs(draft, block='royalty') }}>
+    {% set rows = vdraft.royalty.base_rate.comparables or [] %}
     <h3>유사 거래사례</h3>
     <table>
       <tr><th>거래</th><th>로열티율 (%)</th><th>채택</th><th>출처</th></tr>
@@ -132,10 +135,10 @@
         <td><input type="text" name="cmp.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="거래 {{ i + 1 }} 출처"></td></tr>
       {% endfor %}
     </table>
-    {% endif %}
+    </div>{% endif %}
 
-    {% if 'rnpv_rows' in s.special and draft.rnpv %}
-    {% set stages = draft.rnpv.stages or [] %}
+    {% if 'rnpv_rows' in s.special %}<div {{ f.rule_attrs(draft, block='rnpv') }}>
+    {% set stages = vdraft.rnpv.stages or [] %}
     <h3>개발 단계 (현재 단계부터 순서대로)</h3>
     <table>
       <tr><th>단계</th><th>기간 (년)</th><th>성공확률 (%)</th><th>출처</th></tr>
@@ -146,10 +149,10 @@
         <td><input type="text" name="stg.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="단계 {{ i + 1 }} 출처"></td></tr>
       {% endfor %}
     </table>
-    {% if draft.rnpv.variant == 'royalty' %}
+    <div {{ f.rule_attrs(draft, block='rnpv', show={'rnpv.variant': ('royalty',)}) }}>
     {% set cash = [] %}
-    {% for c in draft.rnpv.front_payments or [] %}{% set _ = cash.append(('front', c)) %}{% endfor %}
-    {% for c in draft.rnpv.development_costs or [] %}{% set _ = cash.append(('cost', c)) %}{% endfor %}
+    {% for c in vdraft.rnpv.front_payments or [] %}{% set _ = cash.append(('front', c)) %}{% endfor %}
+    {% for c in vdraft.rnpv.development_costs or [] %}{% set _ = cash.append(('cost', c)) %}{% endfor %}
     <h3>Front 수입·기술개발비용 (몇 번째 해인지 입력)</h3>
     <table>
       <tr><th>종류</th><th>기간 (n년차)</th><th>금액 ({{ draft.meta.currency_unit }})</th><th>메모</th></tr>
@@ -163,11 +166,11 @@
         <td><input type="text" name="rcf.{{ i }}.label" value="{{ item[1].label or '' if item else '' }}" aria-label="현금 항목 {{ i + 1 }} 메모"></td></tr>
       {% endfor %}
     </table>
-    {% endif %}
-    {% endif %}
+    </div>
+    </div>{% endif %}
 
-    {% if 'cost_rows' in s.special and draft.cost %}
-    {% set items = draft.cost['items'] or [] %}
+    {% if 'cost_rows' in s.special %}<div {{ f.rule_attrs(draft, block='cost') }}>
+    {% set items = vdraft.cost['items'] or [] %}
     <h3>원가 항목</h3>
     <table>
       <tr><th>항목</th><th>금액 ({{ draft.meta.currency_unit }})</th><th>대상기술 비중 (%)</th><th>환산 배수</th><th>투입 연도</th><th>출처</th></tr>
@@ -180,7 +183,7 @@
         <td><input type="text" name="cst.{{ i }}.source" value="{{ r.get('source') or '' if r else '' }}" aria-label="원가 항목 {{ i + 1 }} 출처"></td></tr>
       {% endfor %}
     </table>
-    {% endif %}
+    </div>{% endif %}
 
     {% if 'external' in s.special %}
     {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
@@ -223,4 +226,5 @@
 {% endfor %}
 </div>
 </div>
+<script src="/static/inputs.js" defer></script>
 {% endblock %}

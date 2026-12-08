@@ -125,7 +125,7 @@ flowchart LR
 | 내보내기 무결성 | ✅ | 엑셀: 사용자 문자열은 항상 텍스트(수식 주입 방지). DOCX·HWPX: XML에 넣을 수 없는 제어 문자 제거(E1) |
 | 접근 로그 | ✅ | 웹 서버 기본 접근 로그 끔(쿼리 문자열 기록 방지), 앱 자체 로그는 경로 형식만. 과거 평가 검색은 POST(E1) |
 | 삭제 범위 | ✅ | 개정판에는 원문 사본이 있어, 판이 여럿이면 묶음 전체로만 삭제. 프로젝트 ID 확인 입력, 지난 보존 기한 거부(E1) |
-| 응답 헤더 | ✅ | CSP(`default-src 'self'`, 프레임 금지), X-Frame-Options, nosniff, no-referrer, no-store |
+| 응답 헤더 | ✅ | CSP(`default-src 'self'`: 스크립트는 같은 출처의 정적 파일만, 인라인 스크립트·스타일 없음, 프레임 금지), X-Frame-Options, nosniff, Referrer-Policy `same-origin`(다른 출처로는 주소를 보내지 않음), no-store |
 | 화면 | ✅ | 서버 렌더링, 자바스크립트 없음, 템플릿 자동 이스케이프 |
 | 오류 노출 | ✅ | 사용자에게는 메시지만, 스택 추적 없음 |
 

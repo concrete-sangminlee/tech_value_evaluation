@@ -2,15 +2,27 @@
 {% block title %}보고서 · {{ project.name }}{% endblock %}
 {% block content %}
 {% set locked = project.locked %}
+{% set status_label = {'draft': '초안', 'reviewed': '검토됨', 'issued': '발행됨'} %}
+{% set severity_label = {'error': '오류', 'warning': '경고', 'info': '참고'} %}
+{% set origin_label = {'ai': 'AI 작성', 'finding': '분석 결과', 'evaluator': '평가자 작성', 'template': '정형 문구'} %}
+{% macro picker(selected) %}{% if evidence %}
+<fieldset class="picker"><legend>근거 (자료함·AI 분석에서 등록한 근거)</legend>
+  <input type="hidden" name="evidence_shown" value="1">
+  {% for e in evidence %}<label class="pick"><input type="checkbox" name="evidence" value="{{ e.id }}" {% if e.id in selected %}checked{% endif %}>
+    <strong>{{ e.title or e.url or e.database or e.source_type.value }}</strong>{% if e.anchor %} · {{ e.anchor.locator }}{% endif %} · 신뢰도 {{ e.reliability.value }}
+    <span class="muted">{{ (e.quote or e.note or '')[:120] }}</span></label>{% endfor %}
+</fieldset>
+{% else %}<p class="muted">등록된 근거가 없습니다. 자료함에서 자료를 열어 구절을 근거로 등록하세요.</p>{% endif %}{% endmacro %}
+{% set titles = {} %}{% for s in draft.sections %}{% set _ = titles.update({s.id: s.title}) %}{% endfor %}
 <p><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
 <h1>{{ draft.title }}</h1>
-<p class="muted">{{ draft.form_status }} · 상태 {{ draft.status }} · 엔진 {{ draft.engine_version }}</p>
+<p class="muted">{{ draft.form_status }} · 상태 {{ status_label.get(draft.status, draft.status) }} · 엔진 {{ draft.engine_version }}</p>
 
 <section class="card">
   <h2>QA 결과: 오류 {{ qa.errors | length }} · 경고 {{ qa.warnings | length }}</h2>
   <ul>
     {% for i in qa.issues %}
-    <li class="issue-{{ i.severity }}">[{{ i.severity }}] {{ i.code }}: {{ i.message }}{% if i.section_id %} ({{ i.section_id }}{% if i.sentence_id %}/<a href="#{{ i.sentence_id }}">{{ i.sentence_id }}</a>{% endif %}){% endif %}</li>
+    <li class="issue-{{ i.severity }}">[{{ severity_label.get(i.severity, i.severity) }}] {{ i.message }}{% if i.section_id %} (<a href="#{{ i.sentence_id or i.section_id }}">{{ titles.get(i.section_id, i.section_id) }}{% if i.sentence_id %} 문장{% endif %}</a>){% endif %} <span class="muted" title="점검 코드">{{ i.code }}</span></li>
     {% else %}<li class="muted">문제 없음</li>{% endfor %}
   </ul>
 </section>
@@ -23,12 +35,13 @@
   {% for x in s.sentences %}
   <div class="sentence" id="{{ x.id }}">
     {{ render(x.text) }}{% for e in x.evidence_ids %}{% if e in numbers %} <sup>[{{ numbers[e] }}]</sup>{% endif %}{% endfor %}
-    <span class="origin">{{ x.origin }}{% if x.clause %} · 필수 문구{% endif %}</span>
+    <span class="origin">{{ origin_label.get(x.origin, x.origin) }}{% if x.clause %} · 필수 문구{% endif %}</span>
     {% if not locked and not x.clause and x.origin != 'template' %}
     <details><summary>수정</summary>
       <form method="post" action="/projects/{{ project.id }}/report/sentences/{{ x.id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <textarea name="text" rows="2">{{ x.text }}</textarea>
+        {{ picker(x.evidence_ids) }}
         <button class="secondary">저장 (평가자 문장으로 전환)</button>
       </form>
     </details>
@@ -48,7 +61,7 @@
   {% if not locked %}
   <details><summary>평가자 문장 추가</summary>
     <form method="post" action="/projects/{{ project.id }}/report/sections/{{ s.id }}/sentences">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><textarea name="text" rows="2" required></textarea><button class="secondary">추가</button>
+      <input type="hidden" name="csrf" value="{{ csrf }}"><textarea name="text" rows="2" required></textarea>{{ picker([]) }}<button class="secondary">추가</button>
     </form>
   </details>
   {% if s.requires_evaluator and not s.approved %}

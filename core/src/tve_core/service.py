@@ -40,7 +40,7 @@ from .connectors.base import EgressPolicy
 from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
 from .documents.safety import check_size, check_zip
-from .evidence.models import Evidence
+from .evidence.models import CitationCheck, CitationStatus, Evidence, Reliability, SourceType
 from .graph import GraphLockedError, NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
 from .llm.gateway import Gateway, GatewayConfig
@@ -1810,6 +1810,65 @@ class ProjectService:
             items = [Evidence.model_validate(d) for d in self._records(s, pid, "evidence")]
         return {e.id: e for e in items}
 
+    def add_document_evidence(
+        self,
+        user: User,
+        pid: str,
+        doc_id: str,
+        block_index: int,
+        reliability: Reliability = Reliability.C,
+        note: str = "",
+    ) -> Evidence:
+        """평가자가 올린 자료의 한 구절을 근거로 등록한다 (AI 분석 없이도 문장에 근거를 단다).
+
+        인용문은 자료의 블록 원문 그대로이므로 원문 대조는 '일치'로 기록한다.
+        """
+        require(user, Role.EVALUATOR)
+        doc = self.document(user, pid, doc_id)
+        block = next((b for b in doc.blocks if b.index == block_index), None)
+        if block is None:
+            raise NotFoundError(f"자료에서 그 위치를 찾을 수 없습니다: {block_index}")
+        quote = (" | ".join(block.cells) if block.cells else block.text).strip()
+        if not quote:
+            raise ValueError("빈 구절은 근거로 등록할 수 없습니다")
+        evidence = Evidence(
+            id=f"ev_{secrets.token_hex(5)}",
+            source_type=SourceType.DOCUMENT,
+            reliability=reliability,
+            quote=quote[:2000],
+            document_id=doc.id,
+            anchor=block.anchor,
+            title=doc.filename,
+            note=strip_control(note).strip()[:500] or None,
+            check=CitationCheck(
+                status=CitationStatus.EXACT,
+                score=1.0,
+                matched_text=quote[:2000],
+                anchor=block.anchor,
+                anchor_matches=True,
+                note="평가자가 자료에서 직접 선택",
+            ),
+        )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            if self._graph(row).locked:
+                raise StateError("발행된 평가에는 근거를 추가할 수 없습니다")
+            s.add(
+                RecordRow(
+                    project_id=pid,
+                    kind="evidence",
+                    record_id=evidence.id,
+                    data=evidence.model_dump(mode="json"),
+                )
+            )
+        self.audit.append(
+            user.actor,
+            "evidence.add",
+            pid,
+            {"evidence_id": evidence.id, "doc_id": doc.id, "locator": block.anchor.locator},
+        )
+        return evidence
+
     def _context(self, user: User, pid: str) -> AgentContext:
         docs = self.documents(user, pid)
         with self.db.session() as s:
@@ -2299,12 +2358,28 @@ class ProjectService:
             )
         return qa
 
-    def edit_sentence(self, user: User, pid: str, sentence_id: str, text: str) -> QaReport:
+    def edit_sentence(
+        self,
+        user: User,
+        pid: str,
+        sentence_id: str,
+        text: str,
+        evidence_ids: list[str] | None = None,
+    ) -> QaReport:
+        """문장을 고친다. evidence_ids를 주면 근거도 그 목록으로 바꾼다 (None이면 그대로)."""
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
         rid, draft, _ = self._require_report(user, pid)
+        known = self.evidence(user, pid) if evidence_ids is not None else {}
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
+                if evidence_ids is not None and not sentence.clause:
+                    cited = [e for e in evidence_ids if e in known]
+                    for e in cited:
+                        draft.evidence[e] = known[e]
+                    if cited != sentence.evidence_ids:
+                        sentence.evidence_ids = cited
+                        section.approved = False
                 if sentence.clause:
                     raise StateError("필수 문구는 수정할 수 없습니다")
                 before = sentence.text

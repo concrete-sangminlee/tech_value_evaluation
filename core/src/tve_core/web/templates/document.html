@@ -12,6 +12,20 @@
     <div id="b{{ b.index }}" class="block {{ b.kind }}{% if b.index == target %} hit{% endif %}">
       <span class="loc">{{ b.anchor.locator }}</span>
       {% if b.cells %}<span class="cells">{% for c in b.cells %}<span>{{ c }}</span>{% endfor %}</span>{% else %}{{ b.text }}{% endif %}
+      {% if b.anchor.locator in cited %}<span class="chip s-done">근거 등록됨</span>{% endif %}
+      {% if not project.locked and user.has('evaluator') and (b.text or b.cells) %}
+      <details class="cite"><summary>근거로 등록</summary>
+        <form method="post" action="/projects/{{ project.id }}/documents/{{ doc.id }}/evidence">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="block" value="{{ b.index }}">
+          <label>신뢰도 <select name="reliability">
+            <option value="A">A 공식·1차 자료 (공시·공공통계·특허 DB)</option>
+            <option value="B">B 공신력 있는 2차 자료 (감사 재무제표·기관 보고서)</option>
+            <option value="C" selected>C 참고 자료 (의뢰기업 자체 자료·홍보물)</option></select></label>
+          <label>메모 <input type="text" name="note" maxlength="500"></label>
+          <button class="secondary">등록</button>
+        </form>
+      </details>
+      {% endif %}
     </div>
   {% endfor %}
 </section>
