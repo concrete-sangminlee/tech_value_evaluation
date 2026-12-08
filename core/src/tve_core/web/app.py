@@ -14,6 +14,7 @@ import time
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
@@ -151,7 +152,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; "
@@ -254,14 +255,24 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             return JSONResponse({"error": "계정 설정을 먼저 마치세요"}, status_code=403)
         return RedirectResponse("/account", status_code=303)
 
+    def _back(request: Request) -> str:
+        """실패한 POST 뒤 돌아갈 곳: 같은 출처의 이전 화면, 없으면 요청 경로로 짐작한다."""
+        referer = urlsplit(request.headers.get("referer") or "")
+        safe = referer.path.startswith("/") and not referer.path.startswith(("//", "/\\"))
+        if safe and (not referer.netloc or referer.netloc == request.url.netloc):
+            return referer.path + (f"?{referer.query}" if referer.query else "")
+        parts = request.url.path.strip("/").split("/")
+        if len(parts) >= 2 and parts[0] in ("projects", "admin"):
+            return "/" + "/".join(parts[:2]) if parts[0] == "projects" else f"/admin/{parts[1]}"
+        return "/"
+
     async def _handled(request: Request, exc: Exception, status: int) -> Response:
         if wants_json(request) or request.method == "GET":
             if wants_json(request):
                 return JSONResponse({"error": str(exc)}, status_code=status)
             return HTMLResponse(f"<h1>{status}</h1><p>{_escape(str(exc))}</p>", status_code=status)
         flash(request, str(exc), "error")
-        referer = request.headers.get("referer") or "/"
-        return RedirectResponse(referer, status_code=303)
+        return RedirectResponse(_back(request), status_code=303)
 
     def handler_for(status: int) -> Any:
         async def handler(request: Request, exc: Exception) -> Response:
@@ -474,7 +485,31 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         user = user_of(request)
         if not user.has(Role.ADMIN):
             raise AuthorizationError("관리자만 볼 수 있습니다")
-        return page(request, "users.html", roles=list(Role), sessions=service.active_sessions(user))
+        return page(
+            request,
+            "users.html",
+            roles=list(Role),
+            users=service.list_users(user),
+            sessions=service.active_sessions(user),
+        )
+
+    @app.post("/admin/users/{username}/roles")
+    async def admin_set_roles(request: Request, username: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        roles = [Role(str(r)) for r in form.getlist("roles")]
+        service.set_user_roles(user_of(request), username, roles)
+        flash(request, f"{username}의 역할을 바꿨습니다 (로그인 세션은 끊었습니다)")
+        return RedirectResponse("/admin/users", status_code=303)
+
+    @app.post("/admin/users/{username}/active")
+    async def admin_set_active(request: Request, username: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        active = form.get("active") == "1"
+        service.set_user_active(user_of(request), username, active)
+        flash(request, f"{username}을(를) {'다시 활성화' if active else '비활성화'}했습니다")
+        return RedirectResponse("/admin/users", status_code=303)
 
     @app.post("/admin/users/{username}/revoke")
     async def revoke_user_sessions(request: Request, username: str) -> Response:
@@ -725,7 +760,12 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
 
         spec = service._spec(latest[1].meta.purpose.value)
         resolver = Resolver(
-            latest[1], latest[2], spec.clauses, spec.validity, service.report_meta(latest[1])
+            latest[1],
+            latest[2],
+            spec.clauses,
+            spec.validity,
+            service.report_meta(latest[1]),
+            draft=rep[1],
         )
         return page(
             request,

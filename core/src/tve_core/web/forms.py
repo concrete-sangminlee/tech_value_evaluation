@@ -904,6 +904,9 @@ class FormError(ValueError):
     pass
 
 
+MAX_NUMBER = Decimal(10) ** 15  # 오타(1e300 등)로 계산이 넘치지 않게
+
+
 def _number(raw: str, label: str, *, percent: bool = False) -> float:
     """숫자 해석. percent면 %를 비율로 정확히 바꾼다 (5.2 → 0.052, 부동소수 오차 없이)."""
     text = raw.replace(",", "").replace("%", "").strip()
@@ -913,6 +916,8 @@ def _number(raw: str, label: str, *, percent: bool = False) -> float:
         raise FormError(f"{label}: 숫자가 아닙니다 ({raw})") from None
     if not value.is_finite():
         raise FormError(f"{label}: 숫자가 아닙니다 ({raw})")
+    if abs(value) > MAX_NUMBER:
+        raise FormError(f"{label}: 값이 너무 큽니다 ({raw}). 금액 단위를 확인하세요")
     return float(value / 100 if percent else value)
 
 
@@ -1340,6 +1345,12 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
 
 def _royalty_post(r: dict[str, Any]) -> None:
     """모델에 맞지 않는 반대쪽 입력을 지운다 (엔진은 섞어 넣으면 거부한다)."""
+    base = r.get("base_rate")
+    if isinstance(base, dict):
+        industry = base.get("industry")
+        # 거래사례를 고르면 업종 통계 칸이 숨겨져 빈 값만 남는다: 빈 블록은 지운다
+        if isinstance(industry, dict) and all(v in (None, "") for v in industry.values()):
+            base.pop("industry")
     if r.get("model", "model_1") == "model_1":
         r.pop("adjustment2", None)
         r.pop("ip_validity", None)

@@ -48,6 +48,13 @@ class SectionDraft(BaseModel):
     approved: bool = False
 
 
+class Signature(BaseModel):
+    role: str = Field(description="평가자·검토자·승인자")
+    name: str
+    username: str
+    at: datetime | None = None
+
+
 class ReportDraft(BaseModel):
     id: str
     spec_id: str
@@ -63,6 +70,9 @@ class ReportDraft(BaseModel):
     assumptions: list[AssumptionNote] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     status: Literal["draft", "reviewed", "issued"] = "draft"
+    report_no: str | None = Field(default=None, description="발행 때 매기는 보고서 번호")
+    issued_at: datetime | None = None
+    signatures: list[Signature] = Field(default_factory=list, description="발행 때 확정")
 
     def section(self, section_id: str) -> SectionDraft:
         for s in self.sections:

@@ -16,9 +16,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from tve_engine.models import ValuationInput, ValuationResult
+
+from .josa import FOLLOWING, attach, particle
+from .models import ReportDraft
 
 PLACEHOLDER = re.compile(r"\{\{\s*(v|p|m|clause):([A-Za-z0-9_.\[\]]+)\s*\}\}")
 
@@ -58,6 +62,38 @@ def _life_text(r: ValuationResult) -> str:
     return f"{applied}년(산정 {life.years:.2f}년)"
 
 
+AI_USED = (
+    "본 보고서 초안의 작성에는 생성형 인공지능이 활용되었으며, 모든 수치는 검증된 계산 엔진으로 "
+    "산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다."
+)
+AI_NOT_USED = (
+    "본 보고서의 서술은 평가자가 작성하였으며 생성형 인공지능은 활용되지 않았다. 모든 수치는 "
+    "검증된 계산 엔진으로 산출되었고 모든 판단과 결론은 평가자가 검토·확정하였다."
+)
+
+
+def ai_notice(draft: ReportDraft | None) -> str:
+    """AI 활용 고지: AI가 쓴 문장(초안·분석 인용)이 하나라도 있을 때만 활용했다고 적는다."""
+    if draft is None:
+        return AI_USED  # 초안을 모르면 보수적으로
+    used = any(x.origin in ("ai", "finding") for _, x in draft.sentences())
+    return AI_USED if used else AI_NOT_USED
+
+
+def methods_text(r: ValuationResult) -> str:
+    """적용한 평가 방법 나열 (보고서 개요)."""
+    names = ["소득접근법(기술요소법)"]
+    if r.royalty is not None:
+        names.append("로열티공제법")
+    if r.rnpv is not None:
+        names.append("위험조정 순현재가치법(rNPV)")
+    if r.cost is not None:
+        names.append("원가접근법(보조)")
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " 및 " + names[-1]
+
+
 class Resolver:
     def __init__(
         self,
@@ -66,6 +102,7 @@ class Resolver:
         clauses: dict[str, str] | None = None,
         validity: str = "1년",
         extra_meta: dict[str, str] | None = None,
+        draft: ReportDraft | None = None,
     ) -> None:
         self.inp, self.result = inp, result
         self.clauses = clauses or {}
@@ -77,6 +114,7 @@ class Resolver:
             "purpose_label": PURPOSE_LABELS.get(inp.meta.purpose.value, inp.meta.purpose.value),
             "validity": validity,
             "currency_unit": self.unit,
+            "ai_notice": ai_notice(draft),
             **(extra_meta or {}),
         }
 
@@ -90,6 +128,7 @@ class Resolver:
                 "discount_rate": fmt_percent(r.discount_rate.rate),
                 "economic_life": _life_text(r),
                 "concluded_value": fmt_money(r.concluded_value, self.unit),
+                "methods_text": methods_text(r),
             }
             if r.royalty is not None:
                 values |= {
@@ -146,8 +185,29 @@ class Resolver:
             raise UnresolvedPlaceholderError(f"p:{key}")
         return str(node)
 
-    def resolve(self, text: str) -> str:
-        return PLACEHOLDER.sub(lambda m: self.value(m.group(1), m.group(2)), text)
+    def resolve(self, text: str, on_missing: Callable[[str], str] | None = None) -> str:
+        """자리표시자를 채우고, 바로 뒤 조사를 채운 값의 받침에 맞춘다 ("백만원와" → "백만원과").
+
+        on_missing이 없으면 풀 수 없는 자리표시자에서 오류를 낸다.
+        """
+        out: list[str] = []
+        pos = 0
+        for m in PLACEHOLDER.finditer(text):
+            out.append(text[pos : m.start()])
+            try:
+                value = self.value(m.group(1), m.group(2))
+            except UnresolvedPlaceholderError:
+                if on_missing is None:
+                    raise
+                value = on_missing(m.group(0))
+            out.append(value)
+            pos = m.end()
+            follow = FOLLOWING.match(text[pos:])
+            if follow:
+                out.append(particle(value, follow.group(1)))
+                pos += len(follow.group(1))
+        out.append(text[pos:])
+        return "".join(out)
 
     def unresolved(self, text: str) -> list[str]:
         missing = []
@@ -170,15 +230,17 @@ def _royalty_rate_text(roy: Any) -> str:
             else "평가자가 정한"
         )
         return (
-            f"기준 로열티율 {fmt_percent(roy.base_rate)}를 {how} 합리적 로열티율 "
-            f"{fmt_percent(roy.rational_rate)}에 지식재산 보호비중 {fmt_percent(roy.tech_share)}을 "
-            f"적용하여 최종 로열티율을 {fmt_percent(roy.final_rate)}로 산정하였다 "
+            f"기준 로열티율 {attach(fmt_percent(roy.base_rate), '를')} {how} 합리적 로열티율 "
+            f"{fmt_percent(roy.rational_rate)}에 지식재산 보호비중 "
+            f"{attach(fmt_percent(roy.tech_share), '을')} "
+            f"적용하여 최종 로열티율을 {attach(fmt_percent(roy.final_rate), '로')} 산정하였다 "
             "(로열티공제법 모델 Ⅱ)."
         )
     return (
         f"기준 로열티율 {fmt_percent(roy.base_rate)}에 기술의 비중 {fmt_percent(roy.tech_share)}, "
-        f"조정계수 {roy.adjustment_factor:.4f}, 개척률 {fmt_percent(roy.pioneering_rate)}을 "
-        f"적용하여 최종 로열티율을 {fmt_percent(roy.final_rate)}로 산정하였다."
+        f"조정계수 {roy.adjustment_factor:.4f}, 개척률 "
+        f"{attach(fmt_percent(roy.pioneering_rate), '을')} "
+        f"적용하여 최종 로열티율을 {attach(fmt_percent(roy.final_rate), '로')} 산정하였다."
     )
 
 
@@ -186,12 +248,13 @@ def _royalty_value_text(r: Any, unit: Any) -> str:
     roy = r.royalty
     head = (
         f"경제적 수명 {_life_text(r)} 동안의 추정 매출액에 최종 로열티율을 곱한 세후 로열티 수입을 "
-        f"할인율 {fmt_percent(r.discount_rate.rate)}로 할인"
+        f"할인율 {attach(fmt_percent(r.discount_rate.rate), '로')} 할인"
     )
     if roy.model == "model_2":
         return (
             f"{head}한 현재가치 합계 {fmt_money(roy.pv_total, unit)}에 지식재산 유효성 "
-            f"{fmt_percent(roy.ip_validity)}을 반영한 결과, 로열티공제법에 의한 기술가치는 "
+            f"{attach(fmt_percent(roy.ip_validity), '을')} 반영한 결과, "
+            "로열티공제법에 의한 기술가치는 "
             f"{fmt_money(roy.value, unit)}이다."
         )
     return f"{head}한 결과, 로열티공제법에 의한 기술가치는 {fmt_money(roy.value, unit)}이다."
@@ -208,7 +271,7 @@ def _rnpv_text(r: Any, unit: Any) -> str:
     return (
         f"임상·허가 단계별 성공확률로 연도별 신약 승인확률을 구하고(출시까지 누적 성공확률 "
         f"{fmt_percent(rnpv.cumulative_probability)}), {cash}을 할인율 "
-        f"{fmt_percent(r.discount_rate.rate)}로 할인한 현재가치 "
+        f"{attach(fmt_percent(r.discount_rate.rate), '로')} 할인한 현재가치 "
         f"{fmt_money(rnpv.unadjusted_value, unit)}에 "
         f"연도별 승인확률을 곱하였다. 위험조정 순현재가치(rNPV)에 의한 기술가치는 "
         f"{fmt_money(rnpv.value, unit)}이다."
@@ -225,8 +288,8 @@ COST_METHOD = {
 def _cost_text(c: Any, unit: Any) -> str:
     return (
         f"{COST_METHOD[c.method]}으로 산정한 원가 {fmt_money(c.cost_base, unit)}에 기회비용 "
-        f"{fmt_money(c.opportunity_cost, unit)}을 더하고 기능적 진부화 "
-        f"{fmt_money(c.functional_obsolescence, unit)}와 경제적 진부화 "
-        f"{fmt_money(c.economic_obsolescence, unit)}를 차감한 결과, 원가접근법에 의한 "
+        f"{attach(fmt_money(c.opportunity_cost, unit), '을')} 더하고 기능적 진부화 "
+        f"{attach(fmt_money(c.functional_obsolescence, unit), '와')} 경제적 진부화 "
+        f"{attach(fmt_money(c.economic_obsolescence, unit), '를')} 차감한 결과, 원가접근법에 의한 "
         f"기술가치는 {fmt_money(c.value, unit)}이다. {c.limitation}"
     )

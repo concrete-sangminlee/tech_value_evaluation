@@ -49,6 +49,18 @@ class InstitutionProfile(BaseModel):
             return []
         return list(self.qualifications)
 
+    def in_kind_qualification(
+        self, on: date, *, venture_company: bool = False
+    ) -> Qualification | None:
+        """현물출자 평가에 쓰는 자격 하나: 기술이전법 기관 우선, 벤처기업 출자는 벤처기업법 기관."""
+        quals = self.active(on)
+        for q in (Qualification.TECH_TRANSFER_ACT, Qualification.TECH_PROMOTION_AGENCY):
+            if q in quals:
+                return q
+        if venture_company and Qualification.VENTURE_ACT in quals:
+            return Qualification.VENTURE_ACT
+        return None
+
     def in_kind_basis(
         self, on: date, *, venture_company: bool = False, holding_company: bool = False
     ) -> str | None:
@@ -57,13 +69,10 @@ class InstitutionProfile(BaseModel):
         - 기술이전법 제35조 기술평가기관·기술진흥원: 제23조① (기술지주회사 출자는 제21조의3⑥ 준용)
         - 벤처기업법 시행령 제4조 기관: 벤처기업 출자에 한해 제6조②
         """
-        quals = self.active(on)
-        for q in (Qualification.TECH_TRANSFER_ACT, Qualification.TECH_PROMOTION_AGENCY):
-            if q in quals:
-                text = q.basis
-                if holding_company:
-                    text += " (같은 법 제21조의3제6항·제21조의4제3항 준용)"
-                return text
-        if venture_company and Qualification.VENTURE_ACT in quals:
-            return Qualification.VENTURE_ACT.basis
-        return None
+        q = self.in_kind_qualification(on, venture_company=venture_company)
+        if q is None:
+            return None
+        text = q.basis
+        if holding_company and q is not Qualification.VENTURE_ACT:
+            text += " (같은 법 제21조의3제6항·제21조의4제3항 준용)"
+        return text

@@ -89,12 +89,14 @@ def check_in_kind(inp: ValuationInput, result: ValuationResult) -> InKindResult:
         add("IK_NO_SCENARIO", "warning", "보수적 시나리오를 1개 이상 넣으세요")
     if result.conclusion is not None and result.conclusion.value > result.conclusion.high:
         add("IK_ABOVE_METHODS", "error", "최종 평가액이 방법별 결과의 최댓값보다 큽니다")
-    non_guide = [a.id for a in result.assumptions if a.status != VerificationStatus.VERIFIED]
+    non_guide = [
+        a.description for a in result.assumptions if a.status != VerificationStatus.VERIFIED
+    ]
     if non_guide:
         add(
             "IK_NON_GUIDE",
             "warning",
-            f"원문 확인 전이거나 가이드 외 방식이 쓰였습니다: {non_guide}",
+            "원문 확인 전이거나 가이드 외 방식이 쓰였습니다: " + "; ".join(non_guide),
         )
     if any(r.status == VerificationStatus.EXAMPLE for r in result.references):
         add("IK_EXAMPLE_REFERENCE", "error", "예시 기준표로는 현물출자 평가를 할 수 없습니다")

@@ -17,7 +17,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from .models import Methodology, ValuationInput, ValuationResult
+from .models import ConclusionResult, Methodology, MethodOutcome, ValuationInput, ValuationResult
 from .valuation import Evaluation, Resolved
 
 SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감도", "가정·경고"
@@ -34,6 +34,26 @@ FMT_RATIO = "0.00%"
 FMT_FACTOR = "0.000000"
 FMT_MONEY = "#,##0.00"
 FMT_YEARS = "0.00"
+
+
+IN_KIND = "현물출자"
+PURPOSE_LABELS = {
+    "ip_collateral": "IP 담보",
+    "tech_transfer": "기술이전",
+    "in_kind_contribution": "현물출자",
+}
+METHODOLOGY_LABELS = {
+    "kr-guide-2021": "2021 기술가치평가 실무가이드",
+    "kr-guide-2014": "2014 기술가치평가 실무가이드",
+}
+STATUS_LABELS = {
+    "verified": "원문 대조 완료",
+    "secondary": "2차 자료로 확인",
+    "unverified": "확인 필요",
+    "example": "예시값 (사용 금지)",
+}
+CONCLUSION_LABELS = {"weighted": "가중평균", "selected": "방법 채택", "manual": "평가자 결정"}
+SEVERITY_LABELS = {"error": "오류", "warning": "주의", "info": "참고"}
 
 
 def ref(sheet: str, col: int, row: int) -> str:
@@ -106,6 +126,10 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws_cost = wb.create_sheet(COST, len(wb.sheetnames) - 2)
         totals["cost_value"] = _write_cost(ws_cost, inp, result)
         sheets.append(ws_cost)
+    if result.in_kind is not None:
+        ws_ik = wb.create_sheet(IN_KIND, len(wb.sheetnames) - 2)
+        _write_in_kind(ws_ik, inp, result, totals)
+        sheets.append(ws_ik)
     _write_summary(summary, inp, result, refs, totals)
     _write_sensitivity(ws_sens, result)
     _write_notes(ws_notes, result)
@@ -116,6 +140,8 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws.column_dimensions["D"].width = 16
 
     _neutralize_user_formulas(wb, inp, result)
+    # openpyxl은 수식의 계산값을 저장하지 않는다: 열 때 다시 계산하게 해 빈 셀이 보이지 않게 한다
+    wb.calculation.fullCalcOnLoad = True
     out = Path(path)
     wb.save(out)
     return out
@@ -865,8 +891,13 @@ def _write_summary(
     recalculated_row, engine_row = first + 3, first + 4
     rows: list[tuple[str, object, str, str | None]] = [
         ("평가기준일", inp.meta.valuation_date.isoformat(), "", None),
-        ("평가 목적", inp.meta.purpose.value, "", None),
-        ("방법론", inp.meta.methodology.value, "", None),
+        ("평가 목적", PURPOSE_LABELS.get(inp.meta.purpose.value, inp.meta.purpose.value), "", None),
+        (
+            "방법론",
+            METHODOLOGY_LABELS.get(inp.meta.methodology.value, inp.meta.methodology.value),
+            "",
+            None,
+        ),
         ("기술가치 (엑셀 재계산)", f"={totals['tech_value']}", unit, FMT_MONEY),
         ("기술가치 (엔진 계산값)", result.tech_value, unit, FMT_MONEY),
         ("차이 (재계산 − 엔진)", f"=B{recalculated_row}-B{engine_row}", unit, "0.000000"),
@@ -892,10 +923,20 @@ def _write_summary(
             ("기술가치 — 원가접근법 (엑셀 재계산)", f"={totals['cost_value']}", unit, FMT_MONEY)
         )
     if result.conclusion is not None:
+        c = result.conclusion
         rows.append(
-            ("최종 평가액 (복수 방법 결론, 엔진값)", result.conclusion.value, unit, FMT_MONEY)
+            (
+                "최종 평가액 (복수 방법 결론, 엑셀 재계산)",
+                _conclusion_formula(c, totals),
+                unit,
+                FMT_MONEY,
+            )
         )
-        rows.append(("결론 방식", result.conclusion.method, "", None))
+        rows.append(("최종 평가액 (엔진 계산값)", c.value, unit, FMT_MONEY))
+        rows.append(("결론 방식", CONCLUSION_LABELS.get(c.method, c.method), "", None))
+        for o in c.outcomes:
+            if o.weight is not None:
+                rows.append((f"가중치 — {o.method}", o.weight, "비율", FMT_RATIO))
     for i, (label, value, u, fmt) in enumerate(rows, start=first):
         ws.cell(i, 1, label)
         cell = ws.cell(i, 2, value)
@@ -909,6 +950,30 @@ def _write_summary(
         ws.cell(r, 1, "경고").font = HEADER_FONT
         for j, w in enumerate(result.warnings, start=1):
             ws.cell(r + j, 1, w).alignment = Alignment(wrap_text=False)
+
+
+METHOD_TOTALS = {
+    "기술요소법": "tech_value",
+    "로열티공제법": "royalty_value",
+    "rNPV": "rnpv_value",
+    "원가접근법": "cost_value",
+}
+
+
+def _conclusion_formula(c: ConclusionResult, totals: dict[str, str]) -> object:
+    """결론값: 엔진 방법은 각 시트의 재계산 셀을, 외부 방법은 값을 쓴다 (평가자 결정은 값)."""
+
+    def term(o: MethodOutcome) -> str:
+        key = METHOD_TOTALS.get(o.method)
+        return totals[key] if key in totals else repr(o.value)
+
+    if c.method == "manual":
+        return c.value
+    if c.method == "selected":
+        chosen = next(o for o in c.outcomes if o.weight)
+        return f"={term(chosen)}"
+    parts = [f"{term(o)}*{o.weight!r}" for o in c.outcomes if o.weight]
+    return "=" + ("+".join(parts) or "0")
 
 
 def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
@@ -926,9 +991,17 @@ def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
         ws.cell(r, 2, "파라미터 값")
         ws.cell(r, 3, "기술가치")
         r += 1
+        shift_fmt = {
+            "multiplier": '"×"0.00',
+            "economic_life": '+0.0"년";-0.0"년";0"년"',
+        }.get(table.shift_kind if table.shift_kind == "multiplier" else table.parameter, "+0.00%")
+        value_fmt = {
+            "economic_life": FMT_YEARS,
+            "revenue": FMT_MONEY,
+        }.get(table.parameter, FMT_RATIO)
         for point in table.points:
-            ws.cell(r, 1, point.shift)
-            ws.cell(r, 2, point.parameter_value)
+            ws.cell(r, 1, point.shift).number_format = shift_fmt
+            ws.cell(r, 2, point.parameter_value).number_format = value_fmt
             v = ws.cell(r, 3, point.tech_value if point.tech_value is not None else "계산 불가")
             v.number_format = FMT_MONEY
             r += 1
@@ -938,12 +1011,55 @@ def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
         ws.cell(r, 1, "할인율 변화(행) × 기술기여도 배수(열)").font = HEADER_FONT
         r += 1
         for j, m in enumerate(two.column_shifts):
-            ws.cell(r, 2 + j, m).font = HEADER_FONT
+            head = ws.cell(r, 2 + j, m)
+            head.font, head.number_format = HEADER_FONT, '"×"0.00'
         for i, d in enumerate(two.row_shifts):
-            ws.cell(r + 1 + i, 1, d).font = HEADER_FONT
+            head = ws.cell(r + 1 + i, 1, d)
+            head.font, head.number_format = HEADER_FONT, "+0.00%"
             for j, value in enumerate(two.values[i]):
                 cell = ws.cell(r + 1 + i, 2 + j, value if value is not None else "계산 불가")
                 cell.number_format = FMT_MONEY
+
+
+def _write_in_kind(
+    ws: Worksheet, inp: ValuationInput, result: ValuationResult, totals: dict[str, str]
+) -> None:
+    """현물출자: 출자 가액과 평가액·보수적 하한 비교, 과대평가 방지 점검."""
+    ik = result.in_kind
+    assert ik is not None
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, "현물출자 — 출자 가액과 평가액 비교").font = TITLE_FONT
+    concluded = (
+        _conclusion_formula(result.conclusion, totals)
+        if result.conclusion is not None
+        else f"={totals['tech_value']}"
+    )
+    rows: list[tuple[str, object, str, str | None]] = [
+        ("출자 가액", ik.contribution_amount, unit, FMT_MONEY),
+        ("평가액 (최종, 엑셀 재계산)", concluded, unit, FMT_MONEY),
+        ("보수적 하한 (엔진 계산값)", ik.conservative_value, unit, FMT_MONEY),
+        ("보수적 하한 근거", ik.conservative_basis, "", None),
+        ("평가액 ÷ 출자 가액", "=B4/B3", "배", "0.00"),
+        ("보수적 하한 ÷ 출자 가액", "=B5/B3", "배", "0.00"),
+    ]
+    if ik.price_per_share is not None:
+        won = ik.price_per_share * inp.meta.currency_unit.won_multiplier
+        rows.append(("주당 출자 가액", won, "원", "#,##0"))
+    for i, (label, value, u, fmt) in enumerate(rows, start=3):
+        ws.cell(i, 1, label)
+        cell = ws.cell(i, 2, value)
+        if fmt:
+            cell.number_format = fmt
+        ws.cell(i, 3, u)
+    ws.cell(3, 2).fill = INPUT_FILL
+    r = 3 + len(rows) + 1
+    ws.cell(r, 1, "과대평가 방지 점검").font = HEADER_FONT
+    if not ik.checks:
+        ws.cell(r + 1, 1, "통과: 출자 가액이 보수적 하한 이내이며 필수 분석을 모두 갖췄습니다")
+    for j, check in enumerate(ik.checks, start=1):
+        ws.cell(r + j, 1, check.message)
+        ws.cell(r + j, 2, SEVERITY_LABELS.get(check.severity, check.severity))
+    ws.column_dimensions["A"].width = 60
 
 
 def _write_notes(ws: Worksheet, result: ValuationResult) -> None:
@@ -951,18 +1067,16 @@ def _write_notes(ws: Worksheet, result: ValuationResult) -> None:
     r = 3
     ws.cell(r, 1, "사용한 산식·처리 방식").font = HEADER_FONT
     ws.cell(r, 2, "검증 상태").font = HEADER_FONT
-    ws.cell(r, 3, "ID").font = HEADER_FONT
     for a in result.assumptions:
         r += 1
         ws.cell(r, 1, a.description)
-        ws.cell(r, 2, a.status.value)
-        ws.cell(r, 3, a.id)
+        ws.cell(r, 2, STATUS_LABELS.get(a.status.value, a.status.value))
     r += 2
     ws.cell(r, 1, "사용한 기준표").font = HEADER_FONT
     for ref_usage in result.references:
         r += 1
         ws.cell(r, 1, f"{ref_usage.title} ({ref_usage.id} v{ref_usage.version})")
-        ws.cell(r, 2, ref_usage.status.value)
+        ws.cell(r, 2, STATUS_LABELS.get(ref_usage.status.value, ref_usage.status.value))
         ws.cell(r, 3, ref_usage.source)
     r += 2
     ws.cell(r, 1, "경고").font = HEADER_FONT
