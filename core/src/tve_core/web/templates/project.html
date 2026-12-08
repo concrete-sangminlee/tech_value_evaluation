@@ -182,9 +182,37 @@
   <p class="issue-warning">{{ c.at[:16].replace('T', ' ') }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
   {% endfor %}
   {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>{% endif %}
-  {% if user.has('reviewer') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/review"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>검토 승인 (검토자)</button></form>{% endif %}
+  {% set verdict_label = {'ok': '적합', 'fix': '보완', 'na': '해당 없음'} %}
+  {% if report and user.has('reviewer') and not locked %}
+  <form method="post" action="/projects/{{ project.id }}/gates/review" id="quality">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3 style="font-size:15px;margin:14px 0 4px">내부 품질관리 점검표 (검토자)</h3>
+    <p class="muted">기술가치평가 실무가이드 &lt;표 8&gt; 품질관리 주요 항목. 모두 적합 또는 해당 없음이어야 검토를 통과시킬 수 있고, 보완 항목이 있으면 의견을 적어 반려합니다. 회색 글씨는 자동 점검 참고이며 판단은 검토자가 합니다.</p>
+    <div style="overflow-x:auto"><table class="checklist">
+      <tr><th>구분</th><th>점검 항목</th><th>판정</th><th>의견</th></tr>
+      {% for item in checklist %}
+      {% set prev = quality.items.get(item.id) if quality else None %}
+      <tr>
+        <td>{% if loop.changed(item.group) %}<strong>{{ groups[item.group] }}</strong>{% endif %}</td>
+        <td><strong>{{ item.id }}</strong> {{ item.label }}{% for h in hints.get(item.id, []) %}<br><span class="muted">· {{ h }}</span>{% endfor %}</td>
+        <td style="white-space:nowrap">{% for v, label in verdict_label.items() %}<label class="pick" style="display:inline"><input type="radio" name="q.{{ item.id }}" value="{{ v }}" {% if prev and prev.verdict == v %}checked{% endif %}> {{ label }}</label> {% endfor %}</td>
+        <td><input type="text" name="n.{{ item.id }}" maxlength="1000" value="{{ prev.note if prev else '' }}" aria-label="{{ item.id }} 의견"></td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    <p><label>반려 사유 (반려할 때. 보완 항목의 의견은 자동으로 붙습니다) <input type="text" name="comment" maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label></p>
+    <button class="secondary">검토 승인 (검토자)</button>
+    <button class="secondary" formaction="/projects/{{ project.id }}/return">보완 요청 (반려)</button>
+  </form>
+  {% endif %}
+  {% if quality %}
+  <details{% if not user.has('reviewer') %} open{% endif %}><summary>품질관리 점검표: {{ '검토 통과' if quality.outcome == 'passed' else '보완 요청' }} · {{ quality.by }} · {{ quality.at.strftime('%Y-%m-%d %H:%M') }}</summary>
+    {% set c = quality.counts() %}<p class="muted">적합 {{ c.ok }} · 보완 {{ c.fix }} · 해당 없음 {{ c.na }}{% if c.blank %} · 미판정 {{ c.blank }}{% endif %}</p>
+    <ul>{% for item in checklist %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
+  </details>
+  {% endif %}
   {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
-  {% if (user.has('reviewer') or user.has('approver')) and not locked and report %}
+  {% if user.has('approver') and not user.has('reviewer') and not locked and report %}
   <form method="post" action="/projects/{{ project.id }}/return">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>반려 사유 (평가자에게 전달) <input type="text" name="comment" required maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label>

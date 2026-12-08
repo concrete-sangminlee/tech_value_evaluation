@@ -14,6 +14,7 @@ from tve_engine.io import read_document
 from tve_core.auth import AuthorizationError
 from tve_core.engagement import DEFAULT_LIMITATIONS, Engagement
 from tve_core.institution import InstitutionProfile, Qualification
+from tve_core.quality import all_ok
 from tve_core.service import ProjectService, StateError
 from tve_core.web.app import create_app
 
@@ -74,7 +75,7 @@ def test_missing_items_block_review_until_filled(service: ProjectService) -> Non
     assessors = _table(service, u["kim"], pid, "assessors")
     assert assessors == [["평가자", "kim", "(미등록)"]]
     with pytest.raises(StateError, match="QA"):
-        service.pass_gate(u["lee"], pid, "review")
+        service.pass_gate(u["lee"], pid, "review", all_ok())
 
     # 평가 기본사항을 적으면 초안을 다시 만들지 않아도 표가 바뀌고 오류가 사라진다
     _report(service, u["kim"], pid)
@@ -84,7 +85,7 @@ def test_missing_items_block_review_until_filled(service: ProjectService) -> Non
     assert codes.get("REQ_INSTITUTION_HEAD") == "warning"
     general = dict(map(tuple, _table(service, u["kim"], pid, "engagement")))  # type: ignore[arg-type]
     assert general["의뢰자"] == ENGAGEMENT["client"] and general["평가대상과 평가범위"]
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
 
 
 def test_editing_after_review_invalidates_gates_and_keeps_evaluator_lines(
@@ -93,7 +94,7 @@ def test_editing_after_review_invalidates_gates_and_keeps_evaluator_lines(
     u = _users(service)
     pid = _ready(service, u["kim"])
     service.add_sentence(u["kim"], pid, "limitations", "평가자가 덧붙인 제한조건이다.")
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     data = service.engagement(u["kim"], pid).model_dump()
     data["limitations"] = ["새 제한조건 하나", "2027년 이후 정책 변화는 반영하지 않았다."]
     service.save_engagement(u["kim"], pid, data)
@@ -133,7 +134,7 @@ def test_engagement_editor_is_an_author_and_permissions(
     data = service.engagement(u["dual"], pid).model_dump() | {"client": "다른 의뢰자"}
     service.save_engagement(u["dual"], pid, data)
     with pytest.raises(AuthorizationError, match="직무 분리"):
-        service.pass_gate(u["dual"], pid, "review")
+        service.pass_gate(u["dual"], pid, "review", all_ok())
     with pytest.raises(ValueError, match="평가 기본사항"):
         service.save_engagement(u["kim"], pid, data | {"scope": "가" * 3000})
 
@@ -156,7 +157,7 @@ def test_issued_report_has_general_items_assessors_and_head(
     pid = _ready(service, u["kim"])
     codes = _codes(service, u["kim"], pid)
     assert "REQ_QUALIFICATION" not in codes and "REQ_INSTITUTION_HEAD" not in codes
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     draft = service.issue(u["park"], pid)
     assert draft.issued_at is not None

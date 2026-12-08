@@ -107,7 +107,12 @@ for (const [purpose, file] of CASES) {
 
   // 검토자 → 승인자 → 발행
   await reviewer.goto(`${BASE}/projects/${pid}`);
-  await click(reviewer, '검토 승인 (검토자)');
+  // 내부 품질관리 점검표 (실무가이드 <표 8>): 빈 채로는 통과되지 않고, 모두 적합이면 통과
+  await click(reviewer, '검토 승인 (검토자)', /점검표/);
+  for (const radio of await reviewer.locator('form#quality input[type=radio][value=ok]').all()) {
+    await radio.check();
+  }
+  await click(reviewer, '검토 승인 (검토자)', /검토를 승인했습니다/);
   await approver.goto(`${BASE}/projects/${pid}`);
   await click(approver, '최종 승인 (승인자)');
   await click(approver, '발행 (승인자)', /발행했습니다/);

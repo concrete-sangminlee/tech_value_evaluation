@@ -145,6 +145,9 @@ class ProjectRow(Base):
     engagement: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # 평가 기본사항: 의뢰자·평가범위·가치 기준·제한조건 (운영지침 제71조)
+    quality_review: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )  # 검토자의 내부 품질관리 점검표 (실무가이드 <표 8>)
 
 
 class DocumentRow(Base):

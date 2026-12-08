@@ -26,6 +26,7 @@ from tve_core.llm import (
     Tier,
     ToolResult,
 )
+from tve_core.quality import all_ok
 from tve_core.security import DataClass
 from tve_core.service import ProjectService, Settings
 from tve_core.web.app import create_app
@@ -289,7 +290,13 @@ def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
     # 검토자·승인자
     reviewer = TestClient(create_app(service), follow_redirects=False)
     t2 = _login(reviewer, "lee")
-    assert reviewer.post(f"/projects/{pid}/gates/review", data={"csrf": t2}).status_code == 303
+    # 품질관리 점검표 없이 검토하면 통과되지 않는다
+    reviewer.post(f"/projects/{pid}/gates/review", data={"csrf": t2})
+    graph = {n["id"]: n["status"] for n in client.get(f"/api/projects/{pid}").json()["graph"]}
+    assert graph["review"] != "confirmed"
+    marks = {f"q.{item_id}": "ok" for item_id in all_ok()}
+    r = reviewer.post(f"/projects/{pid}/gates/review", data={"csrf": t2, **marks})
+    assert r.status_code == 303
     approver = TestClient(create_app(service), follow_redirects=False)
     t3 = _login(approver, "park")
     assert approver.post(f"/projects/{pid}/gates/approval", data={"csrf": t3}).status_code == 303
@@ -355,7 +362,7 @@ def test_separation_of_duties_and_gate_order(service: ProjectService) -> None:
 
     pid = service.create_project(both, "겸임 테스트", date(2026, 12, 31))
     with pytest.raises(StateError, match="보고서"):
-        service.pass_gate(both, pid, "review")
+        service.pass_gate(both, pid, "review", all_ok())
     with pytest.raises(StateError, match="파라미터"):
         service.run_valuation(both, pid)
     data = read_document(EXAMPLE)
@@ -364,7 +371,7 @@ def test_separation_of_duties_and_gate_order(service: ProjectService) -> None:
     service.run_valuation(both, pid)
     service.build_report(both, pid)
     with pytest.raises(AuthorizationError, match="직무 분리"):
-        service.pass_gate(both, pid, "review")
+        service.pass_gate(both, pid, "review", all_ok())
 
 
 def test_analysis_failure_is_recorded(tmp_path: Path) -> None:

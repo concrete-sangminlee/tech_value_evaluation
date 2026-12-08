@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from tve_engine.io import read_document
 
 from tve_core.auth import AuthorizationError, Role
+from tve_core.quality import all_ok
 from tve_core.service import NotFoundError, ProjectService, StateError
 from tve_core.web.app import create_app
 
@@ -20,11 +21,11 @@ from .test_workbench import PASSWORD, _csrf, _login, service  # noqa: F401
 def test_return_to_evaluator_resets_gates(service: ProjectService) -> None:  # noqa: F811
     u = _users(service)
     pid = _ready(service, u["kim"])
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     # 승인 뒤에 다시 검토하면 승인이 조용히 풀리므로 막는다
     with pytest.raises(StateError, match="반려"):
-        service.pass_gate(u["lee"], pid, "review")
+        service.pass_gate(u["lee"], pid, "review", all_ok())
     with pytest.raises(AuthorizationError):
         service.return_to_evaluator(u["kim"], pid, "의견")
     with pytest.raises(ValueError, match="사유"):
@@ -40,7 +41,7 @@ def test_return_to_evaluator_resets_gates(service: ProjectService) -> None:  # n
     with pytest.raises(Exception, match="승인"):
         service.issue(u["park"], pid)
     # 반려한 승인자도 다시 검토를 거친 뒤에는 승인할 수 있다
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
 
 
@@ -92,7 +93,7 @@ def test_document_download_and_delete(service: ProjectService) -> None:  # noqa:
 def test_issued_documents_cannot_be_deleted(service: ProjectService) -> None:  # noqa: F811
     u = _users(service)
     pid = _ready(service, u["kim"], "회사명: 가상\n내용".encode())
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     service.issue(u["park"], pid)
     doc = service.documents(u["kim"], pid)[0]
@@ -155,7 +156,7 @@ def test_revision_history_compares_with_previous_edition(
 ) -> None:
     u = _users(service)
     pid = _ready(service, u["kim"])
-    service.pass_gate(u["lee"], pid, "review")
+    service.pass_gate(u["lee"], pid, "review", all_ok())
     service.pass_gate(u["park"], pid, "approval")
     service.issue(u["park"], pid)
     new = service.create_revision(u["kim"], pid, "자료 반영")

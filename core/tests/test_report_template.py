@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from tve_engine.io import read_document
 
 from tve_core.auth import Role
+from tve_core.quality import all_ok
 from tve_core.service import ProjectService, StateError
 from tve_core.web.app import create_app
 
@@ -87,7 +88,7 @@ def test_revision_after_issue(svc: ProjectService) -> None:
             svc.approve_section(kim, pid, sec.id)
     with pytest.raises(StateError, match="발행된 평가만"):
         svc.create_revision(kim, pid, "사유")
-    svc.pass_gate(lee, pid, "review")
+    svc.pass_gate(lee, pid, "review", all_ok())
     svc.pass_gate(park, pid, "approval")
     svc.issue(park, pid)
 
