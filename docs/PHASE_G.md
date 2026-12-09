@@ -136,5 +136,5 @@ Phase F §4에서 넘어온 것 중 기관 설정으로 바꿀 수 없는 것만
 |---|---|---|
 | G1 기관 기본 문구 | 완료: `EngagementDefaults`(`core/src/tve_core/engagement.py`), 프로젝트 생성 때 복사, 관리자 화면, 감사 `institution.defaults`, 테스트 `core/tests/test_g_institution.py` | #32 |
 | G2 기관 점검표 | 완료: 점검표 글 형식과 검증(`quality.parse_checklist_text`), 검토 기록에 당시 점검표 저장, 자동 참고 키(`[자동:…]`), 관리자 화면(실패해도 적은 내용 유지), 감사 `quality.checklist`, 감사 화면 이름표 보강 | #32 |
-| G3 코드 구조 정비 | 완료: `service.py`(3,086줄) → `service/` 12개 모듈(최대 564줄), `web/app.py`(1,293줄) → `app.py` 297줄 + `common.py` + `routes/` 7개, `web/forms.py` → `form_spec.py` + `forms.py`. 기존 테스트·E2E를 고치지 않고 통과. 층 순서·모듈 크기를 지키는 테스트 `core/tests/test_g3_structure.py` | 이 PR |
-| G4 저장소 정비 | 계획 | |
+| G3 코드 구조 정비 | 완료: `service.py`(3,086줄) → `service/` 12개 모듈(최대 564줄), `web/app.py`(1,293줄) → `app.py` 297줄 + `common.py` + `routes/` 7개, `web/forms.py` → `form_spec.py` + `forms.py`. 기존 테스트·E2E를 고치지 않고 통과. 층 순서·모듈 크기를 지키는 테스트 `core/tests/test_g3_structure.py` | #33 |
+| G4 저장소 정비 | 완료: CI PostgreSQL 작업이 코어 테스트 전체(252개)를 실행(테스트 DB를 테스트마다 한 번만 비우도록 고침), [CHANGELOG.md](../CHANGELOG.md), README·로드맵·core/README 현행화, 문서 링크 점검. **Phase G 완료** | 이 PR |

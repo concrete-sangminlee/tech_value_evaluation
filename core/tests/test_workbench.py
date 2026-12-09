@@ -99,11 +99,21 @@ def service(tmp_path: Path) -> ProjectService:
 BLOB_KEY = "q2VlYXpCvrDw3mHNP0b6l3cGjD0rDj1f0B2Ue8m2hUo="
 
 
+_RESET: set[Path] = set()
+
+
 def _database_url(tmp_path: Path) -> str:
-    """TVE_TEST_DATABASE_URL이 있으면 그 DB(PostgreSQL)를 비우고 쓴다 (CI postgres 작업)."""
+    """TVE_TEST_DATABASE_URL이 있으면 그 DB(PostgreSQL)를 쓴다 (CI postgres 작업).
+
+    테스트마다(tmp_path마다) 한 번만 비운다. 한 테스트 안에서 서비스를 다시 띄워도
+    (재시작·키 교체 확인) 같은 데이터를 본다.
+    """
     url = os.environ.get("TVE_TEST_DATABASE_URL")
     if not url:
         return f"sqlite:///{tmp_path}/tve.db"
+    if tmp_path in _RESET:
+        return url
+    _RESET.add(tmp_path)
     from sqlalchemy import create_engine, text
 
     from tve_core.storage import Base
