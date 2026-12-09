@@ -27,10 +27,11 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from ..agents.proposals import FINDING_TOPICS, PARAMETERS
 from ..auth import AuthorizationError, Role, User
+from ..engagement import Engagement
 from ..graph import GraphLockedError, GraphOrderError
 from ..institution import InstitutionProfile, Qualification
 from ..logs import request_id, setup_logging
-from ..quality import CHECKLIST, GROUPS
+from ..quality import DEFAULT_CHECKLIST, HINTS
 from ..service import PURPOSES, NotFoundError, ProjectService, Settings, StateError
 from ..sso import OidcClient, SsoError
 from . import forms
@@ -109,44 +110,76 @@ log = logging.getLogger("tve.web")
 
 
 AUDIT_LABELS = {
+    "agent.finish": "분석 에이전트 완료",
+    "agent.start": "분석 에이전트 시작",
+    "archive.search": "과거 평가 검색",
+    "audit.view": "감사 기록 열람",
+    "auth.local_blocked": "통합 로그인 계정의 비밀번호 로그인 차단",
+    "auth.locked": "계정 잠금",
     "auth.login": "로그인",
     "auth.logout": "로그아웃",
-    "auth.locked": "계정 잠금",
-    "auth.local_blocked": "통합 로그인 계정의 비밀번호 로그인 차단",
+    "auth.mfa": "2단계 인증",
+    "auth.mfa_locked": "2단계 인증 잠금",
+    "auth.sso": "통합 로그인",
+    "auth.sso_failed": "통합 로그인 실패",
+    "auth.sso_link": "통합 로그인 연결",
     "auth.sso_unknown": "등록되지 않은 통합 로그인",
-    "audit.view": "감사 기록 열람",
-    "archive.search": "과거 평가 검색",
+    "document.delete": "자료 삭제",
+    "document.download": "원본 내려받기",
     "document.upload": "자료 올림",
     "document.view": "자료 열람",
-    "document.download": "원본 내려받기",
-    "document.delete": "자료 삭제",
+    "egress.blocked_confidential": "기밀어 포함 외부 요청 차단",
+    "egress.blocked_host": "허용되지 않은 외부 요청 차단",
+    "egress.request": "외부 자료 요청",
+    "evidence.add": "근거 등록",
     "export.model": "엑셀 내려받기",
     "export.report": "보고서 내려받기",
     "gate.return": "반려",
     "graph.update": "단계 변경",
     "input.update": "입력 수정",
+    "institution.defaults": "기본 문구 수정",
     "institution.update": "기관 정보 수정",
     "job.enqueue": "분석 요청",
+    "job.failed": "작업 실패",
+    "job.requeued": "작업 재시도",
     "key.rotate": "암호화 키 교체",
+    "llm.blocked": "LLM 호출 차단",
+    "llm.call": "LLM 호출",
+    "llm.unavailable": "LLM 사용 불가",
     "mfa.enable": "2단계 인증 등록",
     "mfa.reset": "2단계 인증 초기화",
     "password.change": "비밀번호 변경",
     "project.create": "프로젝트 생성",
     "project.delete": "프로젝트 삭제",
+    "project.engagement": "평가 기본사항 수정",
+    "project.member_add": "참여자 추가",
+    "project.member_remove": "참여자 제외",
+    "project.purge_skipped": "보존 기간 삭제 보류",
+    "project.retention": "보존 기간 변경",
     "project.revision": "개정판 생성",
     "proposal.accept": "제안 채택",
+    "proposal.created": "제안 생성",
     "proposal.reject": "제안 기각",
+    "proposal.rejected": "제안 자동 기각",
+    "quality.checklist": "점검표 변경",
+    "quality.review": "품질관리 점검",
     "reference.install": "기준표 설치",
+    "reference.institution": "기관 기준표 등록",
     "report.add_sentence": "보고서 문장 추가",
     "report.approve_section": "보고서 섹션 승인",
     "report.edit": "보고서 문장 수정",
     "report.issue": "보고서 발행",
+    "report.template": "기관 양식 등록",
     "report.template_cleared": "기관 양식 해제",
+    "session.revoke": "세션 종료",
     "terms.update": "기밀어 사전 수정",
     "upload.infected": "악성 파일 차단",
+    "upload.scan_error": "백신 검사 오류",
     "user.active": "계정 활성 상태 변경",
     "user.create": "사용자 생성",
+    "user.qualification": "평가자 자격 수정",
     "user.roles": "역할 변경",
+    "user.sso_link": "통합 로그인 식별자 등록",
 }
 
 
@@ -666,18 +699,42 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         flash(request, f"기관 기준표 {table_id}를 등록했습니다")
         return RedirectResponse("/admin/references", status_code=303)
 
-    @app.get("/admin/institution", response_class=HTMLResponse)
-    async def institution_page(request: Request) -> Response:
+    def institution_view(
+        request: Request,
+        *,
+        error: str = "",
+        defaults_form: dict[str, Any] | None = None,
+        checklist_form: dict[str, str] | None = None,
+    ) -> HTMLResponse:
+        """기관 정보 화면. 저장에 실패하면 적은 내용을 다시 보여 준다 (긴 점검표를 잃지 않게)."""
         user = user_of(request)
         if not user.has(Role.ADMIN):
             raise AuthorizationError("관리자만 볼 수 있습니다")
-        return page(
+        if error:
+            flash(request, error, "error")
+        checklist = service.quality_checklist()
+        response = page(
             request,
             "institution.html",
             institution=service.institution(),
+            defaults=defaults_form or service.engagement_defaults().model_dump(),
+            builtin=Engagement.for_purpose("ip_collateral"),
+            builtin_in_kind=Engagement.for_purpose("in_kind_contribution").standards,
+            checklist=checklist,
+            checklist_form=checklist_form
+            or {"name": checklist.name, "version": checklist.version, "text": checklist.to_text()},
+            default_checklist=DEFAULT_CHECKLIST,
+            hint_names=list(HINTS.values()),
             all_qualifications=list(Qualification),
             template=service.report_template_info(),
         )
+        if error:
+            response.status_code = 400
+        return response
+
+    @app.get("/admin/institution", response_class=HTMLResponse)
+    async def institution_page(request: Request) -> Response:
+        return institution_view(request)
 
     @app.post("/admin/institution/template")
     async def upload_template(request: Request, file: UploadFile) -> Response:
@@ -710,6 +767,42 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         service.set_institution(user_of(request), profile)
         flash(request, "기관 정보를 저장했습니다")
         return RedirectResponse("/admin/institution", status_code=303)
+
+    @app.post("/admin/institution/defaults")
+    async def save_engagement_defaults(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        data: dict[str, Any] = {
+            k: str(form.get(k) or "") for k in ("value_basis", "standards", "standards_in_kind")
+        }
+        data["limitations"] = str(form.get("limitations") or "").splitlines()
+        try:
+            service.set_engagement_defaults(user_of(request), data)
+        except ValueError as exc:
+            return institution_view(request, error=str(exc), defaults_form=data)
+        flash(request, "평가 기본사항 기본 문구를 저장했습니다. 새로 만드는 평가부터 적용됩니다")
+        return RedirectResponse("/admin/institution#defaults", status_code=303)
+
+    @app.post("/admin/institution/checklist")
+    async def save_checklist(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        fields = {k: str(form.get(k) or "") for k in ("name", "version", "text")}
+        try:
+            checklist = service.set_quality_checklist(
+                user_of(request), fields["text"], fields["name"], fields["version"]
+            )
+        except ValueError as exc:
+            return institution_view(request, error=str(exc), checklist_form=fields)
+        flash(request, f"점검표를 등록했습니다: {checklist.title}, 항목 {len(checklist.items)}개")
+        return RedirectResponse("/admin/institution#checklist", status_code=303)
+
+    @app.post("/admin/institution/checklist/clear")
+    async def clear_checklist(request: Request) -> Response:
+        await check_csrf(request)
+        service.clear_quality_checklist(user_of(request))
+        flash(request, "기본 점검표(실무가이드 <표 8>)로 되돌렸습니다")
+        return RedirectResponse("/admin/institution#checklist", status_code=303)
 
     # ------------------------------------------------------------------ 프로젝트 화면
 
@@ -769,8 +862,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             usage=service.usage(user, pid),
             members=service.members(user, pid),
             engagement=engagement,
-            checklist=CHECKLIST,
-            groups=GROUPS,
+            checklist=service.quality_checklist(),
             quality=service.quality_review(user, pid),
             hints=quality_hints(
                 report[2] if report else None,
@@ -947,11 +1039,11 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         if not any(str(k).startswith("q.") or str(k).startswith("n.") for k in form):
             return None
         return {
-            item.id: {
-                "verdict": str(form.get(f"q.{item.id}") or ""),
-                "note": str(form.get(f"n.{item.id}") or ""),
+            item_id: {
+                "verdict": str(form.get(f"q.{item_id}") or ""),
+                "note": str(form.get(f"n.{item_id}") or ""),
             }
-            for item in CHECKLIST
+            for item_id in service.quality_checklist().ids
         }
 
     @app.post("/projects/{pid}/return")

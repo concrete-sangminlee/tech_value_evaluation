@@ -29,4 +29,33 @@
   </form>
   <p class="muted">기관 보고서 견본 DOCX의 스타일(글꼴·제목·표), 머리말·꼬리말, 용지 설정을 그대로 쓰고 본문만 채웁니다. 견본의 본문 내용은 쓰지 않습니다.</p>
 </section>
+<section class="card" style="max-width:860px" id="defaults">
+  <h2>평가 기본사항 기본 문구</h2>
+  <p class="muted">새로 만드는 평가가 이 문구로 시작합니다 (평가자가 프로젝트에서 고칠 수 있습니다). 이미 만든 평가는 바뀌지 않습니다. 칸을 비우면 아래 회색 글씨의 내장 문구를 씁니다.</p>
+  <form method="post" action="/admin/institution/defaults">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>가치 기준<textarea name="value_basis" rows="2" maxlength="2000" placeholder="{{ builtin.value_basis }}">{{ defaults.value_basis }}</textarea></label></p>
+    <p><label>적용 법규·기준 (일반)<textarea name="standards" rows="2" maxlength="2000" placeholder="{{ builtin.standards }}">{{ defaults.standards }}</textarea></label></p>
+    <p><label>적용 법규·기준 (현물출자)<textarea name="standards_in_kind" rows="2" maxlength="2000" placeholder="{{ builtin_in_kind }}">{{ defaults.standards_in_kind }}</textarea></label></p>
+    <p><label>제반 가정 및 제한조건 (한 줄에 하나, 20개 이하)<textarea name="limitations" rows="6" placeholder="{{ builtin.limitations | join('\n') }}">{{ defaults.limitations | join('\n') }}</textarea></label></p>
+    <p class="muted">내장 제한조건의 둘째 문장(경제 환경 급변 시 결과가 달라질 수 있음)은 운영지침 제17조가 명시하도록 한 내용입니다. 기관 문구로 바꿀 때도 이 내용을 넣으세요.</p>
+    <button>기본 문구 저장</button>
+  </form>
+</section>
+<section class="card" style="max-width:860px" id="checklist">
+  <h2>품질관리 점검표</h2>
+  <p>현재 점검표: <strong>{{ checklist.title }}</strong> · 항목 {{ checklist.items | length }}개</p>
+  <p class="muted">검토자가 검토를 통과시킬 때 채우는 점검표입니다. 실무가이드 p.42에 따라 기관 자체 점검표로 바꿀 수 있습니다. 지난 검토 기록은 당시 점검표로 남습니다.</p>
+  <form method="post" action="/admin/institution/checklist">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>점검표 이름<input type="text" name="name" maxlength="100" required value="{{ checklist_form.name }}"></label></p>
+    <p><label>판 (예: 2026-1)<input type="text" name="version" maxlength="40" value="{{ checklist_form.version }}"></label></p>
+    <p><label>점검 항목<textarea name="text" rows="18" required style="font-family:monospace">{{ checklist_form.text }}</textarea></label></p>
+    <p class="muted">'# 구분' 줄 아래에 'ID: 점검 내용'을 한 줄에 하나씩 적습니다. ID는 영문·숫자·_·-로 16자 이하입니다. 줄 끝에 [자동:이름]을 붙이면 그 항목 옆에 자동 점검 참고를 보여 줍니다. 이름: {{ hint_names | join(', ') }}.</p>
+    <button>점검표 등록</button>
+  </form>
+  {% if checklist != default_checklist %}
+  <form class="inline" method="post" action="/admin/institution/checklist/clear" style="margin-top:10px"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 점검표(실무가이드 &lt;표 8&gt;)로 되돌리기</button></form>
+  {% endif %}
+</section>
 {% endblock %}

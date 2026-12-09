@@ -187,14 +187,14 @@
   <form method="post" action="/projects/{{ project.id }}/gates/review" id="quality">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <h3 style="font-size:15px;margin:14px 0 4px">내부 품질관리 점검표 (검토자)</h3>
-    <p class="muted">기술가치평가 실무가이드 &lt;표 8&gt; 품질관리 주요 항목. 모두 적합 또는 해당 없음이어야 검토를 통과시킬 수 있고, 보완 항목이 있으면 의견을 적어 반려합니다. 회색 글씨는 자동 점검 참고이며 판단은 검토자가 합니다.</p>
+    <p class="muted">{{ checklist.title }}. 모두 적합 또는 해당 없음이어야 검토를 통과시킬 수 있고, 보완 항목이 있으면 의견을 적어 반려합니다. 회색 글씨는 자동 점검 참고이며 판단은 검토자가 합니다.</p>
     <div style="overflow-x:auto"><table class="checklist">
       <tr><th>구분</th><th>점검 항목</th><th>판정</th><th>의견</th></tr>
-      {% for item in checklist %}
+      {% for item in checklist.items %}
       {% set prev = quality.items.get(item.id) if quality else None %}
       <tr>
-        <td>{% if loop.changed(item.group) %}<strong>{{ groups[item.group] }}</strong>{% endif %}</td>
-        <td><strong>{{ item.id }}</strong> {{ item.label }}{% for h in hints.get(item.id, []) %}<br><span class="muted">· {{ h }}</span>{% endfor %}</td>
+        <td>{% if loop.changed(item.group) %}<strong>{{ checklist.groups[item.group] }}</strong>{% endif %}</td>
+        <td><strong>{{ item.id }}</strong> {{ item.label }}{% for h in hints.get(item.hint, []) if item.hint %}<br><span class="muted">· {{ h }}</span>{% endfor %}</td>
         <td style="white-space:nowrap">{% for v, label in verdict_label.items() %}<label class="pick" style="display:inline"><input type="radio" name="q.{{ item.id }}" value="{{ v }}" {% if prev and prev.verdict == v %}checked{% endif %}> {{ label }}</label> {% endfor %}</td>
         <td><input type="text" name="n.{{ item.id }}" maxlength="1000" value="{{ prev.note if prev else '' }}" aria-label="{{ item.id }} 의견"></td>
       </tr>
@@ -206,9 +206,9 @@
   </form>
   {% endif %}
   {% if quality %}
-  <details{% if not user.has('reviewer') %} open{% endif %}><summary>품질관리 점검표: {{ '검토 통과' if quality.outcome == 'passed' else '보완 요청' }} · {{ quality.by }} · {{ quality.at.strftime('%Y-%m-%d %H:%M') }}</summary>
+  <details{% if not user.has('reviewer') %} open{% endif %}><summary>품질관리 점검표: {{ '검토 통과' if quality.outcome == 'passed' else '보완 요청' }} · {{ quality.by }} · {{ quality.at.strftime('%Y-%m-%d %H:%M') }} · {{ quality.checklist.title }}</summary>
     {% set c = quality.counts() %}<p class="muted">적합 {{ c.ok }} · 보완 {{ c.fix }} · 해당 없음 {{ c.na }}{% if c.blank %} · 미판정 {{ c.blank }}{% endif %}</p>
-    <ul>{% for item in checklist %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
+    <ul>{% for item in quality.checklist.items %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
   </details>
   {% endif %}
   {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
