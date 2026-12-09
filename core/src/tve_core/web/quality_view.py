@@ -1,4 +1,8 @@
-"""품질관리 점검표 옆에 보여 줄 자동 점검 참고 (판단은 검토자가 한다)."""
+"""품질관리 점검표 옆에 보여 줄 자동 점검 참고 (판단은 검토자가 한다).
+
+참고는 키(quality.HINTS)별로 만든다. 점검표 항목이 어느 키를 보여 줄지는 항목의 `hint`가 정한다
+(기관 점검표는 `[자동:이름]`으로 적는다).
+"""
 
 from __future__ import annotations
 
@@ -41,11 +45,12 @@ def quality_hints(
     hints: dict[str, list[str]] = {}
     missing = engagement.missing()
     if missing:
-        hints["B1"] = ["평가 기본사항 빈 항목: " + ", ".join(label for _, _, label in missing)]
+        labels = ", ".join(label for _, _, label in missing)
+        hints["engagement"] = [f"평가 기본사항 빈 항목: {labels}"]
     if qa is not None:
         req = [i.message for i in qa.issues if i.code.startswith("REQ_")]
         if req:
-            hints["B2"] = req[:6]
+            hints["required"] = req[:6]
         no_evidence = [i for i in qa.issues if i.code == "MISSING_EVIDENCE"]
         low = [i.message for i in qa.issues if i.code == "LOW_RELIABILITY"]
         b3 = []
@@ -53,17 +58,18 @@ def quality_hints(
             b3.append(f"근거가 없는 문장 {len(no_evidence)}개")
         b3 += low
         if b3:
-            hints["B3"] = b3
-        hints["B4"] = [f"QA 오류 {len(qa.errors)} · 경고 {len(qa.warnings)}"]
+            hints["sources"] = b3
+        hints["qa"] = [f"QA 오류 {len(qa.errors)} · 경고 {len(qa.warnings)}"]
         conservatism = [i.message for i in qa.issues if i.code == "CONSERVATISM"]
         if conservatism:
-            hints["V2"] = conservatism
+            hints["revenue"] = conservatism
     sheets = _sheet_hints(draft, notes)
     if sheets:
-        hints["A7"] = sheets
+        hints["scores"] = sheets
     if result is not None:
         rationale = engagement.method_rationale or "(선택 사유 미기재)"
-        hints["V1"] = [f"적용: {methods_text(result)} · 사유: {rationale[:200]}"]
+        hints["method"] = [f"적용: {methods_text(result)} · 사유: {rationale[:200]}"]
         if result.warnings:
-            hints["V4"] = [f"계산 엔진 경고 {len(result.warnings)}건: {result.warnings[0][:160]}"]
+            first = result.warnings[0][:160]
+            hints["engine"] = [f"계산 엔진 경고 {len(result.warnings)}건: {first}"]
     return hints

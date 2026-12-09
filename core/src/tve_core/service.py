@@ -41,7 +41,7 @@ from .connectors.base import EgressPolicy
 from .connectors.public_data import PUBLIC_DATA_HOSTS
 from .documents import Document, ingest
 from .documents.safety import check_size, check_zip
-from .engagement import Assessor, Engagement
+from .engagement import Assessor, Engagement, EngagementDefaults
 from .evidence.models import CitationCheck, CitationStatus, Evidence, Reliability, SourceType
 from .graph import GraphLockedError, NodeStatus, ValuationGraph
 from .institution import InstitutionProfile
@@ -57,7 +57,15 @@ from .policy import (
     unseal,
     verify_totp,
 )
-from .quality import ItemResult, QualityReview, parse_checklist, problems_for_pass
+from .quality import (
+    DEFAULT_CHECKLIST,
+    Checklist,
+    ItemResult,
+    QualityReview,
+    parse_checklist,
+    parse_checklist_text,
+    problems_for_pass,
+)
 from .refpack import parse_table, read_pack, trusted_keys
 from .reports import ReportDraft, ReportSpec, Sentence, build_report, check_report, render_docx
 from .reports.builder import apply_engagement
@@ -1011,6 +1019,10 @@ class ProjectService:
                     graph=graph.dump(),
                     input_draft=input_template(name, valuation_date, purpose, currency_unit),
                     members=[user.username],
+                    # 기관 기본 문구를 복사한다: 나중에 기관 문구를 바꿔도 이 평가는 바뀌지 않는다
+                    engagement=Engagement.for_purpose(
+                        purpose, self.engagement_defaults()
+                    ).model_dump(mode="json"),
                     retain_until=(
                         date.today() + timedelta(days=self.settings.retention_days)
                         if self.settings.retention_days
@@ -1645,6 +1657,62 @@ class ProjectService:
             else:
                 row.value, row.updated_by, row.updated_at = value, user.username, now()
         self.audit.append(user.actor, "institution.update", None, profile.model_dump(mode="json"))
+
+    def engagement_defaults(self) -> EngagementDefaults:
+        """기관의 평가 기본사항 기본 문구 (G1). 등록하지 않았으면 모두 빈 칸(내장 문구)."""
+        with self.db.session() as s:
+            row = s.get(SettingRow, "engagement_defaults")
+            return EngagementDefaults.model_validate(row.value if row and row.value else {})
+
+    def set_engagement_defaults(self, user: User, data: dict[str, Any]) -> EngagementDefaults:
+        require(user, Role.ADMIN)
+        try:
+            defaults = EngagementDefaults.model_validate(data)
+        except ValidationError as exc:
+            raise ValueError(
+                "기본 문구: "
+                + "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
+            ) from None
+        changed = defaults.changed_fields(self.engagement_defaults())
+        if changed:
+            self._set_setting("engagement_defaults", defaults.model_dump(mode="json"), user)
+            self.audit.append(user.actor, "institution.defaults", None, {"changed": changed})
+        return defaults
+
+    def quality_checklist(self) -> Checklist:
+        """검토에 쓰는 품질관리 점검표 (G2). 기관 점검표가 없으면 실무가이드 <표 8>."""
+        with self.db.session() as s:
+            row = s.get(SettingRow, "quality_checklist")
+            if row is None or not row.value:
+                return DEFAULT_CHECKLIST
+            return Checklist.model_validate(row.value)
+
+    def set_quality_checklist(self, user: User, text: str, name: str, version: str) -> Checklist:
+        require(user, Role.ADMIN)
+        checklist = parse_checklist_text(text, name, version)
+        self._set_setting("quality_checklist", checklist.model_dump(mode="json"), user)
+        self.audit.append(
+            user.actor,
+            "quality.checklist",
+            None,
+            {
+                "name": checklist.name,
+                "version": checklist.version,
+                "items": len(checklist.items),
+                "sha256": checklist.sha256(),
+            },
+        )
+        return checklist
+
+    def clear_quality_checklist(self, user: User) -> None:
+        require(user, Role.ADMIN)
+        self._set_setting("quality_checklist", {}, user)
+        self.audit.append(
+            user.actor,
+            "quality.checklist",
+            None,
+            {"name": DEFAULT_CHECKLIST.name, "version": DEFAULT_CHECKLIST.version, "default": True},
+        )
 
     def in_kind_basis(self, inp: ValuationInput) -> str | None:
         ik = inp.in_kind
@@ -2355,12 +2423,12 @@ class ProjectService:
     def engagement(self, user: User, pid: str) -> Engagement:
         with self.db.session() as s:
             row = self._row(s, user, pid)
-            return Engagement.load(row.engagement, row.purpose)
+            return Engagement.load(row.engagement, row.purpose, self.engagement_defaults())
 
     def _engagement_of(self, pid: str) -> Engagement:
         with self.db.session() as s:
             row = _must(s.get(ProjectRow, pid), "프로젝트")
-            return Engagement.load(row.engagement, row.purpose)
+            return Engagement.load(row.engagement, row.purpose, self.engagement_defaults())
 
     def assessors(self, pid: str) -> list[Assessor]:
         """보고서 '평가자의 적격성': 작성자와 참여 평가자 (자격·경력은 각자 계정에 적는다)."""
@@ -2440,7 +2508,7 @@ class ProjectService:
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
-            before = Engagement.load(row.engagement, row.purpose)
+            before = Engagement.load(row.engagement, row.purpose, self.engagement_defaults())
             changed = [
                 k for k in Engagement.model_fields if getattr(before, k) != getattr(engagement, k)
             ]
@@ -2642,11 +2710,12 @@ class ProjectService:
             purpose = row.purpose
             stored = row.quality_review
         items: dict[str, ItemResult] = {}
+        current = self.quality_checklist()
         if gate == "review":
             if checklist is None:
                 raise StateError("내부 품질관리 점검표를 작성해야 검토를 통과시킬 수 있습니다")
-            items = parse_checklist(checklist)
-            problems = problems_for_pass(items)
+            items = parse_checklist(checklist, current)
+            problems = problems_for_pass(items, current)
             if problems:
                 raise StateError("품질관리 점검표: " + "; ".join(problems))
         else:
@@ -2677,6 +2746,7 @@ class ProjectService:
                     at=now(),
                     report_sha256=_report_sha(draft),
                     outcome="passed",
+                    checklist=current,
                 )
                 row.quality_review = review.model_dump(mode="json")
         if gate == "review" and review is not None:
@@ -2708,7 +2778,8 @@ class ProjectService:
         text = strip_control(comment).strip()
         review: QualityReview | None = None
         if checklist is not None:
-            items = parse_checklist(checklist)
+            current = self.quality_checklist()
+            items = parse_checklist(checklist, current)
             rep = self._require_report(user, pid)
             review = QualityReview(
                 items=items,
@@ -2716,6 +2787,7 @@ class ProjectService:
                 at=now(),
                 report_sha256=_report_sha(rep[1]),
                 outcome="returned",
+                checklist=current,
             )
             blank = [i.id for i, note in review.fixes() if not note]
             if blank:

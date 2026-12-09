@@ -48,6 +48,41 @@ DEFAULT_LIMITATIONS = [
 ]
 
 
+def _clean_text(v: str) -> str:
+    v = strip_control(v).strip()
+    if len(v) > MAX_TEXT:
+        raise ValueError(f"{MAX_TEXT}자 이하로 적으세요")
+    return v
+
+
+def _clean_lines(v: list[str]) -> list[str]:
+    lines = [strip_control(x).strip() for x in v]
+    lines = [x for x in lines if x]
+    if len(lines) > MAX_LIMITATIONS:
+        raise ValueError(f"제한조건은 {MAX_LIMITATIONS}개 이하로 적으세요")
+    if any(len(x) > MAX_TEXT for x in lines):
+        raise ValueError(f"제한조건 한 줄은 {MAX_TEXT}자 이하로 적으세요")
+    return lines
+
+
+class EngagementDefaults(BaseModel):
+    """기관이 정한 평가 기본사항 기본 문구 (Phase G1). 빈 칸은 내장 기본 문구를 쓴다.
+
+    새 프로젝트를 만들 때 프로젝트에 복사하므로, 나중에 바꿔도 진행 중인 평가는 바뀌지 않는다.
+    """
+
+    value_basis: str = Field(default="", description="가치 기준")
+    standards: str = Field(default="", description="적용 법규·기준 (일반)")
+    standards_in_kind: str = Field(default="", description="적용 법규·기준 (현물출자)")
+    limitations: list[str] = Field(default_factory=list, description="제반 가정 및 제한조건")
+
+    _text = field_validator("value_basis", "standards", "standards_in_kind")(_clean_text)
+    _lines = field_validator("limitations")(_clean_lines)
+
+    def changed_fields(self, other: EngagementDefaults) -> list[str]:
+        return [k for k in type(self).model_fields if getattr(self, k) != getattr(other, k)]
+
+
 class Engagement(BaseModel):
     client: str = Field(default="", description="의뢰자")
     client_request: str = Field(default="", description="의뢰자의 기술평가 요구사항")
@@ -61,36 +96,35 @@ class Engagement(BaseModel):
         default_factory=lambda: list(DEFAULT_LIMITATIONS), description="제반 가정 및 제한조건"
     )
 
-    @field_validator(
+    _text = field_validator(
         "client", "client_request", "scope", "value_basis", "method_rationale", "standards"
-    )
-    @classmethod
-    def _text(cls, v: str) -> str:
-        v = strip_control(v).strip()
-        if len(v) > MAX_TEXT:
-            raise ValueError(f"{MAX_TEXT}자 이하로 적으세요")
-        return v
-
-    @field_validator("limitations")
-    @classmethod
-    def _lines(cls, v: list[str]) -> list[str]:
-        lines = [strip_control(x).strip() for x in v]
-        lines = [x for x in lines if x]
-        if len(lines) > MAX_LIMITATIONS:
-            raise ValueError(f"제한조건은 {MAX_LIMITATIONS}개 이하로 적으세요")
-        if any(len(x) > MAX_TEXT for x in lines):
-            raise ValueError(f"제한조건 한 줄은 {MAX_TEXT}자 이하로 적으세요")
-        return lines
+    )(_clean_text)
+    _lines = field_validator("limitations")(_clean_lines)
 
     @classmethod
-    def for_purpose(cls, purpose: str) -> Engagement:
-        return cls(standards=PURPOSE_STANDARDS.get(purpose, COMMON_STANDARDS))
+    def for_purpose(cls, purpose: str, defaults: EngagementDefaults | None = None) -> Engagement:
+        """새 프로젝트의 기본값: 기관 문구가 있으면 그것, 없으면 내장 문구."""
+        d = defaults or EngagementDefaults()
+        in_kind = purpose == "in_kind_contribution"
+        standards = (d.standards_in_kind if in_kind else d.standards) or PURPOSE_STANDARDS.get(
+            purpose, COMMON_STANDARDS
+        )
+        return cls(
+            value_basis=d.value_basis or DEFAULT_VALUE_BASIS,
+            standards=standards,
+            limitations=list(d.limitations) or list(DEFAULT_LIMITATIONS),
+        )
 
     @classmethod
-    def load(cls, data: dict[str, Any] | None, purpose: str) -> Engagement:
-        """저장된 값. 이 기능 전에 만든 프로젝트(빈 값)는 목적별 기본값으로 시작한다."""
+    def load(
+        cls,
+        data: dict[str, Any] | None,
+        purpose: str,
+        defaults: EngagementDefaults | None = None,
+    ) -> Engagement:
+        """저장된 값. 기본사항을 저장한 적 없는 예전 프로젝트(빈 값)는 기본값으로 시작한다."""
         if not data:
-            return cls.for_purpose(purpose)
+            return cls.for_purpose(purpose, defaults)
         return cls.model_validate(data)
 
     def missing(self) -> list[tuple[str, str, str]]:
