@@ -1,0 +1,181 @@
+"""웹 앱 공통: 상수, 요청 크기 제한, 감사 화면 이름표, 라우터 도우미."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from ..auth import User
+from ..service import ProjectService
+from ..sso import OidcClient
+
+HERE = Path(__file__).parent
+EMPTY_FORM = Form("")
+AGENT_LABELS = {
+    "extraction": "자료 추출",
+    "patent": "특허·기술",
+    "market": "시장",
+    "finance": "재무·사업성",
+}
+
+
+class LoginRequired(Exception):
+    pass
+
+
+class AccountActionRequired(Exception):
+    """비밀번호 변경·2단계 인증 등록을 먼저 해야 한다."""
+
+
+ACCOUNT_PATHS = ("/account", "/logout", "/static/", "/healthz")
+PUBLIC_POSTS = frozenset({"/login", "/login/mfa", "/setup"})  # 로그인 전에 받는 POST
+MAX_REQUEST_BYTES = 110 * 1024 * 1024  # 업로드 한도(100MB) + 양식 여유
+
+
+class BodyLimit:
+    """요청 본문 크기 상한 (Content-Length가 없거나 속여도 읽는 동안 센다)."""
+
+    def __init__(self, app: Any, limit: int = MAX_REQUEST_BYTES) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope.get("headers") or []).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            await _too_large(send)
+            return
+        seen = 0
+
+        async def limited() -> Any:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.limit:
+                    raise HTTPException(413, "요청이 너무 큽니다")
+            return message
+
+        await self.app(scope, limited, send)
+
+
+async def _too_large(send: Any) -> None:
+    body = "요청이 너무 큽니다 (최대 100MB)".encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+MFA_PENDING_SECONDS = 300
+
+
+log = logging.getLogger("tve.web")
+
+
+AUDIT_LABELS = {
+    "agent.finish": "분석 에이전트 완료",
+    "agent.start": "분석 에이전트 시작",
+    "archive.search": "과거 평가 검색",
+    "audit.view": "감사 기록 열람",
+    "auth.local_blocked": "통합 로그인 계정의 비밀번호 로그인 차단",
+    "auth.locked": "계정 잠금",
+    "auth.login": "로그인",
+    "auth.logout": "로그아웃",
+    "auth.mfa": "2단계 인증",
+    "auth.mfa_locked": "2단계 인증 잠금",
+    "auth.sso": "통합 로그인",
+    "auth.sso_failed": "통합 로그인 실패",
+    "auth.sso_link": "통합 로그인 연결",
+    "auth.sso_unknown": "등록되지 않은 통합 로그인",
+    "document.delete": "자료 삭제",
+    "document.download": "원본 내려받기",
+    "document.upload": "자료 올림",
+    "document.view": "자료 열람",
+    "egress.blocked_confidential": "기밀어 포함 외부 요청 차단",
+    "egress.blocked_host": "허용되지 않은 외부 요청 차단",
+    "egress.request": "외부 자료 요청",
+    "evidence.add": "근거 등록",
+    "export.model": "엑셀 내려받기",
+    "export.report": "보고서 내려받기",
+    "gate.return": "반려",
+    "graph.update": "단계 변경",
+    "input.update": "입력 수정",
+    "institution.defaults": "기본 문구 수정",
+    "institution.update": "기관 정보 수정",
+    "job.enqueue": "분석 요청",
+    "job.failed": "작업 실패",
+    "job.requeued": "작업 재시도",
+    "key.rotate": "암호화 키 교체",
+    "llm.blocked": "LLM 호출 차단",
+    "llm.call": "LLM 호출",
+    "llm.unavailable": "LLM 사용 불가",
+    "mfa.enable": "2단계 인증 등록",
+    "mfa.reset": "2단계 인증 초기화",
+    "password.change": "비밀번호 변경",
+    "project.create": "프로젝트 생성",
+    "project.delete": "프로젝트 삭제",
+    "project.engagement": "평가 기본사항 수정",
+    "project.member_add": "참여자 추가",
+    "project.member_remove": "참여자 제외",
+    "project.purge_skipped": "보존 기간 삭제 보류",
+    "project.retention": "보존 기간 변경",
+    "project.revision": "개정판 생성",
+    "proposal.accept": "제안 채택",
+    "proposal.created": "제안 생성",
+    "proposal.reject": "제안 기각",
+    "proposal.rejected": "제안 자동 기각",
+    "quality.checklist": "점검표 변경",
+    "quality.review": "품질관리 점검",
+    "reference.install": "기준표 설치",
+    "reference.institution": "기관 기준표 등록",
+    "report.add_sentence": "보고서 문장 추가",
+    "report.approve_section": "보고서 섹션 승인",
+    "report.edit": "보고서 문장 수정",
+    "report.issue": "보고서 발행",
+    "report.template": "기관 양식 등록",
+    "report.template_cleared": "기관 양식 해제",
+    "session.revoke": "세션 종료",
+    "terms.update": "기밀어 사전 수정",
+    "upload.infected": "악성 파일 차단",
+    "upload.scan_error": "백신 검사 오류",
+    "user.active": "계정 활성 상태 변경",
+    "user.create": "사용자 생성",
+    "user.qualification": "평가자 자격 수정",
+    "user.roles": "역할 변경",
+    "user.sso_link": "통합 로그인 식별자 등록",
+}
+
+
+def _escape(text: str) -> str:
+    import html
+
+    return html.escape(text)
+
+
+@dataclass(frozen=True)
+class Ui:
+    """라우터가 쓰는 공통 도우미 (create_app이 만든다)."""
+
+    back: Callable[..., RedirectResponse]
+    check_csrf: Callable[[Request], Awaitable[None]]
+    csrf_token: Callable[[Request], str]
+    flash: Callable[..., None]
+    oidc: OidcClient | None
+    page: Callable[..., HTMLResponse]
+    service: ProjectService
+    user_of: Callable[[Request], User]

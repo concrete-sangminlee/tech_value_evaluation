@@ -1,0 +1,277 @@
+"""프로젝트 화면과 평가자 작업, 과거 평가 검색, 참여자·개정판·보존 기간·삭제."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import yaml
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from ...service import PURPOSES
+from ..common import EMPTY_FORM, Ui
+from ..quality_view import quality_hints
+
+
+def register(app: FastAPI, ui: Ui) -> None:
+    back = ui.back
+    check_csrf = ui.check_csrf
+    flash = ui.flash
+    page = ui.page
+    service = ui.service
+    user_of = ui.user_of
+
+    @app.get("/", response_class=HTMLResponse)
+    async def home(request: Request) -> Response:
+        user = user_of(request)
+        return page(
+            request,
+            "projects.html",
+            projects=service.list_projects(user),
+            today=date.today().isoformat(),
+        )
+
+    @app.post("/projects")
+    async def create_project(
+        request: Request,
+        name: str = Form(),
+        valuation_date: date = Form(),
+        purpose: str = Form("ip_collateral"),
+    ) -> Response:
+        await check_csrf(request)
+        pid = service.create_project(user_of(request), name, valuation_date, purpose)
+        if purpose == "in_kind_contribution" and not service.institution().in_kind_basis(
+            valuation_date, venture_company=True
+        ):
+            flash(
+                request,
+                "현물출자 평가 자격(기술이전법 제35조 기술평가기관 등)이 등록되어 있지 않습니다. "
+                "자격 없이는 보고서를 승인·발행할 수 없습니다",
+                "error",
+            )
+        return back(pid)
+
+    @app.get("/projects/{pid}", response_class=HTMLResponse)
+    async def project_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        draft, errors = service.input_draft(user, pid)
+        latest = service.latest_valuation(user, pid)
+        report = service.latest_report(user, pid)
+        engagement = service.engagement(user, pid)
+        return page(
+            request,
+            "project.html",
+            project=service.project(user, pid),
+            documents=service.documents(user, pid),
+            proposals=service.proposals(user, pid),
+            findings=service.findings(user, pid),
+            evidence=service.evidence(user, pid),
+            input_yaml=yaml.safe_dump(draft, allow_unicode=True, sort_keys=False),
+            input_errors=errors,
+            valuation=latest[2] if latest else None,
+            review_comments=service.review_comments(user, pid),
+            report=report[1] if report else None,
+            qa=report[2] if report else None,
+            terms=service.terms(user, pid),
+            llm_ready=service.gateway is not None,
+            usage=service.usage(user, pid),
+            members=service.members(user, pid),
+            engagement=engagement,
+            checklist=service.quality_checklist(),
+            quality=service.quality_review(user, pid),
+            hints=quality_hints(
+                report[2] if report else None,
+                engagement,
+                draft,
+                service.input_notes(user, pid),
+                latest[2] if latest else None,
+            ),
+        )
+
+    @app.post("/projects/{pid}/engagement")
+    async def save_engagement(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        fields = ("client", "client_request", "scope", "value_basis", "method_rationale")
+        data: dict[str, Any] = {k: str(form.get(k) or "") for k in (*fields, "standards")}
+        data["limitations"] = str(form.get("limitations") or "").splitlines()
+        service.save_engagement(user_of(request), pid, data)
+        flash(request, "평가 기본사항을 저장했습니다")
+        return back(pid, "#engagement")
+
+    @app.post("/projects/{pid}/documents")
+    async def upload(request: Request, pid: str, file: UploadFile) -> Response:
+        await check_csrf(request)
+        data = await file.read()
+        doc = service.upload(user_of(request), pid, file.filename or "upload", data)
+        flash(
+            request,
+            f"{doc.filename}: {doc.doc_type.label}, 블록 {len(doc.blocks)}개"
+            + (f", 경고 {len(doc.warnings)}건" if doc.warnings else ""),
+        )
+        return back(pid, "#documents")
+
+    @app.post("/projects/{pid}/terms")
+    async def terms(request: Request, pid: str, terms: str = EMPTY_FORM) -> Response:
+        await check_csrf(request)
+        service.set_terms(
+            user_of(request), pid, [t.strip() for t in terms.splitlines() if t.strip()]
+        )
+        flash(request, "기밀어 사전을 저장했습니다")
+        return back(pid, "#terms")
+
+    @app.post("/projects/{pid}/analysis")
+    async def analysis(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        agents = [str(a) for a in (await request.form()).getlist("agents")]
+        job_id = service.run_analysis(user_of(request), pid, agents or None)
+        job = service.job(user_of(request), job_id)
+        flash(
+            request,
+            f"분석 작업 {job_id}: {job['status']}" + (f" ({job['error']})" if job["error"] else ""),
+            "error" if job["status"] == "failed" else "info",
+        )
+        return back(pid, "#proposals")
+
+    @app.post("/projects/{pid}/proposals/{prop}/{decision}")
+    async def decide(request: Request, pid: str, prop: str, decision: str) -> Response:
+        await check_csrf(request)
+        if decision not in ("accept", "reject"):
+            raise HTTPException(404)
+        p = service.decide(user_of(request), pid, prop, decision == "accept")
+        flash(request, f"{p.label}: {'수용' if decision == 'accept' else '거절'}")
+        return back(pid, "#proposals")
+
+    @app.post("/projects/{pid}/input")
+    async def save_input(request: Request, pid: str, input_yaml: str = Form()) -> Response:
+        await check_csrf(request)
+        try:
+            data = yaml.safe_load(input_yaml)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"YAML 형식 오류: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("입력은 YAML 매핑이어야 합니다")
+        errors = service.set_input(user_of(request), pid, data)
+        flash(
+            request,
+            "입력을 저장했습니다"
+            + (f" (미완성 항목 {len(errors)}개)" if errors else " (검증 통과)"),
+        )
+        return back(pid, "#input")
+
+    @app.post("/projects/{pid}/confirm")
+    async def confirm(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        service.confirm_parameters(user_of(request), pid)
+        flash(request, "파라미터를 확정했습니다")
+        return back(pid, "#valuation")
+
+    @app.post("/projects/{pid}/valuation")
+    async def valuation(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        result = service.run_valuation(user_of(request), pid)
+        flash(request, f"기술가치 {result.tech_value:,.1f}{result.meta.currency_unit.value}")
+        return back(pid, "#valuation")
+
+    async def _archive(request: Request, params: Any) -> Response:
+        from ...archive import METHOD_LABELS, ArchiveQuery
+
+        user = user_of(request)
+
+        def opt(key: str) -> str | None:
+            value = str(params.get(key) or "").strip()
+            return value[:64] or None
+
+        def day(key: str) -> date | None:
+            value = opt(key)
+            try:
+                return date.fromisoformat(value) if value else None
+            except ValueError as exc:
+                raise ValueError(f"날짜 형식이 올바르지 않습니다: {value}") from exc
+
+        searched = any(
+            params.get(k) for k in ("q", "purpose", "method", "ipc", "industry", "from", "to")
+        )
+        query = ArchiveQuery(
+            text=str(params.get("q") or "")[:200],
+            purpose=opt("purpose"),
+            method=opt("method"),
+            ipc=opt("ipc"),
+            industry=opt("industry"),
+            date_from=day("from"),
+            date_to=day("to"),
+        )
+        hits = service.search_archive(user, query) if searched else []
+        return page(
+            request,
+            "archive.html",
+            query=query,
+            searched=searched,
+            hits=hits,
+            methods=METHOD_LABELS,
+            purposes=PURPOSES,
+        )
+
+    @app.get("/archive", response_class=HTMLResponse)
+    async def archive_page(request: Request) -> Response:
+        # 검색어가 주소·서버 접근 로그·브라우저 기록에 남지 않도록 검색은 POST로만 받는다
+        return await _archive(request, {})
+
+    @app.post("/archive", response_class=HTMLResponse)
+    async def archive_search(request: Request) -> Response:
+        await check_csrf(request)
+        return await _archive(request, await request.form())
+
+    @app.get("/projects/{pid}/history", response_class=HTMLResponse)
+    async def history_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        return page(
+            request,
+            "history.html",
+            project=service.project(user, pid),
+            history=service.valuation_history(user, pid),
+        )
+
+    @app.post("/projects/{pid}/members")
+    async def members(
+        request: Request, pid: str, username: str = Form(), action: str = Form("add")
+    ) -> Response:
+        await check_csrf(request)
+        service.set_member(user_of(request), pid, username.strip(), action == "add")
+        flash(request, f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}")
+        return back(pid, "#members")
+
+    @app.post("/projects/{pid}/revision")
+    async def revision(request: Request, pid: str, reason: str = Form("")) -> Response:
+        await check_csrf(request)
+        new_pid = service.create_revision(user_of(request), pid, reason)
+        flash(request, "개정판을 만들었습니다. 입력을 고친 뒤 다시 확정·산정·검토·발행하세요")
+        return back(new_pid)
+
+    @app.post("/projects/{pid}/retention")
+    async def set_retention(request: Request, pid: str, until: str = Form("")) -> Response:
+        await check_csrf(request)
+        service.set_retention(user_of(request), pid, date.fromisoformat(until) if until else None)
+        flash(request, "보존 기한을 저장했습니다")
+        return back(pid, "#delete")
+
+    @app.post("/projects/{pid}/delete")
+    async def delete_project(
+        request: Request,
+        pid: str,
+        reason: str = Form(""),
+        confirm: str = Form(""),
+        include_revisions: str = Form(""),
+    ) -> Response:
+        await check_csrf(request)
+        if confirm.strip() != pid:
+            raise ValueError("삭제하려면 프로젝트 ID를 그대로 입력하세요")
+        counts = service.delete_project(
+            user_of(request), pid, reason, include_revisions=bool(include_revisions)
+        )
+        flash(
+            request,
+            f"프로젝트를 삭제했습니다 (문서 {counts['documents']}건, 파일 {counts['blobs']}개)",
+        )
+        return RedirectResponse("/", status_code=303)
