@@ -44,6 +44,14 @@ uv venv .venv && uv pip install --python .venv/bin/python -e ../engine -e ".[dev
 .venv/bin/pytest && .venv/bin/ruff check . && .venv/bin/mypy
 ```
 
+PostgreSQL에서 돌리려면 빈 테스트용 DB를 가리킨다. 테스트마다 표를 지우고 다시 만든다 (CI `postgres` 작업과 같다):
+
+```bash
+TVE_TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/tve_test .venv/bin/pytest
+```
+
+코드 구조 규칙은 `tests/test_g3_structure.py`가 지킨다. 서비스 층은 아래 층만 부르고, 서비스·웹 모듈은 1,000줄 이하다.
+
 ## 문서 파이프라인
 
 ```python

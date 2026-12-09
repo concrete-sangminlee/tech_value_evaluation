@@ -39,7 +39,8 @@ jobs:
       - name: Test
         run: .venv/bin/pytest
 
-  # PostgreSQL(서울 시간대)에서 워크벤치 테스트 실행: 해시 체인·잠금·JSON 열 호환 확인
+  # PostgreSQL(서울 시간대)에서 코어 테스트 전체 실행: 해시 체인·잠금·JSON 열 호환 확인.
+  # DB를 쓰는 테스트는 TVE_TEST_DATABASE_URL을 따르므로 새 테스트가 저절로 들어간다
   postgres:
     runs-on: ubuntu-latest
     services:
@@ -66,7 +67,7 @@ jobs:
       - name: Test on PostgreSQL
         env:
           TVE_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/tve_test
-        run: .venv/bin/pytest tests/test_workbench.py tests/test_operations.py tests/test_account_security.py tests/test_sso.py tests/test_inputs.py tests/test_refpack.py tests/test_report_template.py tests/test_c7_c9.py tests/test_royalty_model2.py tests/test_rnpv.py tests/test_cost.py tests/test_archive.py tests/test_hwpx.py tests/test_e1_security.py tests/test_e3_flow.py tests/test_e3b_flow.py tests/test_e3c_flow.py tests/test_f1_engagement.py tests/test_f2_quality.py tests/test_g_institution.py
+        run: .venv/bin/pytest
 
   # 브라우저 E2E: 시연 데이터로 서버를 띄우고 입력 화면만으로 평가 1건을 입력·확정·산정
   e2e:
