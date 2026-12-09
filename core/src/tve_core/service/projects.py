@@ -1,0 +1,412 @@
+"""프로젝트 생성·열람·삭제, 평가 그래프 갱신, 보존 기간, 참여자, 개정판."""
+
+from __future__ import annotations
+
+import secrets
+from datetime import date, timedelta
+from typing import Any
+
+from sqlalchemy import select
+
+from ..archive import ArchiveHit, ArchiveQuery
+from ..archive import entry_from as archive_entry
+from ..archive import search as archive_search
+from ..auth import AuthorizationError, Role, User, require
+from ..engagement import Engagement
+from ..graph import NodeStatus, ValuationGraph
+from ..storage import DocumentRow, JobRow, ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow
+from ._common import PURPOSES, NotFoundError, ProjectView, StateError, _must, input_template
+from .organization import OrganizationLayer
+
+
+class ProjectsLayer(OrganizationLayer):
+    def create_project(
+        self,
+        user: User,
+        name: str,
+        valuation_date: date,
+        purpose: str = "ip_collateral",
+        currency_unit: str = "백만원",
+    ) -> str:
+        require(user, Role.EVALUATOR)
+        if purpose not in PURPOSES:
+            raise ValueError(f"지원하지 않는 평가 목적입니다: {purpose}")
+        pid = "prj_" + secrets.token_hex(6)
+        graph = ValuationGraph.for_purpose(purpose)
+        with self.db.session() as s, s.begin():
+            s.add(
+                ProjectRow(
+                    id=pid,
+                    name=name,
+                    purpose=purpose,
+                    valuation_date=valuation_date,
+                    created_by=user.username,
+                    graph=graph.dump(),
+                    input_draft=input_template(name, valuation_date, purpose, currency_unit),
+                    members=[user.username],
+                    # 기관 기본 문구를 복사한다: 나중에 기관 문구를 바꿔도 이 평가는 바뀌지 않는다
+                    engagement=Engagement.for_purpose(
+                        purpose, self.engagement_defaults()
+                    ).model_dump(mode="json"),
+                    retain_until=(
+                        date.today() + timedelta(days=self.settings.retention_days)
+                        if self.settings.retention_days
+                        else None
+                    ),
+                )
+            )
+        self.audit.append(user.actor, "project.create", pid, {"purpose": purpose})
+        return pid
+
+    def _row(self, s: Any, user: User, pid: str, *, write: bool = False) -> ProjectRow:
+        """프로젝트 행과 접근 권한.
+
+        읽기: 참여자, 또는 검토·승인·감사·관리자 역할 (전체 열람).
+        쓰기(평가자 작업: 자료·입력·산정·보고서 편집): 참여자만. 다른 역할을 함께 가진
+        사용자라도 참여하지 않은 프로젝트는 고칠 수 없다.
+        """
+        row = s.get(ProjectRow, pid)
+        if row is None:
+            raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+        member = user.username in (row.members or [])
+        if write and not member:
+            raise AuthorizationError("프로젝트 참여 평가자만 바꿀 수 있습니다")
+        reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
+        if not member and not reviewers & set(user.roles):
+            raise AuthorizationError("이 프로젝트에 접근할 권한이 없습니다")
+        return row  # type: ignore[no-any-return]
+
+    def list_projects(self, user: User) -> list[ProjectView]:
+        with self.db.session() as s:
+            rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())))
+        views = []
+        for row in rows:
+            try:
+                views.append(self.project(user, row.id))
+            except AuthorizationError:
+                continue
+        return views
+
+    def search_archive(self, user: User, query: ArchiveQuery) -> list[ArchiveHit]:
+        """기관 안의 과거 평가 검색. 이 사용자가 볼 수 있는 프로젝트만 대상이다."""
+        reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
+        sees_all = bool(reviewers & set(user.roles))
+        entries = []
+        with self.db.session() as s:
+            for row in s.scalars(select(ProjectRow)):
+                if not sees_all and user.username not in row.members:
+                    continue
+                v = s.scalars(
+                    select(ValuationRow)
+                    .where(ValuationRow.project_id == row.id)
+                    .order_by(ValuationRow.id.desc())
+                ).first()
+                rep = s.scalars(
+                    select(ReportRow)
+                    .where(ReportRow.project_id == row.id)
+                    .order_by(ReportRow.id.desc())
+                ).first()
+                draft = row.confirmed_input or row.input_draft or {}
+                entries.append(
+                    archive_entry(row, draft, v.result if v else None, rep.draft if rep else None)
+                )
+        hits = archive_search(entries, query)
+        # 검색어는 의뢰기업명 등 기밀일 수 있어 감사 기록에는 길이만 남긴다
+        self.audit.append(
+            user.actor,
+            "archive.search",
+            None,
+            {
+                "query_chars": len(query.text),
+                "filters": query.model_dump(
+                    mode="json", exclude={"text", "limit"}, exclude_none=True
+                ),
+                "hits": len(hits),
+            },
+        )
+        return hits
+
+    def project(self, user: User, pid: str) -> ProjectView:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            counts = {
+                kind: len(
+                    list(
+                        s.scalars(
+                            select(RecordRow.id).where(
+                                RecordRow.project_id == pid, RecordRow.kind == kind
+                            )
+                        )
+                    )
+                )
+                for kind in ("proposal", "finding")
+            }
+            docs = len(list(s.scalars(select(DocumentRow.id).where(DocumentRow.project_id == pid))))
+            graph = ValuationGraph.for_purpose(row.purpose, row.graph)
+            return ProjectView(
+                id=row.id,
+                name=row.name,
+                purpose=row.purpose,
+                valuation_date=row.valuation_date,
+                created_by=row.created_by,
+                graph=graph.summary(),
+                locked=graph.locked,
+                documents=docs,
+                proposals=counts["proposal"],
+                findings=counts["finding"],
+                retain_until=row.retain_until,
+                revision_of=row.revision_of,
+                revision=row.revision or 1,
+            )
+
+    def _graph_update(
+        self,
+        s: Any,
+        row: ProjectRow,
+        node: str,
+        status: NodeStatus,
+        user: User,
+        note: str | None = None,
+    ) -> None:
+        graph = ValuationGraph.for_purpose(row.purpose, row.graph)
+        stale = graph.mark(node, status, by=user.username, note=note)
+        row.graph = graph.dump()
+        self.audit.append(
+            user.actor,
+            "graph.update",
+            row.id,
+            {"node": node, "status": status.value, "stale": stale},
+        )
+
+    def _graph(self, row: ProjectRow) -> ValuationGraph:
+        return ValuationGraph.for_purpose(row.purpose, row.graph)
+
+    def revision_family(self, pid: str) -> list[str]:
+        """같은 평가의 판 묶음 (원본과 모든 개정판). 개정판에는 원문·입력 사본이 있다."""
+        with self.db.session() as s:
+            rows = {r.id: r.revision_of for r in s.scalars(select(ProjectRow))}
+        if pid not in rows:
+            raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+        root = pid
+        seen: set[str] = set()
+        while rows.get(root) and rows[root] in rows and root not in seen:
+            seen.add(root)
+            root = rows[root]  # type: ignore[assignment]
+        family, frontier = [root], [root]
+        while frontier:
+            nxt = [c for c, parent in rows.items() if parent in frontier and c not in family]
+            family.extend(nxt)
+            frontier = nxt
+        return family
+
+    def delete_project(
+        self, user: User, pid: str, reason: str, *, include_revisions: bool = False
+    ) -> dict[str, int]:
+        """데이터 삭제 요청 처리 (관리자). 업무 데이터와 원본 파일을 지우고, 감사 로그에는
+        삭제 사실만 남긴다 (원문 없음).
+
+        개정판에는 원문·입력 사본이 들어 있어, 한 판만 지우면 사본이 남는다. 그래서 판이
+        여럿이면 include_revisions로 묶음 전체를 지울 때만 삭제한다.
+        """
+        require(user, Role.ADMIN)
+        if not reason.strip():
+            raise ValueError("삭제 사유가 필요합니다")
+        family = self.revision_family(pid)
+        if len(family) > 1:
+            if not include_revisions:
+                raise ValueError(
+                    f"이 평가에는 판이 {len(family)}개 있습니다 (개정판에 원문 사본 포함). "
+                    "판 묶음 전체를 함께 삭제하세요"
+                )
+            total: dict[str, int] = {}
+            for member in reversed(family):  # 개정판부터
+                for k, v in self._delete_one(user, member, reason).items():
+                    total[k] = total.get(k, 0) + v
+            return total
+        return self._delete_one(user, pid, reason)
+
+    def _delete_one(self, user: User, pid: str, reason: str) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        with self.db.session() as s, s.begin():
+            row = s.get(ProjectRow, pid)
+            if row is None:
+                raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
+            tables: list[tuple[Any, str]] = [
+                (DocumentRow, "documents"),
+                (RecordRow, "records"),
+                (ReportRow, "reports"),
+                (ValuationRow, "valuations"),
+                (JobRow, "jobs"),
+            ]
+            for model, name in tables:
+                rows = list(s.scalars(select(model).where(model.project_id == pid)))
+                counts[name] = len(rows)
+                for r in rows:
+                    s.delete(r)
+            s.flush()
+            s.delete(row)
+        counts["blobs"] = self.blobs.delete_namespace(pid)
+        self.audit.append(user.actor, "project.delete", pid, {"reason": reason, **counts})
+        return counts
+
+    def set_retention(self, user: User, pid: str, until: date | None) -> None:
+        require(user, Role.ADMIN)
+        if until is not None and until < date.today():
+            raise ValueError(
+                "보존 기한은 오늘 이후여야 합니다 (지난 날짜는 다음 만료 삭제 때 바로 지워짐)"
+            )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            row.retain_until = until
+        self.audit.append(
+            user.actor, "project.retention", pid, {"until": until.isoformat() if until else None}
+        )
+
+    def expired_projects(self, on: date | None = None) -> list[dict[str, Any]]:
+        today = on or date.today()
+        with self.db.session() as s:
+            rows = s.scalars(
+                select(ProjectRow).where(
+                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < today
+                )
+            ).all()
+            return [{"id": r.id, "name": r.name, "retain_until": r.retain_until} for r in rows]
+
+    def purge_expired(self, user: User, on: date | None = None) -> list[str]:
+        """보존 기한이 지난 프로젝트를 삭제한다 (관리자, crypto-shredding)."""
+        require(user, Role.ADMIN)
+        purged: list[str] = []
+        expired = {p["id"]: p for p in self.expired_projects(on)}
+        for pid, p in expired.items():
+            if pid in purged:
+                continue
+            family = self.revision_family(pid)
+            if any(m not in expired for m in family):
+                # 보존 기한이 남은 판이 있으면 묶음 전체를 남긴다 (사본만 지우면 의미가 없다)
+                self.audit.append(
+                    user.actor, "project.purge_skipped", pid, {"reason": "revision_retained"}
+                )
+                continue
+            self.delete_project(
+                user,
+                pid,
+                f"보존 기간 만료 ({p['retain_until']})",
+                include_revisions=len(family) > 1,
+            )
+            purged.extend(family)
+        return purged
+
+    def members(self, user: User, pid: str) -> list[str]:
+        with self.db.session() as s:
+            return list(self._row(s, user, pid).members or [])
+
+    def set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
+        """프로젝트 참여 평가자 추가·제거 (작성자 또는 관리자). 작성자는 뺄 수 없다."""
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if user.username != row.created_by and not user.has(Role.ADMIN):
+                raise AuthorizationError("작성자나 관리자만 참여자를 바꿀 수 있습니다")
+            target = s.scalars(select(UserRow).where(UserRow.username == username)).first()
+            if target is None or not target.active:
+                raise NotFoundError(f"사용자를 찾을 수 없습니다: {username}")
+            members = list(row.members or [])
+            if add:
+                if Role.EVALUATOR.value not in target.roles:
+                    raise ValueError("평가자 역할이 있는 사용자만 참여자로 넣을 수 있습니다")
+                if username not in members:
+                    members.append(username)
+            else:
+                if username == row.created_by:
+                    raise ValueError("작성자는 참여자에서 뺄 수 없습니다")
+                members = [m for m in members if m != username]
+            row.members = members
+        self.audit.append(
+            user.actor,
+            "project.member_add" if add else "project.member_remove",
+            pid,
+            {"user": username},
+        )
+        return members
+
+    def create_revision(self, user: User, pid: str, reason: str) -> str:
+        """발행된 평가의 개정판을 만든다.
+
+        문서·입력·근거 메모·평가 기본사항·기밀어를 옮기고, 평가 단계는 처음부터 다시 진행한다.
+        """
+        require(user, Role.EVALUATOR)
+        if not reason.strip():
+            raise ValueError("개정 사유가 필요합니다")
+        with self.db.session() as s:
+            row = self._row(s, user, pid, write=True)
+            if not self._graph(row).locked:
+                raise StateError("발행된 평가만 개정판을 만들 수 있습니다")
+            source: dict[str, Any] = {
+                "name": row.name,
+                "purpose": row.purpose,
+                "valuation_date": row.valuation_date,
+                "input": row.confirmed_input or row.input_draft,
+                "notes": dict(row.input_notes or {}),
+                "engagement": dict(row.engagement or {}),
+                "terms": list(row.confidential_terms or []),
+                "revision": (row.revision or 1) + 1,
+                "retain_until": row.retain_until,
+            }
+            docs = [
+                (d.doc_id, d.filename, d.blob_key, d.parsed)
+                for d in s.scalars(
+                    select(DocumentRow)
+                    .where(DocumentRow.project_id == pid)
+                    .order_by(DocumentRow.id)
+                )
+            ]
+        new_pid = "prj_" + secrets.token_hex(6)
+        graph = ValuationGraph.for_purpose(source["purpose"])
+        with self.db.session() as s, s.begin():
+            existing = s.scalars(select(ProjectRow.id).where(ProjectRow.revision_of == pid)).first()
+            if existing is not None:
+                # 같은 판에서 개정판이 갈라지면 어느 쪽이 최신인지 알 수 없다
+                raise StateError(
+                    f"이 판의 개정판({existing})이 이미 있습니다. 개정판에서 이어서 작업하세요"
+                )
+            s.add(
+                ProjectRow(
+                    id=new_pid,
+                    name=f"{source['name']} (개정 {source['revision']})",
+                    purpose=source["purpose"],
+                    valuation_date=source["valuation_date"],
+                    created_by=user.username,
+                    graph=graph.dump(),
+                    input_draft=source["input"],
+                    input_notes=source["notes"],
+                    engagement=source["engagement"],
+                    confidential_terms=source["terms"],
+                    members=[user.username],
+                    retain_until=source["retain_until"],
+                    revision_of=pid,
+                    revision=source["revision"],
+                )
+            )
+            s.flush()  # 프로젝트를 먼저 넣어야 문서의 외래 키가 맞는다
+            for doc_id, filename, blob_key, parsed in docs:
+                key = self.blobs.put(self.blobs.get(blob_key), namespace=new_pid)
+                s.add(
+                    DocumentRow(
+                        project_id=new_pid,
+                        doc_id=doc_id,
+                        filename=filename,
+                        blob_key=key,
+                        parsed=parsed,
+                        uploaded_by=user.username,
+                    )
+                )
+        if docs:
+            with self.db.session() as s, s.begin():
+                row = _must(s.get(ProjectRow, new_pid), "프로젝트")
+                self._graph_update(s, row, "documents", NodeStatus.DONE, user, "이전 판에서 복사")
+        self.audit.append(
+            user.actor,
+            "project.revision",
+            new_pid,
+            {"revision_of": pid, "reason": reason, "documents": len(docs)},
+        )
+        return new_pid

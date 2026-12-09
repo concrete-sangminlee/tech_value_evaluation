@@ -14,7 +14,8 @@ from tve_engine.models import ValuationResult
 from ..engagement import Engagement
 from ..reports.placeholders import methods_text
 from ..reports.qa import QaReport
-from .forms import SHEETS, get_path
+from .form_spec import SHEETS
+from .forms import get_path
 
 
 def _sheet_hints(draft: Mapping[str, Any], notes: Mapping[str, Any]) -> list[str]:

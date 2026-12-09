@@ -1,0 +1,152 @@
+"""보고서 초안·편집 화면, 검토·반려·승인·발행, 보고서·엑셀 내려받기."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from ...service import StateError
+from ..common import Ui
+
+
+def register(app: FastAPI, ui: Ui) -> None:
+    back = ui.back
+    check_csrf = ui.check_csrf
+    flash = ui.flash
+    page = ui.page
+    service = ui.service
+    user_of = ui.user_of
+
+    @app.post("/projects/{pid}/report")
+    async def report(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        _, qa = service.build_report(user_of(request), pid)
+        flash(
+            request,
+            f"보고서 초안을 만들었습니다: QA 오류 {len(qa.errors)}건, 경고 {len(qa.warnings)}건",
+        )
+        return RedirectResponse(f"/projects/{pid}/report", status_code=303)
+
+    @app.get("/projects/{pid}/report", response_class=HTMLResponse)
+    async def report_page(request: Request, pid: str) -> Response:
+        user = user_of(request)
+        rep = service.latest_report(user, pid)
+        if rep is None:
+            raise StateError("보고서 초안이 없습니다")
+        latest = service.latest_valuation(user, pid)
+        assert latest is not None
+        from ...reports.builder import evidence_numbers
+        from ...reports.placeholders import Resolver
+        from ...reports.render import render_text
+
+        spec = service._spec(latest[1].meta.purpose.value)
+        resolver = Resolver(
+            latest[1],
+            latest[2],
+            spec.clauses,
+            spec.validity,
+            service.report_meta(latest[1]),
+            draft=rep[1],
+        )
+        return page(
+            request,
+            "report.html",
+            project=service.project(user, pid),
+            draft=rep[1],
+            qa=rep[2],
+            render=lambda t: render_text(resolver, t),
+            numbers=evidence_numbers(rep[1]),
+            evidence=list(service.evidence(user, pid).values()),
+        )
+
+    @app.post("/projects/{pid}/report/sentences/{sid}")
+    async def edit_sentence(request: Request, pid: str, sid: str, text: str = Form()) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        # 근거 선택 칸이 있는 화면에서만 근거를 바꾼다 (없으면 그대로 둔다)
+        cited = [str(v) for v in form.getlist("evidence")] if "evidence_shown" in form else None
+        service.edit_sentence(user_of(request), pid, sid, text, cited)
+        return RedirectResponse(f"/projects/{pid}/report#{sid}", status_code=303)
+
+    @app.post("/projects/{pid}/report/sections/{sec}/sentences")
+    async def add_sentence(request: Request, pid: str, sec: str, text: str = Form()) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        cited = [str(v) for v in form.getlist("evidence")]
+        service.add_sentence(user_of(request), pid, sec, text, cited)
+        return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
+
+    @app.post("/projects/{pid}/report/sections/{sec}/approve")
+    async def approve_section(request: Request, pid: str, sec: str) -> Response:
+        await check_csrf(request)
+        service.approve_section(user_of(request), pid, sec)
+        return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
+
+    @app.post("/projects/{pid}/gates/{gate}")
+    async def gate(request: Request, pid: str, gate: str) -> Response:
+        await check_csrf(request)
+        if gate not in ("review", "approval"):
+            raise HTTPException(404)
+        form = await request.form()
+        checklist = _checklist(form) if gate == "review" else None
+        service.pass_gate(user_of(request), pid, gate, checklist)  # type: ignore[arg-type]
+        flash(request, "검토를 승인했습니다" if gate == "review" else "최종 승인했습니다")
+        return back(pid, "#gates")
+
+    def _checklist(form: Any) -> dict[str, dict[str, str]] | None:
+        """점검표 칸(q.항목, n.항목)을 모은다. 점검표가 없는 요청이면 None."""
+        if not any(str(k).startswith("q.") or str(k).startswith("n.") for k in form):
+            return None
+        return {
+            item_id: {
+                "verdict": str(form.get(f"q.{item_id}") or ""),
+                "note": str(form.get(f"n.{item_id}") or ""),
+            }
+            for item_id in service.quality_checklist().ids
+        }
+
+    @app.post("/projects/{pid}/return")
+    async def return_project(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        service.return_to_evaluator(
+            user_of(request), pid, str(form.get("comment") or ""), _checklist(form)
+        )
+        flash(request, "평가자에게 반려했습니다. 검토·승인은 다시 해야 합니다")
+        return back(pid, "#gates")
+
+    @app.post("/projects/{pid}/issue")
+    async def issue(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        service.issue(user_of(request), pid)
+        flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
+        return back(pid, "#gates")
+
+    @app.get("/projects/{pid}/report.docx")
+    async def report_docx(request: Request, pid: str) -> Response:
+        data = service.report_docx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-report.docx"'},
+        )
+
+    @app.get("/projects/{pid}/report.hwpx")
+    async def report_hwpx(request: Request, pid: str) -> Response:
+        data = service.report_hwpx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/hwp+zip",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-report.hwpx"'},
+        )
+
+    @app.get("/projects/{pid}/model.xlsx")
+    async def model_xlsx(request: Request, pid: str) -> Response:
+        data = service.model_xlsx(user_of(request), pid)
+        return Response(
+            data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{pid}-model.xlsx"'},
+        )

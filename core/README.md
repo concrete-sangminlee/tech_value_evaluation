@@ -19,12 +19,12 @@
 | `graph` | 평가 그래프: 단계 상태, 순서 강제, 하위 단계 무효화, 게이트, 발행 후 잠금 | M6 |
 | `storage` | SQLAlchemy 저장소(운영 PostgreSQL, 개발 SQLite), DB 감사 로그(해시 체인, 다중 프로세스 잠금), 원문 파일 저장소(AES-256-GCM 봉투 암호화, crypto-shredding) | M6·M7 |
 | `auth` | 로컬 계정(scrypt), 역할 5종, 직무 분리 | M6 |
-| `service` | 프로젝트 생성 → 문서 → 분석 → 제안 결정 → 입력 확정 → 가치 산정 → 보고서·QA → 검토·승인 → 발행, 작업 큐 | M6 |
-| `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션, 보안 헤더, `/healthz` | M6·M7 |
+| `service/` | 프로젝트 생성 → 문서 → 분석 → 제안 결정 → 입력 확정 → 가치 산정 → 보고서·QA → 검토·승인 → 발행, 작업 큐. 업무별 층(`base` → `accounts` → `organization` → `projects` → `documents` → `analysis` → `jobs` → `valuation` → `reports` → `exports`)으로 나뉘고, 각 층은 아래 층만 부른다 | M6·G3 |
+| `web` | 서버 렌더링 워크벤치(폼만 사용, JS 없음) + JSON API, CSRF·세션, 보안 헤더, `/healthz`. `app`(앱 조립·미들웨어·오류 처리), `common`(공통 도우미), `routes/`(화면별 라우터: 인증·관리자·프로젝트·보고서·입력·자료·API) | M6·M7·G3 |
 | `institution` | 평가기관 정보·자격 (기술이전법 제35조, 벤처기업법 시행령 제4조 등), 현물출자 감정 간주 근거 | M9 |
 | `migrate`, `migrations/` | DB 스키마 마이그레이션 (Alembic, 시작 시 자동 적용) | C1 |
 | `logs` | 구조화 로그 (JSON, 요청 ID) | C1 |
-| `web/forms` | 평가 입력 화면: 섹션별 폼, 점수표(표 17·24·29·31), 기술구성표, 거래사례·시나리오, 근거 메모, 미리 계산. 저장해도 입력이 바뀌지 않는지 왕복 테스트 | C2 |
+| `web/form_spec`, `web/forms` | 평가 입력 화면 (정의와 폼 해석): 섹션별 폼, 점수표(표 17·24·29·31), 기술구성표, 거래사례·시나리오, 근거 메모, 미리 계산. 저장해도 입력이 바뀌지 않는지 왕복 테스트 | C2 |
 | `policy`, `sso`, `scanning` | 비밀번호 정책·2단계 인증(TOTP)·복구 코드, 기관 통합 로그인(OIDC), 백신 연동·개인정보 탐지 | C3 |
 | `livecheck`, `scenarios` | 실호출 점검(`tve-admin live-check`), 가상 평가 시나리오 3건(에이전트 eval 기준선), 사용량·비용 집계(`tve-admin usage`) | C4 |
 | `refpack` | 기준 데이터 팩(Ed25519 서명·해시 확인 설치), 기관 보유 기준표, 산정에 설치 표 반영 | C6 |
