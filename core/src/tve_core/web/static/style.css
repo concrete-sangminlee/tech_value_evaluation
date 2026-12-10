@@ -53,6 +53,8 @@ table.mini td { padding: 3px 4px; font-size: 12.5px; }
 table.sheet td, table.sheet th { padding: 4px 6px; }
 table.sheet th.score, table.sheet td.score { text-align: center; width: 64px; font-size: 12px; }
 table.sheet input.w { width: 56px; }
+table.compact td, table.compact th { padding: 4px 5px; font-size: 12.5px; }
+table.compact td.num, table.compact td.muted { white-space: nowrap; }
 fieldset.comp { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; }
 fieldset.comp > label { display: inline-block; margin-right: 12px; }
 h3 { font-size: 15px; margin: 16px 0 6px; }

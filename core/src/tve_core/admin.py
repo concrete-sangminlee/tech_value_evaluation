@@ -172,6 +172,31 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pilot_report(args: argparse.Namespace) -> int:
+    from datetime import date
+
+    from .pilot import to_csv, to_json
+
+    report = _service().pilot_report(
+        SYSTEM,
+        date.fromisoformat(args.since) if args.since else None,
+        date.fromisoformat(args.until) if args.until else None,
+        anonymous=args.anonymous,
+        audit_format=f"cli-{args.format}",
+    )
+    text_out = (
+        to_csv(report)
+        if args.format == "csv"
+        else json.dumps(to_json(report), ensure_ascii=False, indent=2)
+    )
+    if args.out:
+        Path(args.out).write_text(text_out, encoding="utf-8", newline="")
+        print(f"파일럿 지표 {len(report.projects)}건: {args.out}")
+    else:
+        sys.stdout.write(text_out.removeprefix("\ufeff") + ("" if args.format == "csv" else "\n"))
+    return 0
+
+
 def cmd_refpack(args: argparse.Namespace) -> int:
     from . import refpack
 
@@ -241,6 +266,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", default="1")
     p.add_argument("--publisher", default="발행자")
     p.set_defaults(func=cmd_refpack)
+    p = sub.add_parser("pilot-report", help="파일럿 지표 보고서 (CSV·JSON)")
+    p.add_argument("--since", help="시작일 YYYY-MM-DD (프로젝트 생성일, 한국 시각)")
+    p.add_argument("--until", help="종료일 YYYY-MM-DD")
+    p.add_argument("--format", choices=["json", "csv"], default="json")
+    p.add_argument("--anonymous", action="store_true", help="프로젝트 이름 빼기")
+    p.add_argument("--out", help="저장할 파일 (없으면 화면에 출력)")
+    p.set_defaults(func=cmd_pilot_report)
     p = sub.add_parser("usage", help="AI 사용량·비용 집계")
     p.add_argument("project", nargs="?")
     p.set_defaults(func=cmd_usage)

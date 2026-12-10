@@ -229,6 +229,41 @@
   {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>{% endif %}
 </section>
 
+<section class="card" id="time">
+  <h2>작업 시간 <span class="muted">파일럿 측정용 · 보고서에는 나오지 않습니다</span></h2>
+  <p>기록 합계 <strong>{{ fmt_minutes(time_log.total_minutes) }}</strong>{% if time_log.baseline_minutes %} · 기존 방식 예상 {{ fmt_minutes(time_log.baseline_minutes) }}{% if time_log.saving is not none %} · 절감 <strong>{{ '%.0f' % (time_log.saving * 100) }}%</strong>{% endif %}{% endif %}
+  {% if time_log.entries %} · 사람별 {% for who, m in time_log.by_person().items() %}<span class="chip">{{ who }} {{ fmt_minutes(m) }}</span> {% endfor %}{% endif %}</p>
+  {% if time_log.entries %}
+  <div style="overflow-x:auto"><table>
+    <tr><th>날짜</th><th>사람</th><th>작업</th><th class="num">시간</th><th>메모</th><th></th></tr>
+    {% for e in time_log.entries|sort(attribute='day', reverse=True) %}
+    <tr><td>{{ e.day }}</td><td>{{ e.by }}</td><td>{{ e.kind_label }}</td><td class="num">{{ fmt_minutes(e.minutes) }}</td><td>{{ e.note }}</td>
+      <td>{% if e.by == user.username %}<form class="inline" method="post" action="/projects/{{ project.id }}/time/{{ e.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">지우기</button></form>{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+  {% if user.username in members or user.has('reviewer') or user.has('approver') %}
+  <form method="post" action="/projects/{{ project.id }}/time">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="grid">
+      <label>날짜 <input type="date" name="day" value="{{ today }}" max="{{ today }}" required></label>
+      <label>작업 <select name="kind">{% for k, label in time_kinds.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></label>
+      <label>시간 <input type="number" name="hours" min="0" max="24" step="0.5" value="0"></label>
+      <label>분 <input type="number" name="minutes" min="0" max="59" step="5" value="0"></label>
+    </div>
+    <label>메모 (선택) <input type="text" name="note" maxlength="300"></label>
+    <button class="secondary">작업 시간 적기</button>
+  </form>
+  {% endif %}
+  {% if user.username in members and user.has('evaluator') %}
+  <form class="inline" method="post" action="/projects/{{ project.id }}/time/baseline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>기존 방식이었다면 걸렸을 시간 <input type="number" name="hours" min="0" step="0.5" value="{{ '%g' % (time_log.baseline_minutes / 60) if time_log.baseline_minutes else '' }}" style="width:100px;display:inline-block"> 시간</label>
+    <button class="secondary">저장</button> <span class="muted">비우고 저장하면 지웁니다. 기관 경험치로 한 번 적습니다.</span>
+  </form>
+  {% endif %}
+</section>
+
 {% if user.has('admin') %}
 <section class="card" id="delete">
   <h2>데이터 삭제 (관리자)</h2>

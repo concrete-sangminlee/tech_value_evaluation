@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}운영 준비 점검{% endblock %}
+{% block content %}
+{% set status_label = {'ok': '갖춤', 'missing': '부족', 'optional': '선택'} %}
+{% set status_class = {'ok': 's-done', 'missing': 's-stale', 'optional': ''} %}
+<h1>운영 준비 점검</h1>
+<section class="card">
+  {% if missing %}
+  <p class="issue-error">부족한 항목이 {{ missing }}개 있습니다. 파일럿·운영을 시작하기 전에 채우세요.</p>
+  {% else %}
+  <p><strong>필수 항목을 모두 갖췄습니다.</strong> "선택" 항목은 기관 사정에 따라 정합니다.</p>
+  {% endif %}
+  <p class="muted">이 화면은 열 때마다 다시 점검합니다. 서버 설정(키·쿠키·DB)은 <code>tve-admin check</code>와 같은 기준입니다.</p>
+</section>
+{% for group, items in groups.items() %}
+<section class="card">
+  <h2>{{ group }}</h2>
+  <table>
+    <tr><th>항목</th><th>상태</th><th>내용</th><th></th></tr>
+    {% for i in items %}
+    <tr><td style="white-space:nowrap">{{ i.label }}</td><td style="white-space:nowrap"><span class="chip {{ status_class[i.status] }}">{{ status_label[i.status] }}</span></td><td class="muted">{{ i.detail }}</td>
+      <td style="white-space:nowrap">{% if i.link and i.status != 'ok' %}<a href="{{ i.link }}">설정하러 가기</a>{% elif i.link %}<a href="{{ i.link }}">보기</a>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endfor %}
+{% endblock %}

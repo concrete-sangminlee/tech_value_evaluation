@@ -426,16 +426,18 @@ def _report_no(row: ProjectRow, issued_at: datetime) -> str:
 def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> ReportDraft:
     """보고서를 다시 만들 때 평가자가 쓰거나 고친 문장을 잃지 않는다.
 
-    평가자 손을 탄 섹션(직접 쓴 문장 또는 고친 문장이 있음)은 이전 문장을 그대로 쓴다. 숫자는
+    평가자 손을 탄 섹션(직접 쓴 문장·고친 문장·지운 문장이 있음)은 이전 문장을 그대로 쓴다. 숫자는
     자리표시자라서 새 산정 결과로 다시 채워진다. 표는 새로 만든 것을 쓴다. 승인 표시는 같은
     산정 결과로 다시 만들 때만 유지한다 (숫자가 바뀌면 다시 확인해야 한다).
     """
     before = {sec.id: sec for sec in old.sections}
+    removed_in = {r.section_id for r in old.removed}
     sections = []
     for sec in new.sections:
         prev = before.get(sec.id)
-        touched = prev is not None and any(
-            x.origin == "evaluator" or x.previous for x in prev.sentences
+        touched = prev is not None and (
+            sec.id in removed_in
+            or any(x.origin == "evaluator" or x.previous for x in prev.sentences)
         )
         update: dict[str, Any] = {}
         if touched:
@@ -444,7 +446,8 @@ def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> 
         if prev is not None and keep_approvals and prev.approved:
             update["approved"] = True
         sections.append(sec.model_copy(update=update) if update else sec)
-    return new.model_copy(update={"sections": sections})
+    removed = [r.model_copy() for r in old.removed]
+    return new.model_copy(update={"sections": sections, "removed": removed})
 
 
 def _report_sha(draft: ReportDraft) -> str:

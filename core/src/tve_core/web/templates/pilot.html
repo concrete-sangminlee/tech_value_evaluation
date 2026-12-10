@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}파일럿 지표{% endblock %}
+{% block content %}
+{% macro pct(v) %}{% if v is none %}-{% else %}{{ '%.0f' % (v * 100) }}%{% endif %}{% endmacro %}
+<h1>파일럿 지표</h1>
+<section class="card">
+  <p class="muted">파일럿 제안서 §4 성공 기준을 이 설치의 기록으로 계산합니다. 기간은 프로젝트 생성일(한국 시각) 기준이고, 보안 기록은 그 기간에 생긴 것을 셉니다. 계산 방법은 아래 "지표 계산"에 적었습니다.</p>
+  <form method="get" action="/admin/pilot">
+    <div class="grid">
+      <label>시작일 <input type="date" name="since" value="{{ report.since or '' }}"></label>
+      <label>종료일 <input type="date" name="until" value="{{ report.until or '' }}"></label>
+    </div>
+    <label><input type="checkbox" name="anonymous" value="1" {% if report.anonymous %}checked{% endif %} style="width:auto"> 프로젝트 이름 빼기 (기관 밖에 낼 때)</label>
+    <button>보기</button>
+    · <a href="/admin/pilot.csv{% if query %}?{{ query }}{% endif %}">CSV 내려받기</a>
+  </form>
+</section>
+
+<section class="card" id="summary">
+  <h2>합계 <span class="muted">프로젝트 {{ summary.projects }}건 · 발행 {{ summary.issued }}건</span></h2>
+  <table>
+    <tr><th>성공 기준</th><th>값</th><th>설명</th></tr>
+    <tr><td>작업 시간 절감률</td><td class="num"><strong>{{ pct(summary.saving) }}</strong></td><td class="muted">작업 시간 기록과 기존 방식 예상 시간을 모두 적은 {{ summary.compared_projects }}건: 1 − 기록 합계 ÷ 기존 방식 합계</td></tr>
+    <tr><td>작업 시간 기록</td><td class="num">{{ fmt_minutes(summary.logged_minutes) }}</td><td class="muted">{{ summary.logged_projects }}건에 기록 있음</td></tr>
+    <tr><td>감사 추정 작업 시간 (하한)</td><td class="num">{{ fmt_minutes(summary.audit_minutes) }}</td><td class="muted">같은 사람의 기록이 30분 안에 이어진 구간의 합. 읽기만 한 시간은 빠집니다</td></tr>
+    <tr><td>생성→발행 (중앙값)</td><td class="num">{{ summary.lead_days_median if summary.lead_days_median is not none else '-' }}일</td><td class="muted">발행한 건만</td></tr>
+    <tr><td>초안 문장 그대로 둔 비율</td><td class="num"><strong>{{ pct(summary.usage.rate(summary.usage.kept)) }}</strong></td><td class="muted">초안 문장 {{ summary.usage.drafted }}개 중 그대로 {{ summary.usage.kept }} · 고침 {{ summary.usage.edited }} · 지움 {{ summary.usage.removed }} (평가자 추가 {{ summary.usage.added }}개)</td></tr>
+    <tr><td>초안 문장 지운 비율</td><td class="num">{{ pct(summary.usage.rate(summary.usage.removed)) }}</td><td class="muted">필수 문구·양식 문구는 세지 않습니다</td></tr>
+    <tr><td>인용 검증 통과율</td><td class="num"><strong>{{ pct(summary.evidence_rate) }}</strong></td><td class="muted">문서 근거 {{ summary.evidence_checked }}개 중 {{ summary.evidence_passed }}개 통과 · 숫자 불일치 {{ summary.evidence_number_mismatch }}개</td></tr>
+    <tr><td>반려</td><td class="num">{{ summary.returns }}회</td><td class="muted">검토자·승인자가 평가자에게 되돌린 횟수</td></tr>
+    <tr><td>AI 사용</td><td class="num">{{ summary.llm_calls }}회</td><td class="muted">{% if summary.llm_cost_usd %}약 ${{ '%.2f' % summary.llm_cost_usd }} (가격 설정이 있는 호출만){% else %}비용은 LLM 설정에 가격이 있을 때만 계산합니다{% endif %}</td></tr>
+  </table>
+</section>
+
+<section class="card" id="security">
+  <h2>보안 기록 <span class="muted">기관 전체, 기간 안</span></h2>
+  <p>{% for label, n in report.security.items() %}<span class="chip {{ 's-stale' if n else 's-done' }}">{{ label }} {{ n }}</span> {% endfor %}</p>
+  <p class="muted">자세한 내용은 <a href="/audit">감사 기록</a>에서 봅니다. 차단 기록은 정책이 동작했다는 뜻이고, 보안 담당자가 사유를 확인합니다.</p>
+</section>
+
+<section class="card" id="projects">
+  <h2>프로젝트별</h2>
+  {% if rows %}
+  <div style="overflow-x:auto"><table class="compact">
+    <tr><th>프로젝트</th>{% for key, label in stages %}<th>{{ label }}</th>{% endfor %}<th class="num">생성→발행</th><th class="num">반려</th><th class="num">작업 기록</th><th class="num">기존 방식</th><th class="num">절감</th><th class="num">감사 추정</th><th class="num">초안 그대로/고침/지움</th><th class="num">인용 통과</th><th class="num">QA 오류·경고</th></tr>
+    {% for p, r in rows %}
+    <tr>
+      <td><a href="/projects/{{ p.id }}">{{ p.id }}</a>{% if not report.anonymous %}<br><span class="muted">{{ p.name }}</span>{% endif %}{% if p.revision > 1 %} <span class="chip">{{ p.revision }}판</span>{% endif %}</td>
+      {% for key, label in stages %}<td class="muted">{% if p.stages[key] %}{{ p.stages[key].astimezone(kst).strftime('%m-%d %H:%M') }}{% else %}-{% endif %}</td>{% endfor %}
+      <td class="num">{{ '%.1f일' % p.lead_days if p.lead_days is not none else '-' }}</td>
+      <td class="num">{{ p.returns }}</td>
+      <td class="num">{{ fmt_minutes(p.time.total_minutes) if p.time.entries else '-' }}</td>
+      <td class="num">{{ fmt_minutes(p.time.baseline_minutes) }}</td>
+      <td class="num">{{ pct(p.time.saving) }}</td>
+      <td class="num">{{ fmt_minutes(p.audit_total) }}</td>
+      <td class="num">{{ p.usage.kept }}/{{ p.usage.edited }}/{{ p.usage.removed }}</td>
+      <td class="num">{{ p.evidence.passed }}/{{ p.evidence.checked }}</td>
+      <td class="num">{{ p.qa_errors if p.qa_errors is not none else '-' }}·{{ p.qa_warnings if p.qa_warnings is not none else '-' }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">기간 안에 만든 프로젝트가 없습니다.</p>{% endif %}
+</section>
+
+<section class="card" id="method">
+  <h2>지표 계산</h2>
+  <ul>
+    <li><strong>단계 시각</strong>: 감사 기록에서 그 단계에 처음 도달한 시각 (한국 시각). 반려 뒤 다시 통과해도 처음 시각을 씁니다.</li>
+    <li><strong>작업 시간 기록</strong>: 참여자가 프로젝트 화면 "작업 시간"에 적은 시간. <strong>기존 방식</strong>은 평가자가 적은 예상 시간(기관 경험치)입니다.</li>
+    <li><strong>감사 추정</strong>: 사람별로 감사 기록을 시각순으로 놓고, 30분 안에 이어진 간격만 더합니다. 화면을 읽기만 한 시간은 기록이 없으므로 실제보다 작습니다.</li>
+    <li><strong>초안 활용도</strong>: 최신 보고서 초안에서 AI·분석 결과가 쓴 문장을 셉니다. 고친 문장은 처음 출처로 셉니다.</li>
+    <li><strong>인용 검증</strong>: 문서 근거 중 원문 대조를 한 것. 공백·문장부호 차이와 숫자가 모두 같은 근소한 차이는 통과입니다.</li>
+    <li>목표값(예: 작업 시간 30% 감소)은 파일럿 착수 회의에서 기관과 정합니다. 자세한 설명: 저장소 <code>docs/ops/pilot-metrics.md</code>.</li>
+  </ul>
+</section>
+{% endblock %}
