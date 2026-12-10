@@ -140,7 +140,7 @@ flowchart LR
 
 ### M10+. 고도화 (수요 순서로)
 
-Phase B(M2~M9) 이후 계획은 [PHASE_C.md](PHASE_C.md)로 구체화했다 (C1~C9). Phase D(D1~D4)는 [PHASE_D.md](PHASE_D.md), 실무 투입 품질 시정은 [PHASE_E.md](PHASE_E.md), 보고서 기재 기준과 내부 품질관리는 [PHASE_F.md](PHASE_F.md), 기관 맞춤(기본 문구·점검표)과 저장소 정비는 [PHASE_G.md](PHASE_G.md)에 있다. 단계별 변경 내역은 [CHANGELOG.md](../CHANGELOG.md). 아래는 Phase C 항목 중 원문·요구사항이 확인된 것:
+Phase B(M2~M9) 이후 계획은 [PHASE_C.md](PHASE_C.md)로 구체화했다 (C1~C9). Phase D(D1~D4)는 [PHASE_D.md](PHASE_D.md), 실무 투입 품질 시정은 [PHASE_E.md](PHASE_E.md), 보고서 기재 기준과 내부 품질관리는 [PHASE_F.md](PHASE_F.md), 기관 맞춤(기본 문구·점검표)과 저장소 정비는 [PHASE_G.md](PHASE_G.md), 파일럿 준비와 성과 측정은 [PHASE_H.md](PHASE_H.md)에 있다. 단계별 변경 내역은 [CHANGELOG.md](../CHANGELOG.md). 아래는 Phase C 항목 중 원문·요구사항이 확인된 것:
 
 - 엔진: 경제적 수명 모델 Ⅰ·사업화 준비기간 (완료, C7), 로열티공제법 모델 Ⅱ (완료, D1), 업종 평균 기반 자본적지출 (완료, E4)
 - 보안: SSO·MFA, 의존성 취약점·비밀 검사·SBOM, 백신 연동, 키 교체 (완료, C3·E1). KMS 연동은 기관 환경에 맞춰 남음 ([보안 설계서](security/design.md) §4)

@@ -45,6 +45,10 @@
         {{ picker(x.evidence_ids) }}
         <button class="secondary">저장 (평가자 문장으로 전환)</button>
       </form>
+      <form method="post" action="/projects/{{ project.id }}/report/sentences/{{ x.id }}/remove">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="secondary">이 문장 지우기</button> <span class="muted">보고서에서 빠지고 지운 문장 기록에 남습니다</span>
+      </form>
     </details>
     {% endif %}
   </div>
@@ -73,4 +77,15 @@
   {% endif %}
 </section>
 {% endfor %}
+{% if draft.removed %}
+<section class="card" id="removed">
+  <h2>지운 문장 <span class="muted">{{ draft.removed|length }}개 · 보고서에는 나오지 않습니다</span></h2>
+  <table>
+    <tr><th>섹션</th><th>문장</th><th>처음 출처</th><th>지운 사람</th><th>시각</th></tr>
+    {% for r in draft.removed %}
+    <tr><td>{{ titles.get(r.section_id, r.section_id) }}</td><td>{{ render(r.text) }}</td><td>{{ origin_label.get(r.source, r.source) }}{% if r.edited %} · 고친 뒤{% endif %}</td><td>{{ r.by }}</td><td>{{ r.at.strftime('%Y-%m-%d %H:%M') }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 {% endblock %}

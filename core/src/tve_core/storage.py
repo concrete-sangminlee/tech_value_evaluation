@@ -148,6 +148,9 @@ class ProjectRow(Base):
     quality_review: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True
     )  # 검토자의 내부 품질관리 점검표 (실무가이드 <표 8>)
+    time_log: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )  # 작업 시간 기록과 기존 방식 예상 시간 (파일럿 측정, 보고서에는 나오지 않음)
 
 
 class DocumentRow(Base):

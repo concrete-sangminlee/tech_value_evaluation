@@ -28,6 +28,31 @@ class Sentence(BaseModel):
         default_factory=list,
         description="고치기 전 문장 (오래된 것부터, 보고서에는 나오지 않음). 무엇을 바꿨는지 추적",
     )
+    first_origin: Origin | None = Field(
+        default=None,
+        description="처음 출처 (평가자가 고치면 origin이 evaluator로 바뀌므로 따로 남긴다)",
+    )
+
+    @property
+    def source(self) -> Origin:
+        """처음 출처. 예전 초안에서 고친 문장(이력 있음)은 초안 문장으로 본다."""
+        if self.first_origin is not None:
+            return self.first_origin
+        if self.origin == "evaluator" and self.previous:
+            return "ai"
+        return self.origin
+
+
+class RemovedSentence(BaseModel):
+    """평가자가 지운 문장. 보고서에는 나오지 않고 초안 활용도 측정과 추적에 쓴다."""
+
+    id: str
+    section_id: str
+    text: str
+    source: Origin
+    edited: bool = False
+    by: str
+    at: datetime
 
 
 class TableBlock(BaseModel):
@@ -73,6 +98,9 @@ class ReportDraft(BaseModel):
     report_no: str | None = Field(default=None, description="발행 때 매기는 보고서 번호")
     issued_at: datetime | None = None
     signatures: list[Signature] = Field(default_factory=list, description="발행 때 확정")
+    removed: list[RemovedSentence] = Field(
+        default_factory=list, description="평가자가 지운 문장 (보고서에는 나오지 않음)"
+    )
 
     def section(self, section_id: str) -> SectionDraft:
         for s in self.sections:

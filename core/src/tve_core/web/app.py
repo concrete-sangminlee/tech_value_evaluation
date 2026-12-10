@@ -39,7 +39,7 @@ from .common import (
     _escape,
     log,
 )
-from .routes import admin, api, auth, documents, inputs, projects, report
+from .routes import admin, api, auth, documents, inputs, pilot, projects, report
 
 
 def create_app(service: ProjectService | None = None) -> FastAPI:
@@ -293,5 +293,6 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
     report.register(app, ui)
     inputs.register(app, ui)
     documents.register(app, ui)
+    pilot.register(app, ui)
     api.register(app, ui)
     return app

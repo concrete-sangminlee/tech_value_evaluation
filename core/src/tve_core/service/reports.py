@@ -19,7 +19,7 @@ from ..graph import GraphLockedError, NodeStatus
 from ..quality import ItemResult, QualityReview, parse_checklist, problems_for_pass
 from ..reports import ReportDraft, ReportSpec, Sentence, build_report, check_report
 from ..reports.builder import apply_engagement
-from ..reports.models import Signature, strip_control
+from ..reports.models import RemovedSentence, Signature, strip_control
 from ..reports.qa import QaReport, Severity
 from ..storage import ProjectRow, ReportRow, UserRow, now
 from ._common import (
@@ -241,7 +241,7 @@ class ReportsLayer(ValuationLayer):
         """문장을 고친다. evidence_ids를 주면 근거도 그 목록으로 바꾼다 (None이면 그대로)."""
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
-        rid, draft, _ = self._require_report(user, pid)
+        rid, draft, _ = self._require_report(user, pid, write=True)
         known = self.evidence(user, pid) if evidence_ids is not None else {}
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
@@ -257,6 +257,8 @@ class ReportsLayer(ValuationLayer):
                 before = sentence.text
                 if before != text:
                     sentence.previous = [*sentence.previous, before][-MAX_SENTENCE_HISTORY:]
+                if sentence.first_origin is None:
+                    sentence.first_origin = sentence.source
                 sentence.text = text
                 sentence.origin = "evaluator"
                 section.approved = False
@@ -285,7 +287,7 @@ class ReportsLayer(ValuationLayer):
     ) -> QaReport:
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
-        rid, draft, _ = self._require_report(user, pid)
+        rid, draft, _ = self._require_report(user, pid, write=True)
         section = draft.section(section_id)
         known = self.evidence(user, pid)
         cited = [e for e in (evidence_ids or []) if e in known]
@@ -300,19 +302,59 @@ class ReportsLayer(ValuationLayer):
         self.audit.append(user.actor, "report.add_sentence", pid, {"section": section_id})
         return self._save_report(user, pid, rid, draft)
 
+    def remove_sentence(self, user: User, pid: str, sentence_id: str) -> QaReport:
+        """초안 문장을 지운다. 보고서에는 빠지고 지운 기록(``draft.removed``)에 남는다."""
+        require(user, Role.EVALUATOR)
+        rid, draft, _ = self._require_report(user, pid, write=True)
+        for section in draft.sections:
+            for sentence in section.sentences:
+                if sentence.id != sentence_id:
+                    continue
+                if sentence.clause or sentence.origin == "template":
+                    raise StateError("필수 문구·양식 문구는 지울 수 없습니다")
+                section.sentences.remove(sentence)
+                section.approved = False
+                draft.removed.append(
+                    RemovedSentence(
+                        id=sentence.id,
+                        section_id=section.id,
+                        text=sentence.text,
+                        source=sentence.source,
+                        edited=bool(sentence.previous),
+                        by=user.username,
+                        at=now(),
+                    )
+                )
+                self.audit.append(
+                    user.actor,
+                    "report.remove_sentence",
+                    pid,
+                    {
+                        "sentence_id": sentence_id,
+                        "section": section.id,
+                        "source": sentence.source,
+                        "text_sha256": hashlib.sha256(sentence.text.encode()).hexdigest(),
+                    },
+                )
+                return self._save_report(user, pid, rid, draft)
+        raise NotFoundError(f"문장을 찾을 수 없습니다: {sentence_id}")
+
     def approve_section(self, user: User, pid: str, section_id: str) -> QaReport:
         require(user, Role.EVALUATOR)
-        rid, draft, _ = self._require_report(user, pid)
+        rid, draft, _ = self._require_report(user, pid, write=True)
         draft.section(section_id).approved = True
         self.audit.append(user.actor, "report.approve_section", pid, {"section": section_id})
         return self._save_report(user, pid, rid, draft)
 
-    def _require_report(self, user: User, pid: str) -> tuple[int, ReportDraft, QaReport]:
+    def _require_report(
+        self, user: User, pid: str, *, write: bool = False
+    ) -> tuple[int, ReportDraft, QaReport]:
+        """최신 초안. ``write``면 편집 권한(참여자)을 먼저 확인한다: 감사 기록보다 앞서야 한다."""
         rep = self.latest_report(user, pid)
         if rep is None:
             raise StateError("보고서 초안이 없습니다")
         with self.db.session() as s:
-            if self._graph(self._row(s, user, pid)).locked:
+            if self._graph(self._row(s, user, pid, write=write)).locked:
                 raise StateError("발행된 보고서는 바꿀 수 없습니다")
         return rep
 

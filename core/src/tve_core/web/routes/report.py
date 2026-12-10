@@ -70,6 +70,13 @@ def register(app: FastAPI, ui: Ui) -> None:
         service.edit_sentence(user_of(request), pid, sid, text, cited)
         return RedirectResponse(f"/projects/{pid}/report#{sid}", status_code=303)
 
+    @app.post("/projects/{pid}/report/sentences/{sid}/remove")
+    async def remove_sentence(request: Request, pid: str, sid: str) -> Response:
+        await check_csrf(request)
+        service.remove_sentence(user_of(request), pid, sid)
+        flash(request, "문장을 지웠습니다. 지운 문장은 아래 '지운 문장'에 남습니다")
+        return RedirectResponse(f"/projects/{pid}/report#removed", status_code=303)
+
     @app.post("/projects/{pid}/report/sections/{sec}/sentences")
     async def add_sentence(request: Request, pid: str, sec: str, text: str = Form()) -> Response:
         await check_csrf(request)

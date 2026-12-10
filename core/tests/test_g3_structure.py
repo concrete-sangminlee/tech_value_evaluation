@@ -19,6 +19,7 @@ LAYERS = [
     "valuation",
     "reports",
     "exports",
+    "metrics",
 ]
 SERVICE_DIR = Path(service_pkg.__file__).parent
 WEB_DIR = Path(web_pkg.__file__).parent

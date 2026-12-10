@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date
+from datetime import date, datetime
 from importlib import resources
 from typing import Any
 
@@ -19,6 +19,7 @@ import yaml
 
 from .auth import Role
 from .institution import InstitutionProfile, Qualification
+from .pilot import KST
 from .service import ProjectService, Settings
 
 DEMO_PASSWORD = "demo-password-1"
@@ -128,6 +129,11 @@ def seed(service: ProjectService) -> str:
     service.confirm_parameters(evaluator, pid)
     service.run_valuation(evaluator, pid)
     service.build_report(evaluator, pid)
+    # 파일럿 측정 예시 (H2): 작업 시간과 기존 방식 예상 시간 (가상 값)
+    today = datetime.now(KST).date()
+    service.add_time(evaluator, pid, today, 50, "documents", "제출 자료 확인 (시연용)")
+    service.add_time(evaluator, pid, today, 40, "inputs", "재무 수치·가정 입력 (시연용)")
+    service.set_time_baseline(evaluator, pid, 6)
     return pid
 
 

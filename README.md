@@ -2,7 +2,7 @@
 
 지정 평가기관의 평가자가 **공식 기술가치평가 보고서**를 빠르고 방어 가능하게 만들도록 돕는 AI 워크벤치입니다. 자료 수집 → 기술성·시장성·사업성 분석 → 가치 산정 → 보고서 작성 → 검토를 지원합니다.
 
-> 현재 단계: **Phase G 완료** (기관 맞춤과 저장소 정비, [계획·진행 기록](docs/PHASE_G.md), [변경 내역](CHANGELOG.md)). IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서(DOCX·HWPX)·수식 보존 엑셀까지 처리하고, 기술요소법·로열티공제법(모델 Ⅰ·Ⅱ)·rNPV·원가접근법과 복수 방법 결론을 지원한다. 보고서는 운영지침 제71조의 필수 기재사항(의뢰자·평가범위·가치 기준·방법 선택 사유·제한조건·평가자 적격성·기관장 서명란)을 담고, 기관이 기본 문구와 품질관리 점검표를 자기 기준으로 바꿔 쓸 수 있다. 또한 검토·반려·승인·발행·개정 결재 흐름, 자료 구절 근거 등록, 감사자 화면을 갖췄다. 세 목적 전체 흐름을 브라우저 E2E로 CI에서 확인한다. 다음 단계는 실제 API 키 검증, 도메인 자문 검토, 파일럿 기관 적용
+> 현재 단계: **Phase H 완료** (파일럿 준비와 성과 측정, [계획·진행 기록](docs/PHASE_H.md), [변경 내역](CHANGELOG.md)). IP 담보·기술이전·현물출자 평가를 자료 업로드부터 보고서(DOCX·HWPX)·수식 보존 엑셀까지 처리하고, 기술요소법·로열티공제법(모델 Ⅰ·Ⅱ)·rNPV·원가접근법과 복수 방법 결론을 지원한다. 보고서는 운영지침 제71조의 필수 기재사항(의뢰자·평가범위·가치 기준·방법 선택 사유·제한조건·평가자 적격성·기관장 서명란)을 담고, 기관이 기본 문구와 품질관리 점검표를 자기 기준으로 바꿔 쓸 수 있다. 파일럿 성공 기준(작업 시간 절감, 초안 활용도, 인용 검증 통과율, 보안 기록)을 관리자 화면과 명령줄에서 바로 뽑고, 운영 준비 점검 화면으로 빠진 기관 설정을 찾는다. 또한 검토·반려·승인·발행·개정 결재 흐름, 자료 구절 근거 등록, 감사자 화면을 갖췄다. 세 목적 전체 흐름을 브라우저 E2E로 CI에서 확인한다. 다음 단계는 실제 API 키 검증, 도메인 자문 검토, 파일럿 기관 적용
 > 평가 목적 지원 순서: IP 담보 → 기술이전 → 현물출자
 
 ## 구성
@@ -33,6 +33,7 @@
 | [docs/PHASE_E.md](docs/PHASE_E.md) | Phase E 실무 투입 품질 (보안 시정·계산 정확성·사용 흐름) |
 | [docs/PHASE_F.md](docs/PHASE_F.md) | Phase F 보고서 기재 기준(운영지침 제71조)과 내부 품질관리 점검표 |
 | [docs/PHASE_G.md](docs/PHASE_G.md) | Phase G 기관 맞춤(기본 문구·점검표)과 저장소 정비 |
+| [docs/PHASE_H.md](docs/PHASE_H.md) | Phase H 파일럿 준비와 성과 측정 (초안 문장 삭제·작업 시간·지표·준비 점검) |
 | [CHANGELOG.md](CHANGELOG.md) | 단계별 변경 내역과 PR 번호 |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
 | [docs/architecture/security.md](docs/architecture/security.md) | 보안 아키텍처 |
@@ -44,5 +45,6 @@
 | [docs/discovery/interview-guide.md](docs/discovery/interview-guide.md) | 고객 인터뷰 가이드 |
 | [docs/security/design.md](docs/security/design.md) | 보안 설계서 (구현 현황), [점검표 응답](docs/security/checklist-answers.md) |
 | [docs/ops/deployment.md](docs/ops/deployment.md) | 설치 안내, [운영 런북](docs/ops/runbook.md) |
+| [docs/ops/pilot-metrics.md](docs/ops/pilot-metrics.md) | 파일럿 지표 정의와 읽는 법 |
 | [docs/business/pilot-proposal.md](docs/business/pilot-proposal.md) | 파일럿 제안서, [자문 모집](docs/business/advisor-outreach.md) |
 | [docs/decisions/](docs/decisions/) | 의사결정 기록 (ADR-0001 ~ 0006) |

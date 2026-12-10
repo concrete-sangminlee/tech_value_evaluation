@@ -1,0 +1,361 @@
+"""파일럿 측정: 작업 시간 기록(H2), 파일럿 지표 보고서(H3), 운영 준비 점검(H4)."""
+
+from __future__ import annotations
+
+import secrets
+from collections import defaultdict
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from ..audit import AuditEvent
+from ..auth import AuthorizationError, Role, User, require
+from ..evidence.models import Evidence
+from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
+from ..quality import DEFAULT_CHECKLIST
+from ..reports import ReportDraft
+from ..reports.models import strip_control
+from ..storage import ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow, now
+from ..timelog import (
+    KINDS,
+    MAX_BASELINE_HOURS,
+    MAX_ENTRIES,
+    MAX_MINUTES,
+    MAX_NOTE,
+    TimeEntry,
+    TimeLog,
+)
+from ._common import NotFoundError, StateError, _utc
+from .exports import ExportsLayer
+
+
+class ReadinessItem(BaseModel):
+    group: str
+    label: str
+    status: Literal["ok", "missing", "optional"]
+    detail: str = ""
+    link: str = ""
+
+
+class MetricsLayer(ExportsLayer):
+    # ---- H2 작업 시간 기록 ----
+
+    def time_log(self, user: User, pid: str) -> TimeLog:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            return TimeLog.model_validate(row.time_log or {})
+
+    def _time_writer(self, row: ProjectRow, user: User) -> None:
+        """참여자, 또는 검토·승인 역할이 작업 시간을 적는다 (감사·관리 역할만으로는 안 된다)."""
+        member = user.username in (row.members or [])
+        if not (member or user.has(Role.REVIEWER) or user.has(Role.APPROVER)):
+            raise AuthorizationError("참여자·검토자·승인자만 작업 시간을 적을 수 있습니다")
+
+    def add_time(
+        self, user: User, pid: str, day: date, minutes: int, kind: str, note: str = ""
+    ) -> TimeEntry:
+        if day > now().astimezone(KST).date():
+            raise ValueError("앞으로의 날짜에는 작업 시간을 적을 수 없습니다")
+        if kind not in KINDS:
+            raise ValueError(f"작업 종류를 고르세요: {', '.join(KINDS.values())}")
+        if not 1 <= minutes <= MAX_MINUTES:
+            raise ValueError("작업 시간은 1분에서 24시간 사이로 적으세요")
+        note = strip_control(note).strip()
+        if len(note) > MAX_NOTE:
+            raise ValueError(f"메모는 {MAX_NOTE}자까지 적을 수 있습니다")
+        entry = TimeEntry(
+            id=f"t{secrets.token_hex(4)}",
+            day=day,
+            minutes=minutes,
+            kind=kind,
+            note=note,
+            by=user.username,
+            logged_at=now(),
+        )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            self._time_writer(row, user)
+            log = TimeLog.model_validate(row.time_log or {})
+            if len(log.entries) >= MAX_ENTRIES:
+                raise StateError(f"작업 시간 기록은 {MAX_ENTRIES}개까지 적을 수 있습니다")
+            log.entries.append(entry)
+            row.time_log = log.model_dump(mode="json")
+        self.audit.append(
+            user.actor,
+            "time.log",
+            pid,
+            {"entry_id": entry.id, "minutes": minutes, "kind": kind, "day": day.isoformat()},
+        )
+        return entry
+
+    def remove_time(self, user: User, pid: str, entry_id: str) -> None:
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            log = TimeLog.model_validate(row.time_log or {})
+            entry = next((e for e in log.entries if e.id == entry_id), None)
+            if entry is None:
+                raise NotFoundError(f"작업 시간 기록을 찾을 수 없습니다: {entry_id}")
+            if entry.by != user.username:
+                raise AuthorizationError("자기가 적은 작업 시간만 지울 수 있습니다")
+            log.entries.remove(entry)
+            row.time_log = log.model_dump(mode="json")
+        self.audit.append(
+            user.actor, "time.remove", pid, {"entry_id": entry_id, "minutes": entry.minutes}
+        )
+
+    def set_time_baseline(self, user: User, pid: str, hours: float | None) -> None:
+        """기존 방식이었다면 걸렸을 시간 (참여 평가자, 시간 단위). None이면 지운다."""
+        require(user, Role.EVALUATOR)
+        if hours is not None and not 0 < hours <= MAX_BASELINE_HOURS:
+            raise ValueError(
+                f"기존 방식 예상 시간은 0보다 크고 {MAX_BASELINE_HOURS}시간 이하로 적으세요"
+            )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            log = TimeLog.model_validate(row.time_log or {})
+            log.baseline_minutes = round(hours * 60) if hours is not None else None
+            log.baseline_by = user.username if hours is not None else None
+            log.baseline_at = now() if hours is not None else None
+            row.time_log = log.model_dump(mode="json")
+        self.audit.append(user.actor, "time.baseline", pid, {"minutes": log.baseline_minutes})
+
+    # ---- H3 파일럿 지표 보고서 ----
+
+    def pilot_report(
+        self,
+        user: User,
+        since: date | None = None,
+        until: date | None = None,
+        *,
+        anonymous: bool = False,
+        audit_format: str = "html",
+    ) -> PilotReport:
+        """기간 안의 프로젝트 지표와 기관 전체 보안 기록 (관리자·감사자).
+
+        기간은 프로젝트 생성일(한국 시각)로 고른다. 보안 기록은 그 기간에 생긴 것.
+        """
+        if not (user.has(Role.ADMIN) or user.has(Role.AUDITOR)):
+            raise AuthorizationError("관리자·감사자만 파일럿 지표를 볼 수 있습니다")
+        if since and until and since > until:
+            raise ValueError("시작일이 종료일보다 늦습니다")
+
+        def in_period(at: datetime) -> bool:
+            d = at.astimezone(KST).date()
+            return (since is None or d >= since) and (until is None or d <= until)
+
+        events = self.audit.query()
+        by_subject: dict[str, list[AuditEvent]] = defaultdict(list)
+        security = {label: 0 for label in SECURITY_ACTIONS.values()}
+        for e in events:
+            if e.subject:
+                by_subject[e.subject].append(e)
+            if e.action in SECURITY_ACTIONS and in_period(e.at):
+                security[SECURITY_ACTIONS[e.action]] += 1
+        projects = []
+        with self.db.session() as s:
+            rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at)))
+            runs = dict(
+                s.execute(
+                    select(ValuationRow.project_id, func.count()).group_by(ValuationRow.project_id)
+                ).all()
+            )
+            for row in rows:
+                if not in_period(_utc(row.created_at)):
+                    continue
+                rep = s.scalars(
+                    select(ReportRow)
+                    .where(ReportRow.project_id == row.id)
+                    .order_by(ReportRow.id.desc())
+                ).first()
+                evidence = [
+                    Evidence.model_validate(r.data)
+                    for r in s.scalars(
+                        select(RecordRow).where(
+                            RecordRow.project_id == row.id, RecordRow.kind == "evidence"
+                        )
+                    )
+                ]
+                projects.append(
+                    project_metrics(
+                        project={
+                            "id": row.id,
+                            "name": row.name,
+                            "purpose": row.purpose,
+                            "revision": row.revision,
+                            "created_by": row.created_by,
+                            "quality_review": row.quality_review,
+                        },
+                        events=by_subject.get(row.id, []),
+                        draft=ReportDraft.model_validate(rep.draft) if rep else None,
+                        qa=rep.qa if rep else None,
+                        evidence=evidence,
+                        valuation_runs=int(runs.get(row.id, 0)),
+                        time=TimeLog.model_validate(row.time_log or {}),
+                    )
+                )
+        self.audit.append(
+            user.actor,
+            "pilot.report",
+            None,
+            {
+                "since": since.isoformat() if since else None,
+                "until": until.isoformat() if until else None,
+                "format": audit_format,
+                "projects": len(projects),
+                "anonymous": anonymous,
+            },
+        )
+        return PilotReport(
+            since=since,
+            until=until,
+            generated_at=now(),
+            anonymous=anonymous,
+            projects=projects,
+            security=security,
+        )
+
+    # ---- H4 운영 준비 점검 ----
+
+    def readiness(self, user: User) -> list[ReadinessItem]:
+        """파일럿을 시작할 만큼 기관 설정이 갖춰졌는지 (관리자)."""
+        require(user, Role.ADMIN)
+        items: list[ReadinessItem] = []
+
+        def add(
+            group: str,
+            label: str,
+            ok: bool,
+            detail: str = "",
+            link: str = "",
+            *,
+            optional: bool = False,
+        ) -> None:
+            status: Literal["ok", "missing", "optional"] = (
+                "ok" if ok else ("optional" if optional else "missing")
+            )
+            items.append(
+                ReadinessItem(group=group, label=label, status=status, detail=detail, link=link)
+            )
+
+        inst = self.institution()
+        add(
+            "기관",
+            "기관명",
+            bool(inst.name),
+            inst.name or "보고서 표지·서명란에 들어갑니다",
+            "/admin/institution",
+        )
+        add(
+            "기관",
+            "기술평가기관장",
+            bool(inst.head),
+            inst.head or "서명란에 들어갑니다",
+            "/admin/institution",
+        )
+        add(
+            "기관",
+            "평가기관 자격",
+            bool(inst.qualifications),
+            ", ".join(q.label for q in inst.qualifications) or "현물출자 평가에 필요합니다",
+            "/admin/institution",
+        )
+        with self.db.session() as s:
+            users = list(s.scalars(select(UserRow).where(UserRow.active.is_(True))))
+        for role in (Role.EVALUATOR, Role.REVIEWER, Role.APPROVER):
+            names = [u.username for u in users if role.value in (u.roles or [])]
+            add(
+                "사람",
+                f"{role.label} 계정",
+                bool(names),
+                ", ".join(names) or "1명 이상 필요합니다",
+                "/admin/users",
+            )
+        evaluators = [u for u in users if Role.EVALUATOR.value in (u.roles or [])]
+        missing_q = [u.username for u in evaluators if not u.qualification]
+        add(
+            "사람",
+            "평가자 자격·경력",
+            bool(evaluators) and not missing_q,
+            ("미등록: " + ", ".join(missing_q))
+            if missing_q
+            else "보고서 자격·경력 섹션에 들어갑니다",
+            "/account#qualification",
+        )
+        roles_mfa = set(self.settings.mfa_required_roles)
+        need_mfa = [
+            u.username
+            for u in users
+            if roles_mfa & set(u.roles or []) and not u.mfa_enabled and not u.sso_subject
+        ]
+        add(
+            "사람",
+            "2단계 인증",
+            not need_mfa,
+            ("아직 등록하지 않음: " + ", ".join(need_mfa)) if need_mfa else "필수 역할 모두 등록",
+            "/admin/users",
+        )
+        template = self.report_template_info()
+        add(
+            "보고서",
+            "기관 보고서 양식",
+            bool(template.get("blob_key")),
+            template.get("filename", "") or "없으면 내장 양식",
+            "/admin/institution",
+            optional=True,
+        )
+        defaults = self.engagement_defaults()
+        add(
+            "보고서",
+            "기관 기본 문구",
+            bool(defaults.changed_fields(type(defaults)())),
+            "없으면 내장 문구",
+            "/admin/institution#defaults",
+            optional=True,
+        )
+        checklist = self.quality_checklist()
+        add(
+            "보고서",
+            "기관 품질관리 점검표",
+            checklist.sha256() != DEFAULT_CHECKLIST.sha256(),
+            checklist.title,
+            "/admin/institution#checklist",
+            optional=True,
+        )
+        tables = self.reference_tables()
+        # 확인 필요·예시값은 산정에 쓰면 안 된다. 2차 자료 확인은 쓸 수 있지만 원문 대조를 권한다
+        unverified = [t["id"] for t in tables if t["status"] in ("unverified", "example")]
+        secondary = [t["id"] for t in tables if t["status"] == "secondary"]
+        if unverified:
+            detail = "확인 필요·예시값: " + ", ".join(unverified)
+        elif secondary:
+            detail = f"2차 자료로 확인 {len(secondary)}개 (원문 대조 권장): " + ", ".join(secondary)
+        else:
+            detail = f"{len(tables)}개 모두 원문 확인"
+        add("기준 데이터", "기준표 검증 상태", not unverified, detail, "/admin/references")
+        warnings = self.settings.production_warnings()
+        add(
+            "운영",
+            "운영 설정",
+            not warnings,
+            "; ".join(warnings) or "tve-admin check 기준 통과",
+            "",
+        )
+        result = self.audit.verify()
+        add(
+            "운영",
+            "감사 로그 체인",
+            result.ok,
+            f"{result.checked}건 확인" if result.ok else f"seq {result.broken_at}: {result.reason}",
+            "/audit",
+        )
+        add(
+            "운영",
+            "LLM 연결",
+            self.gateway is not None,
+            "LLM 없이도 산정·보고서는 동작합니다",
+            "",
+            optional=True,
+        )
+        return items

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ...pilot import KST
 from ...service import PURPOSES
+from ...timelog import KINDS as TIME_KINDS
+from ...timelog import format_minutes, parse_minutes
 from ..common import EMPTY_FORM, Ui
 from ..quality_view import quality_hints
 
@@ -79,6 +82,10 @@ def register(app: FastAPI, ui: Ui) -> None:
             members=service.members(user, pid),
             engagement=engagement,
             checklist=service.quality_checklist(),
+            time_log=service.time_log(user, pid),
+            time_kinds=TIME_KINDS,
+            fmt_minutes=format_minutes,
+            today=datetime.now(KST).date().isoformat(),
             quality=service.quality_review(user, pid),
             hints=quality_hints(
                 report[2] if report else None,
@@ -88,6 +95,49 @@ def register(app: FastAPI, ui: Ui) -> None:
                 latest[2] if latest else None,
             ),
         )
+
+    @app.post("/projects/{pid}/time")
+    async def add_time(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        try:
+            day = date.fromisoformat(str(form.get("day") or ""))
+        except ValueError:
+            raise ValueError("날짜를 고르세요") from None
+        minutes = parse_minutes(str(form.get("hours") or ""), str(form.get("minutes") or ""))
+        service.add_time(
+            user_of(request),
+            pid,
+            day,
+            minutes,
+            str(form.get("kind") or ""),
+            str(form.get("note") or ""),
+        )
+        flash(request, f"작업 시간 {format_minutes(minutes)}을 적었습니다")
+        return back(pid, "#time")
+
+    @app.post("/projects/{pid}/time/{entry_id}/remove")
+    async def remove_time(request: Request, pid: str, entry_id: str) -> Response:
+        await check_csrf(request)
+        service.remove_time(user_of(request), pid, entry_id)
+        flash(request, "작업 시간 기록을 지웠습니다")
+        return back(pid, "#time")
+
+    @app.post("/projects/{pid}/time/baseline")
+    async def time_baseline(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        raw = str(form.get("hours") or "").strip()
+        try:
+            hours = float(raw) if raw else None
+        except ValueError:
+            raise ValueError("시간은 숫자로 적으세요") from None
+        service.set_time_baseline(user_of(request), pid, hours)
+        flash(
+            request,
+            "기존 방식 예상 시간을 저장했습니다" if hours else "기존 방식 예상 시간을 지웠습니다",
+        )
+        return back(pid, "#time")
 
     @app.post("/projects/{pid}/engagement")
     async def save_engagement(request: Request, pid: str) -> Response:
