@@ -9,23 +9,38 @@
     <label>평가명<input type="text" name="name" required placeholder="예: ○○ 기술 IP 담보 평가"></label>
     <label>평가기준일<input type="date" name="valuation_date" value="{{ today }}" required></label>
     <label>평가 목적<select name="purpose">{% for key, label in PURPOSES.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
-    <div><button>만들기 (IP 담보)</button></div>
+    <div><button>만들기</button></div>
   </form>
+</section>
+{% endif %}
+{% if worklist %}
+<section class="card" id="worklist">
+  <h2>내 할 일 <span class="muted">{{ worklist|length }}건</span></h2>
+  <table>
+    <tr><th>할 일</th><th>평가</th><th>목적</th><th>마지막 변경</th></tr>
+    {% for w in worklist %}
+    <tr><td><span class="chip {{ 's-stale' if w.step.key in ('returned', 'qa') else '' }}">{{ w.step.label }}</span>{% if w.note %}<br><span class="muted">{{ w.note }}</span>{% endif %}</td>
+      <td><a href="/projects/{{ w.project_id }}{{ '/report' if w.step.key in ('qa',) else ('#gates' if w.step.role != 'evaluator' else '') }}">{{ w.project_name }}</a></td>
+      <td>{{ PURPOSES.get(w.purpose, w.purpose) }}</td>
+      <td class="muted">{{ w.since.astimezone(kst).strftime('%Y-%m-%d %H:%M') if w.since else '' }}</td></tr>
+    {% endfor %}
+  </table>
 </section>
 {% endif %}
 <section class="card">
   <table>
-    <tr><th>평가명</th><th>기준일</th><th>작성자</th><th>진행</th><th>문서·제안</th></tr>
+    <tr><th>평가명</th><th>기준일</th><th>작성자</th><th>진행</th><th>다음 단계</th><th>문서·제안</th></tr>
     {% for p in projects %}
     {% set done = p.graph | selectattr('status', 'in', ['done', 'confirmed']) | list | length %}
     <tr>
       <td><a href="/projects/{{ p.id }}">{{ p.name }}</a>{% if p.locked %} <span class="chip s-done">발행</span>{% endif %}</td>
       <td>{{ p.valuation_date }}</td><td>{{ p.created_by }}</td>
       <td>{{ done }} / {{ p.graph | length }}</td>
+      <td>{{ next_steps.get(p.id, '') }}</td>
       <td>{{ p.documents }} · {{ p.proposals }}</td>
     </tr>
     {% else %}
-    <tr><td colspan="5" class="muted">평가가 없습니다</td></tr>
+    <tr><td colspan="6" class="muted">평가가 없습니다</td></tr>
     {% endfor %}
   </table>
 </section>

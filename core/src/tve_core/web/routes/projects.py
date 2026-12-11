@@ -9,6 +9,9 @@ import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ...benchmark import ITEMS as BENCHMARK_ITEMS
+from ...benchmark import form_value
+from ...benchmark import parse_form as parse_benchmark
 from ...pilot import KST
 from ...service import PURPOSES
 from ...timelog import KINDS as TIME_KINDS
@@ -32,6 +35,9 @@ def register(app: FastAPI, ui: Ui) -> None:
             request,
             "projects.html",
             projects=service.list_projects(user),
+            worklist=service.worklist(user),
+            next_steps=service.next_steps(user),
+            kst=KST,
             today=date.today().isoformat(),
         )
 
@@ -62,6 +68,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         latest = service.latest_valuation(user, pid)
         report = service.latest_report(user, pid)
         engagement = service.engagement(user, pid)
+        bench = service.benchmark(user, pid)
         return page(
             request,
             "project.html",
@@ -83,6 +90,12 @@ def register(app: FastAPI, ui: Ui) -> None:
             engagement=engagement,
             checklist=service.quality_checklist(),
             time_log=service.time_log(user, pid),
+            benchmark=bench,
+            comparison=service.benchmark_comparison(user, pid),
+            benchmark_items=BENCHMARK_ITEMS,
+            benchmark_form={i.key: form_value(i, bench.values.get(i.key)) for i in BENCHMARK_ITEMS}
+            if bench
+            else {},
             time_kinds=TIME_KINDS,
             fmt_minutes=format_minutes,
             today=datetime.now(KST).date().isoformat(),
@@ -138,6 +151,34 @@ def register(app: FastAPI, ui: Ui) -> None:
             "기존 방식 예상 시간을 저장했습니다" if hours else "기존 방식 예상 시간을 지웠습니다",
         )
         return back(pid, "#time")
+
+    @app.post("/projects/{pid}/benchmark")
+    async def save_benchmark(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        fields = {k: str(v) for k, v in form.items() if isinstance(v, str)}
+        issued = fields.get("issued_on", "").strip()
+        try:
+            issued_on = date.fromisoformat(issued) if issued else None
+        except ValueError:
+            raise ValueError("발행일을 YYYY-MM-DD 형식으로 고르세요") from None
+        service.set_benchmark(
+            user_of(request),
+            pid,
+            parse_benchmark(fields),
+            report_no=fields.get("report_no", ""),
+            issued_on=issued_on,
+            note=fields.get("note", ""),
+        )
+        flash(request, "과거 보고서 수치를 저장했습니다")
+        return back(pid, "#benchmark")
+
+    @app.post("/projects/{pid}/benchmark/clear")
+    async def clear_benchmark(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        service.clear_benchmark(user_of(request), pid)
+        flash(request, "과거 보고서 수치를 지웠습니다")
+        return back(pid, "#benchmark")
 
     @app.post("/projects/{pid}/engagement")
     async def save_engagement(request: Request, pid: str) -> Response:

@@ -171,6 +171,48 @@
   </form>
 </section>
 
+<section class="card" id="benchmark">
+  <h2>과거 보고서 대조 <span class="muted">과거 건을 다시 평가할 때 · 보고서에는 나오지 않습니다</span></h2>
+  {% set bunit = valuation.meta.currency_unit.value if valuation else '' %}
+  {% if comparison.rows %}
+  <p>{% if comparison.status == 'match' %}<span class="chip s-done">일치</span> 적은 항목이 모두 허용 오차 안에 있습니다.{% elif comparison.status == 'differ' %}<span class="chip s-stale">차이</span> 아래 표에서 차이 난 항목을 확인하세요.{% else %}<span class="chip">산정 전</span> 가치 산정을 실행하면 비교합니다.{% endif %}
+  {% if benchmark.report_no %} · 보고서 {{ benchmark.report_no }}{% endif %}{% if benchmark.issued_on %} ({{ benchmark.issued_on }}){% endif %}</p>
+  <table>
+    <tr><th>항목</th><th class="num">과거 보고서</th><th class="num">이번 산정</th><th class="num">차이</th><th>판정</th></tr>
+    {% for r in comparison.rows %}
+    <tr><td>{{ r.label }}</td>
+      {% if r.kind == 'rate' %}<td class="num">{{ '{:.2%}'.format(r.expected) }}</td><td class="num">{{ '{:.2%}'.format(r.actual) if r.actual is not none else '-' }}</td><td class="num">{{ '{:+.2f}%p'.format(r.diff_pct) if r.diff_pct is not none else '-' }}</td>
+      {% elif r.kind == 'years' %}<td class="num">{{ '{:.2f}'.format(r.expected) }}년</td><td class="num">{{ '{:.2f}년'.format(r.actual) if r.actual is not none else '-' }}</td><td class="num">{{ '{:+.2f}년'.format(r.diff) if r.diff is not none else '-' }}</td>
+      {% else %}<td class="num">{{ '{:,.1f}'.format(r.expected) }} {{ bunit }}</td><td class="num">{{ '{:,.1f}'.format(r.actual) if r.actual is not none else '-' }} {{ bunit if r.actual is not none else '' }}</td><td class="num">{{ '{:+.2f}%'.format(r.diff_pct) if r.diff_pct is not none else '-' }}</td>{% endif %}
+      <td>{% if r.actual is none %}<span class="muted">비교 못 함</span>{% elif r.match %}<span class="chip s-done">일치</span>{% else %}<span class="chip s-stale">차이</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% if comparison.hints %}<p><strong>대조할 입력</strong></p><ul>{% for h in comparison.hints %}<li>{{ h }}</li>{% endfor %}</ul>{% endif %}
+  {% if benchmark.note %}<p class="muted">메모: {{ benchmark.note }}</p>{% endif %}
+  <p class="muted">허용 오차: 금액 0.1% 또는 표시 반올림(0.05) 이내, 비율 0.05%p 이내, 수명 0.05년 이내.</p>
+  {% else %}
+  <p class="muted">이미 발행한 과거 건을 이 시스템으로 다시 평가할 때, 그 보고서의 핵심 수치를 적으면 항목별로 비교하고 차이가 난 곳을 알려 줍니다. 파일럿 지표의 "산정 결과 일치"에 들어갑니다.</p>
+  {% endif %}
+  {% if user.username in members and user.has('evaluator') %}
+  <details {% if not comparison.rows %}open{% endif %}><summary>{{ '수치 고치기' if comparison.rows else '과거 보고서 수치 적기' }}</summary>
+  <form method="post" action="/projects/{{ project.id }}/benchmark">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="grid">
+      <label>보고서 번호 <input type="text" name="report_no" maxlength="200" value="{{ benchmark.report_no if benchmark else '' }}"></label>
+      <label>발행일 <input type="date" name="issued_on" value="{{ benchmark.issued_on or '' if benchmark else '' }}"></label>
+      {% for item in benchmark_items %}
+      <label>{{ item.label }} ({{ '%' if item.kind == 'rate' else ('년' if item.kind == 'years' else (bunit or '금액 단위')) }})
+        <input type="text" inputmode="decimal" name="{{ item.key }}" value="{{ benchmark_form.get(item.key, '') }}" placeholder="비우면 비교하지 않음"></label>
+      {% endfor %}
+    </div>
+    <label>메모 (선택) <input type="text" name="note" maxlength="500" value="{{ benchmark.note if benchmark else '' }}"></label>
+    <button class="secondary">저장</button>
+  </form>
+  {% if comparison.rows %}<form class="inline" method="post" action="/projects/{{ project.id }}/benchmark/clear"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">대조 수치 지우기</button></form>{% endif %}
+  </details>
+  {% endif %}
+</section>
+
 <section class="card" id="gates">
   <h2>보고서·검토·발행</h2>
   {% if report %}

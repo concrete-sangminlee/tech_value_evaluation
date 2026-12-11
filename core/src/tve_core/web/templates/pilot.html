@@ -27,6 +27,7 @@
     <tr><td>초안 문장 그대로 둔 비율</td><td class="num"><strong>{{ pct(summary.usage.rate(summary.usage.kept)) }}</strong></td><td class="muted">초안 문장 {{ summary.usage.drafted }}개 중 그대로 {{ summary.usage.kept }} · 고침 {{ summary.usage.edited }} · 지움 {{ summary.usage.removed }} (평가자 추가 {{ summary.usage.added }}개)</td></tr>
     <tr><td>초안 문장 지운 비율</td><td class="num">{{ pct(summary.usage.rate(summary.usage.removed)) }}</td><td class="muted">필수 문구·양식 문구는 세지 않습니다</td></tr>
     <tr><td>인용 검증 통과율</td><td class="num"><strong>{{ pct(summary.evidence_rate) }}</strong></td><td class="muted">문서 근거 {{ summary.evidence_checked }}개 중 {{ summary.evidence_passed }}개 통과 · 숫자 불일치 {{ summary.evidence_number_mismatch }}개</td></tr>
+    <tr><td>산정 결과 일치</td><td class="num"><strong>{{ summary.benchmark_matched }} / {{ summary.benchmarked }}건</strong></td><td class="muted">과거 보고서 수치를 적은 건 중 모든 항목이 허용 오차 안에 든 건 (프로젝트 화면 "과거 보고서 대조")</td></tr>
     <tr><td>반려</td><td class="num">{{ summary.returns }}회</td><td class="muted">검토자·승인자가 평가자에게 되돌린 횟수</td></tr>
     <tr><td>AI 사용</td><td class="num">{{ summary.llm_calls }}회</td><td class="muted">{% if summary.llm_cost_usd %}약 ${{ '%.2f' % summary.llm_cost_usd }} (가격 설정이 있는 호출만){% else %}비용은 LLM 설정에 가격이 있을 때만 계산합니다{% endif %}</td></tr>
   </table>
@@ -42,7 +43,7 @@
   <h2>프로젝트별</h2>
   {% if rows %}
   <div style="overflow-x:auto"><table class="compact">
-    <tr><th>프로젝트</th>{% for key, label in stages %}<th>{{ label }}</th>{% endfor %}<th class="num">생성→발행</th><th class="num">반려</th><th class="num">작업 기록</th><th class="num">기존 방식</th><th class="num">절감</th><th class="num">감사 추정</th><th class="num">초안 그대로/고침/지움</th><th class="num">인용 통과</th><th class="num">QA 오류·경고</th></tr>
+    <tr><th>프로젝트</th>{% for key, label in stages %}<th>{{ label }}</th>{% endfor %}<th class="num">생성→발행</th><th class="num">반려</th><th class="num">작업 기록</th><th class="num">기존 방식</th><th class="num">절감</th><th class="num">감사 추정</th><th class="num">초안 그대로/고침/지움</th><th class="num">인용 통과</th><th class="num">QA 오류·경고</th><th>과거 보고서 대조</th></tr>
     {% for p, r in rows %}
     <tr>
       <td><a href="/projects/{{ p.id }}">{{ p.id }}</a>{% if not report.anonymous %}<br><span class="muted">{{ p.name }}</span>{% endif %}{% if p.revision > 1 %} <span class="chip">{{ p.revision }}판</span>{% endif %}</td>
@@ -56,6 +57,7 @@
       <td class="num">{{ p.usage.kept }}/{{ p.usage.edited }}/{{ p.usage.removed }}</td>
       <td class="num">{{ p.evidence.passed }}/{{ p.evidence.checked }}</td>
       <td class="num">{{ p.qa_errors if p.qa_errors is not none else '-' }}·{{ p.qa_warnings if p.qa_warnings is not none else '-' }}</td>
+      <td>{{ r.benchmark or '-' }}{% if p.benchmark_max_diff_pct is not none and p.benchmark_status == 'differ' %} ({{ '%.2f' % p.benchmark_max_diff_pct }}%){% endif %}</td>
     </tr>
     {% endfor %}
   </table></div>
@@ -69,6 +71,7 @@
     <li><strong>작업 시간 기록</strong>: 참여자가 프로젝트 화면 "작업 시간"에 적은 시간. <strong>기존 방식</strong>은 평가자가 적은 예상 시간(기관 경험치)입니다.</li>
     <li><strong>감사 추정</strong>: 사람별로 감사 기록을 시각순으로 놓고, 30분 안에 이어진 간격만 더합니다. 화면을 읽기만 한 시간은 기록이 없으므로 실제보다 작습니다.</li>
     <li><strong>초안 활용도</strong>: 최신 보고서 초안에서 AI·분석 결과가 쓴 문장을 셉니다. 고친 문장은 처음 출처로 셉니다.</li>
+    <li><strong>과거 보고서 대조</strong>: 평가자가 적은 과거 보고서 수치와 최신 산정 결과를 항목별로 비교합니다. 금액 0.1%(또는 표시 반올림 0.05), 비율 0.05%p, 수명 0.05년 이내면 일치입니다.</li>
     <li><strong>인용 검증</strong>: 문서 근거 중 원문 대조를 한 것. 공백·문장부호 차이와 숫자가 모두 같은 근소한 차이는 통과입니다.</li>
     <li>목표값(예: 작업 시간 30% 감소)은 파일럿 착수 회의에서 기관과 정합니다. 자세한 설명: 저장소 <code>docs/ops/pilot-metrics.md</code>.</li>
   </ul>
