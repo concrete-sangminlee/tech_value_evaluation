@@ -31,11 +31,10 @@
   <table>
     <tr><th>평가명</th><th>기준일</th><th>작성자</th><th>진행</th><th>다음 단계</th><th>문서·제안</th></tr>
     {% for p in projects %}
-    {% set done = p.graph | selectattr('status', 'in', ['done', 'confirmed']) | list | length %}
     <tr>
       <td><a href="/projects/{{ p.id }}">{{ p.name }}</a>{% if p.locked %} <span class="chip s-done">발행</span>{% endif %}</td>
       <td>{{ p.valuation_date }}</td><td>{{ p.created_by }}</td>
-      <td>{{ done }} / {{ p.graph | length }}</td>
+      <td>{{ p.progress[0] }} / {{ p.progress[1] }}</td>
       <td>{{ next_steps.get(p.id, '') }}</td>
       <td>{{ p.documents }} · {{ p.proposals }}</td>
     </tr>
