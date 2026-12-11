@@ -6,17 +6,26 @@ import secrets
 from datetime import date, timedelta
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import select
 
-from ..archive import ArchiveHit, ArchiveQuery
+from ..archive import ArchiveEntry, ArchiveHit, ArchiveQuery, AssumptionRange, SimilarCase
 from ..archive import entry_from as archive_entry
+from ..archive import ranges as assumption_ranges
 from ..archive import search as archive_search
+from ..archive import similar as similar_cases
 from ..auth import AuthorizationError, Role, User, require
 from ..engagement import Engagement
 from ..graph import NodeStatus, ValuationGraph
 from ..storage import DocumentRow, JobRow, ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow
 from ._common import PURPOSES, NotFoundError, ProjectView, StateError, _must, input_template
 from .organization import OrganizationLayer
+
+
+class SimilarView(BaseModel):
+    target: ArchiveEntry
+    cases: list[SimilarCase]
+    ranges: list[AssumptionRange]
 
 
 class ProjectsLayer(OrganizationLayer):
@@ -87,13 +96,15 @@ class ProjectsLayer(OrganizationLayer):
                 continue
         return views
 
-    def search_archive(self, user: User, query: ArchiveQuery) -> list[ArchiveHit]:
-        """기관 안의 과거 평가 검색. 이 사용자가 볼 수 있는 프로젝트만 대상이다."""
+    def _archive_entries(self, user: User) -> tuple[list[ArchiveEntry], dict[str, str]]:
+        """이 사용자가 볼 수 있는 프로젝트의 색인 항목과, 프로젝트 → 개정 계보 첫 판 id."""
         reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
         sees_all = bool(reviewers & set(user.roles))
         entries = []
+        parents: dict[str, str | None] = {}
         with self.db.session() as s:
             for row in s.scalars(select(ProjectRow)):
+                parents[row.id] = row.revision_of
                 if not sees_all and user.username not in row.members:
                     continue
                 v = s.scalars(
@@ -110,6 +121,19 @@ class ProjectsLayer(OrganizationLayer):
                 entries.append(
                     archive_entry(row, draft, v.result if v else None, rep.draft if rep else None)
                 )
+
+        def root(pid: str) -> str:
+            seen = set()
+            while (up := parents.get(pid)) and up not in seen:
+                seen.add(pid)
+                pid = up
+            return pid
+
+        return entries, {pid: root(pid) for pid in parents}
+
+    def search_archive(self, user: User, query: ArchiveQuery) -> list[ArchiveHit]:
+        """기관 안의 과거 평가 검색. 이 사용자가 볼 수 있는 프로젝트만 대상이다."""
+        entries, _ = self._archive_entries(user)
         hits = archive_search(entries, query)
         # 검색어는 의뢰기업명 등 기밀일 수 있어 감사 기록에는 길이만 남긴다
         self.audit.append(
@@ -125,6 +149,21 @@ class ProjectsLayer(OrganizationLayer):
             },
         )
         return hits
+
+    def similar_cases(self, user: User, pid: str) -> SimilarView:
+        """유사 과거 평가와 가정 범위 비교 (J2). 같은 개정 계보(이전·다음 판)는 빼고 고른다."""
+        with self.db.session() as s:
+            self._row(s, user, pid)
+        entries, roots = self._archive_entries(user)
+        target = next((e for e in entries if e.project_id == pid), None)
+        if target is None:  # 볼 수 있는 프로젝트인데 색인에 없을 수는 없다
+            raise NotFoundError(pid)
+        lineage = {p for p, r in roots.items() if r == roots.get(pid)}
+        cases = similar_cases(target, entries, exclude=lineage)
+        self.audit.append(
+            user.actor, "archive.similar", pid, {"cases": [c.entry.project_id for c in cases]}
+        )
+        return SimilarView(target=target, cases=cases, ranges=assumption_ranges(target, cases))
 
     def project(self, user: User, pid: str) -> ProjectView:
         with self.db.session() as s:
@@ -151,6 +190,7 @@ class ProjectsLayer(OrganizationLayer):
                 created_by=row.created_by,
                 graph=graph.summary(),
                 locked=graph.locked,
+                progress=graph.progress(),
                 documents=docs,
                 proposals=counts["proposal"],
                 findings=counts["finding"],

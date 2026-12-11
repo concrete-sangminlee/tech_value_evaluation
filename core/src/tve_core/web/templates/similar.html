@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}유사 과거 평가 · {{ project.name }}{% endblock %}
+{% macro fmt(v, unit) -%}
+{%- if v is none -%}—{%- elif unit == 'years' -%}{{ '%.2f년' % v }}{%- else -%}{{ '%.2f%%' % (v * 100) }}{%- endif -%}
+{%- endmacro %}
+{% block content %}
+<p class="muted"><a href="/projects/{{ project.id }}#valuation">← {{ project.name }}</a></p>
+<h1>유사 과거 평가</h1>
+<p class="muted">기술 분류(IPC)·업종 코드·평가명이 비슷하고 산정 결과가 있는 평가를 최대 5건 고릅니다. 볼 권한이 있는 평가만 대상이고, 이 평가의 이전·다음 판은 뺍니다. 범위 밖이라고 틀린 것은 아닙니다. 차이가 나는 까닭을 보고서에 적을 수 있는지 확인하는 용도입니다.</p>
+
+<section class="card" id="ranges">
+  <h2>가정 비교</h2>
+  {% if view.target.tech_value is none %}<p class="muted">이 평가는 아직 산정 전이라 비교할 값이 없습니다. 가치 산정을 실행한 뒤 다시 보세요.</p>{% endif %}
+  <table>
+    <tr><th>항목</th><th>이번 평가</th><th>유사 사례 최소</th><th>중앙값</th><th>최대</th><th>사례 수</th><th>판정</th></tr>
+    {% for r in view.ranges %}
+    <tr>
+      <td>{{ r.label }}</td>
+      <td>{{ fmt(r.current, r.unit) }}</td>
+      <td>{{ fmt(r.low, r.unit) }}</td><td>{{ fmt(r.median, r.unit) }}</td><td>{{ fmt(r.high, r.unit) }}</td>
+      <td>{{ r.cases }}</td>
+      <td>{% if r.status == 'inside' %}<span class="chip s-done">범위 안</span>
+        {% elif r.status == 'outside' %}<span class="chip s-stale">범위 밖</span>
+        {% elif r.status == 'few' %}<span class="muted">사례 3건 미만</span>
+        {% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+
+<section class="card" id="cases">
+  <h2>유사 평가 {{ view.cases | length }}건</h2>
+  {% if view.cases %}
+  <table class="compact">
+    <tr><th>평가</th><th>고른 까닭</th><th>목적</th><th>기준일</th><th>방법</th><th>수명</th><th>할인율</th><th>기여도</th><th>로열티율</th><th>평가액</th><th>보고서</th></tr>
+    {% for c in view.cases %}{% set e = c.entry %}
+    <tr>
+      <td style="white-space:normal"><a href="/projects/{{ e.project_id }}">{{ e.name }}</a></td>
+      <td class="muted" style="white-space:normal">{{ c.reasons | join(' · ') }}</td>
+      <td>{{ purposes.get(e.purpose, e.purpose) }}</td>
+      <td>{{ e.valuation_date }}</td>
+      <td>{% for m in e.methods %}{{ methods[m] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+      <td>{{ fmt(e.economic_life, 'years') }}</td>
+      <td>{{ fmt(e.discount_rate, 'rate') }}</td>
+      <td>{{ fmt(e.contribution, 'rate') }}</td>
+      <td>{{ fmt(e.royalty_rate, 'rate') }}</td>
+      <td>{{ '{:,.1f}'.format(e.concluded_value) if e.concluded_value is not none else '—' }}</td>
+      <td>{{ {'issued': '발행', 'reviewed': '검토 완료', 'draft': '초안'}.get(e.report_status, e.report_status or '—') }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">비슷한 평가가 없습니다. 입력의 기술 분류(IPC)·업종 코드를 채우면 더 잘 찾습니다. 직접 찾으려면 <a href="/archive">과거 평가 검색</a>을 쓰세요.</p>
+  {% endif %}
+</section>
+{% endblock %}

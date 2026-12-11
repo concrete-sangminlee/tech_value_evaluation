@@ -91,6 +91,7 @@ AUDIT_LABELS = {
     "agent.finish": "분석 에이전트 완료",
     "agent.start": "분석 에이전트 시작",
     "archive.search": "과거 평가 검색",
+    "archive.similar": "유사 평가 보기",
     "benchmark.clear": "과거 보고서 대조 삭제",
     "benchmark.update": "과거 보고서 대조",
     "audit.view": "감사 기록 열람",

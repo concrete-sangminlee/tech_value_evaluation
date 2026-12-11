@@ -403,6 +403,7 @@ class ProjectView(BaseModel):
     created_by: str
     graph: list[dict[str, Any]]
     locked: bool
+    progress: tuple[int, int] = (0, 0)  # (끝난 단계, 셀 단계) — 건너뛴 선택 단계는 빼고 센다
     documents: int
     proposals: int
     findings: int

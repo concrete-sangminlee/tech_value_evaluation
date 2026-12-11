@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -161,3 +162,143 @@ def search(entries: list[ArchiveEntry], q: ArchiveQuery) -> list[ArchiveHit]:
             hits.append(ArchiveHit(entry=e, score=score, snippet=_snippet(e.text, set(terms))))
     hits.sort(key=lambda h: (-h.score, h.entry.project_id))
     return hits[: q.limit]
+
+
+# ---- 유사 평가 추천 (Phase J J2) ----
+
+SIMILAR_LIMIT = 5
+MIN_RANGE_CASES = 3  # 범위 판정에 필요한 최소 사례 수
+
+# 비교할 가정: (항목, 이름, 표시 형식) — 비율은 % 로 보인다
+ASSUMPTIONS: list[tuple[str, str, str]] = [
+    ("economic_life", "경제적 수명", "years"),
+    ("discount_rate", "할인율", "rate"),
+    ("contribution", "기술기여도", "rate"),
+    ("royalty_rate", "로열티율", "rate"),
+]
+
+
+class SimilarCase(BaseModel):
+    entry: ArchiveEntry
+    score: float
+    reasons: list[str]
+
+
+class AssumptionRange(BaseModel):
+    key: str
+    label: str
+    unit: str  # years | rate
+    current: float | None
+    low: float | None = None
+    median: float | None = None
+    high: float | None = None
+    cases: int = 0
+    status: Literal["inside", "outside", "few", "none"] = "none"
+
+
+def _norm_code(code: str) -> str:
+    """공백을 지우고 앞쪽 영문·숫자만 남긴다 ('C28 (예시)' → 'C28', 'H01M 10/05' → 'H01M10')."""
+    m = re.match(r"[A-Z0-9]+", "".join(code.upper().split()))
+    return m.group(0) if m else ""
+
+
+def _common_prefix(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(_norm_code(a), _norm_code(b), strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _code_score(
+    mine: list[str], theirs: list[str], levels: list[tuple[int, float, str]]
+) -> tuple[float, str]:
+    """두 코드 목록에서 가장 많이 겹치는 앞부분 길이로 점수를 매긴다."""
+    best, label = 0.0, ""
+    for a in mine:
+        for b in theirs:
+            common = _common_prefix(a, b)
+            for length, score, name in levels:
+                if common >= length and score > best:
+                    best, label = score, f"{name} ({_norm_code(b)[:length]})"
+                    break
+    return best, label
+
+
+# IPC: 소분류(A61K) 4자, 대분류(A61) 3자 · KSIC: 소분류(C211) 4자, 중분류(C21) 3자
+IPC_LEVELS = [(4, 3.0, "IPC 같은 소분류"), (3, 1.5, "IPC 같은 대분류")]
+INDUSTRY_LEVELS = [(4, 2.0, "업종 같은 소분류"), (3, 1.0, "업종 같은 중분류")]
+
+
+def _name_score(a: str, b: str) -> float:
+    """평가명 음절 2-gram 겹침 (Dice 계수)."""
+    ta, tb = set(tokenize(a)), set(tokenize(b))
+    if not ta or not tb:
+        return 0.0
+    return 2 * len(ta & tb) / (len(ta) + len(tb))
+
+
+def similar(
+    target: ArchiveEntry,
+    entries: list[ArchiveEntry],
+    exclude: set[str] | None = None,
+    limit: int = SIMILAR_LIMIT,
+) -> list[SimilarCase]:
+    """기술 분류(IPC)·업종·평가명이 비슷하고 산정 결과가 있는 다른 평가를 고른다.
+
+    평가 목적이 같으면 가점만 준다 (목적만 같은 건은 고르지 않는다).
+    """
+    skip = (exclude or set()) | {target.project_id}
+    cases = []
+    for e in entries:
+        if e.project_id in skip or e.tech_value is None:
+            continue
+        reasons = []
+        ipc, why = _code_score(target.ipc, e.ipc, IPC_LEVELS)
+        if why:
+            reasons.append(why)
+        industry, why = _code_score(target.industries, e.industries, INDUSTRY_LEVELS)
+        if why:
+            reasons.append(why)
+        name = _name_score(target.name, e.name)
+        if name >= 0.3:
+            reasons.append("평가명 유사")
+        else:
+            name = 0.0
+        score = ipc + industry + 2 * name
+        if score <= 0:
+            continue
+        if e.purpose == target.purpose:
+            score += 0.5
+            reasons.append("같은 평가 목적")
+        cases.append(SimilarCase(entry=e, score=round(score, 3), reasons=reasons))
+    cases.sort(key=lambda c: (-c.score, -c.entry.valuation_date.toordinal(), c.entry.project_id))
+    return cases[:limit]
+
+
+def _median(values: list[float]) -> float:
+    v = sorted(values)
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) / 2
+
+
+def ranges(target: ArchiveEntry, cases: list[SimilarCase]) -> list[AssumptionRange]:
+    """이번 평가의 가정이 유사 사례 범위(최소~최대) 안에 있는지.
+
+    사례가 3건 미만이면 판정하지 않는다.
+    """
+    out = []
+    for key, label, unit in ASSUMPTIONS:
+        current = getattr(target, key)
+        values = [v for c in cases if (v := getattr(c.entry, key)) is not None]
+        r = AssumptionRange(key=key, label=label, unit=unit, current=current, cases=len(values))
+        if values:
+            low, high = min(values), max(values)
+            r.low, r.median, r.high = low, _median(values), high
+            if current is not None and len(values) >= MIN_RANGE_CASES:
+                r.status = "inside" if low - 1e-9 <= current <= high + 1e-9 else "outside"
+            elif current is not None:
+                r.status = "few"
+        out.append(r)
+    return out

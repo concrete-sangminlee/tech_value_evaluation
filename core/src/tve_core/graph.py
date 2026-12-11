@@ -167,6 +167,15 @@ class ValuationGraph:
                 changed.append(n)
         return changed
 
+    def progress(self) -> tuple[int, int]:
+        """(끝난 단계 수, 셀 단계 수).
+
+        선택 단계는 끝냈을 때만 센다 (건너뛰어도 진행이 막히지 않는다).
+        """
+        finished = (NodeStatus.DONE, NodeStatus.CONFIRMED)
+        counted = [n for n in self.order if n not in OPTIONAL or self.state[n].status in finished]
+        return sum(self.state[n].status in finished for n in counted), len(counted)
+
     def summary(self) -> list[dict[str, Any]]:
         return [
             {
@@ -175,6 +184,7 @@ class ValuationGraph:
                 "status": self.state[n].status.value,
                 "status_label": self.state[n].status.label,
                 "gate": self.specs[n].gate,
+                "optional": n in OPTIONAL,
                 "ready": self.ready(n),
                 "by": self.state[n].by,
                 "note": self.state[n].note,

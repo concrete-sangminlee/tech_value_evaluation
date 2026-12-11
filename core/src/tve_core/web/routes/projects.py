@@ -314,6 +314,20 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         return await _archive(request, await request.form())
 
+    @app.get("/projects/{pid}/similar", response_class=HTMLResponse)
+    async def similar_page(request: Request, pid: str) -> Response:
+        from ...archive import METHOD_LABELS
+
+        user = user_of(request)
+        return page(
+            request,
+            "similar.html",
+            project=service.project(user, pid),
+            view=service.similar_cases(user, pid),
+            methods=METHOD_LABELS,
+            purposes=PURPOSES,
+        )
+
     @app.get("/projects/{pid}/history", response_class=HTMLResponse)
     async def history_page(request: Request, pid: str) -> Response:
         user = user_of(request)
