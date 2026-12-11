@@ -1,4 +1,5 @@
-"""파일럿 측정: 작업 시간 기록(H2), 파일럿 지표 보고서(H3), 운영 준비 점검(H4)."""
+"""파일럿 측정: 작업 시간 기록(H2), 파일럿 지표(H3), 운영 준비 점검(H4), 과거 보고서 대조(I1),
+할 일 목록(I2)."""
 
 from __future__ import annotations
 
@@ -9,10 +10,13 @@ from typing import Literal
 
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from tve_engine.models import ValuationResult
 
 from ..audit import AuditEvent
 from ..auth import AuthorizationError, Role, User, require
+from ..benchmark import Benchmark, Comparison, compare
 from ..evidence.models import Evidence
+from ..graph import NodeStatus
 from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
 from ..quality import DEFAULT_CHECKLIST
 from ..reports import ReportDraft
@@ -27,6 +31,7 @@ from ..timelog import (
     TimeEntry,
     TimeLog,
 )
+from ..worklist import WorkItem, last_return, steps
 from ._common import NotFoundError, StateError, _utc
 from .exports import ExportsLayer
 
@@ -169,6 +174,19 @@ class MetricsLayer(ExportsLayer):
                     .where(ReportRow.project_id == row.id)
                     .order_by(ReportRow.id.desc())
                 ).first()
+                latest = s.scalars(
+                    select(ValuationRow)
+                    .where(ValuationRow.project_id == row.id)
+                    .order_by(ValuationRow.id.desc())
+                ).first()
+                comparison = (
+                    compare(
+                        Benchmark.model_validate(row.benchmark),
+                        ValuationResult.model_validate(latest.result) if latest else None,
+                    )
+                    if row.benchmark
+                    else None
+                )
                 evidence = [
                     Evidence.model_validate(r.data)
                     for r in s.scalars(
@@ -193,6 +211,7 @@ class MetricsLayer(ExportsLayer):
                         evidence=evidence,
                         valuation_runs=int(runs.get(row.id, 0)),
                         time=TimeLog.model_validate(row.time_log or {}),
+                        benchmark=comparison,
                     )
                 )
         self.audit.append(
@@ -215,6 +234,121 @@ class MetricsLayer(ExportsLayer):
             projects=projects,
             security=security,
         )
+
+    # ---- I1 과거 보고서 대조 ----
+
+    def benchmark(self, user: User, pid: str) -> Benchmark | None:
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            return Benchmark.model_validate(row.benchmark) if row.benchmark else None
+
+    def benchmark_comparison(self, user: User, pid: str) -> Comparison:
+        """과거 보고서 수치와 최신 산정 결과의 항목별 비교."""
+        latest = self.latest_valuation(user, pid)
+        return compare(self.benchmark(user, pid), latest[2] if latest else None)
+
+    def set_benchmark(
+        self,
+        user: User,
+        pid: str,
+        values: dict[str, float],
+        *,
+        report_no: str = "",
+        issued_on: date | None = None,
+        note: str = "",
+    ) -> Benchmark:
+        """과거 발행 보고서의 핵심 수치 (참여 평가자). 발행 뒤에도 적을 수 있다."""
+        require(user, Role.EVALUATOR)
+        if not values:
+            raise ValueError("대조할 수치를 하나 이상 적으세요")
+        bench = Benchmark(
+            report_no=report_no,
+            issued_on=issued_on,
+            note=note,
+            values=values,
+            by=user.username,
+            at=now(),
+        )
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            row.benchmark = bench.model_dump(mode="json")
+        self.audit.append(
+            user.actor,
+            "benchmark.update",
+            pid,
+            {"report_no": bench.report_no, "items": sorted(values)},
+        )
+        return bench
+
+    def clear_benchmark(self, user: User, pid: str) -> None:
+        require(user, Role.EVALUATOR)
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid, write=True)
+            row.benchmark = None
+        self.audit.append(user.actor, "benchmark.clear", pid, {})
+
+    # ---- I2 할 일 목록 ----
+
+    def worklist(self, user: User) -> list[WorkItem]:
+        """이 사용자가 지금 할 일. 직무 분리 규칙에 걸리는 단계는 넣지 않는다."""
+        items: list[WorkItem] = []
+        with self.db.session() as s:
+            rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())))
+            for row in rows:
+                try:
+                    self._row(s, user, row.id)
+                except AuthorizationError:
+                    continue
+                graph = self._graph(row)
+                comments = list(row.review_comments or [])
+                member = user.username in (row.members or [])
+                authors: set[str] | None = None
+                for step in steps(graph, comments):
+                    if step.role == "evaluator":
+                        if not (member and user.has(Role.EVALUATOR)):
+                            continue
+                    elif step.role in ("reviewer", "approver"):
+                        if not user.has(Role(step.role)):
+                            continue
+                        authors = authors if authors is not None else self._authors(row)
+                        if user.username in authors:
+                            continue
+                        review = graph.state.get("review")
+                        if (
+                            step.role == "approver"
+                            and review is not None
+                            and review.status == NodeStatus.CONFIRMED
+                            and review.by == user.username
+                        ):
+                            continue
+                    else:
+                        continue
+                    ret = last_return(comments)
+                    note = ""
+                    if step.key == "returned" and ret is not None:
+                        note = str(ret.get("text") or "").splitlines()[0][:120]
+                    times = [st.updated_at for st in graph.state.values() if st.updated_at]
+                    items.append(
+                        WorkItem(
+                            project_id=row.id,
+                            project_name=row.name,
+                            purpose=row.purpose,
+                            step=step,
+                            since=max(times) if times else _utc(row.created_at),
+                            note=note,
+                        )
+                    )
+        return items
+
+    def next_steps(self, user: User) -> dict[str, str]:
+        """프로젝트 목록의 "다음 단계" 칸 (이 사용자가 볼 수 있는 프로젝트)."""
+        out: dict[str, str] = {}
+        with self.db.session() as s:
+            for row in s.scalars(select(ProjectRow)):
+                graph = self._graph(row)
+                labels = [st.label for st in steps(graph, list(row.review_comments or []))]
+                out[row.id] = " / ".join(labels)
+        return out
 
     # ---- H4 운영 준비 점검 ----
 

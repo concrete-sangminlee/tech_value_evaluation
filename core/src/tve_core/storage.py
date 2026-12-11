@@ -151,6 +151,9 @@ class ProjectRow(Base):
     time_log: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # 작업 시간 기록과 기존 방식 예상 시간 (파일럿 측정, 보고서에는 나오지 않음)
+    benchmark: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )  # 과거 발행 보고서의 핵심 수치 (재평가 대조, 보고서에는 나오지 않음)
 
 
 class DocumentRow(Base):

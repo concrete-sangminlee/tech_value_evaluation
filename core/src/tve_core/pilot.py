@@ -23,6 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .audit import AuditEvent
+from .benchmark import Comparison
 from .evidence.models import CitationStatus, Evidence, SourceType
 from .reports.models import ReportDraft
 from .timelog import TimeLog
@@ -179,6 +180,10 @@ class ProjectMetrics(BaseModel):
     evidence: EvidenceCheck = Field(default_factory=EvidenceCheck)
     llm_calls: int = 0
     llm_cost_usd: float = 0.0
+    benchmark_status: str | None = Field(
+        default=None, description="과거 보고서 대조: match·differ·none (적지 않았으면 None)"
+    )
+    benchmark_max_diff_pct: float | None = None
 
     @property
     def lead_days(self) -> float | None:
@@ -202,6 +207,7 @@ def project_metrics(
     evidence: Iterable[Evidence],
     valuation_runs: int,
     time: TimeLog,
+    benchmark: Comparison | None = None,
 ) -> ProjectMetrics:
     """프로젝트 한 건의 지표. ``project``는 id·name·purpose·revision·created_by·quality_review."""
     issues = (qa or {}).get("issues", [])
@@ -228,6 +234,8 @@ def project_metrics(
         evidence=evidence_check(evidence),
         llm_calls=len(llm),
         llm_cost_usd=round(sum(float(e.data.get("cost_usd") or 0.0) for e in llm), 4),
+        benchmark_status=benchmark.status if benchmark is not None else None,
+        benchmark_max_diff_pct=benchmark.max_diff_pct if benchmark is not None else None,
     )
 
 
@@ -269,10 +277,14 @@ class PilotReport(BaseModel):
             "evidence_passed": passed,
             "evidence_number_mismatch": sum(p.evidence.number_mismatch for p in ps),
             "evidence_rate": passed / checked if checked else None,
+            "benchmarked": sum(1 for p in ps if p.benchmark_status in ("match", "differ")),
+            "benchmark_matched": sum(1 for p in ps if p.benchmark_status == "match"),
             "llm_calls": sum(p.llm_calls for p in ps),
             "llm_cost_usd": round(sum(p.llm_cost_usd for p in ps), 4),
         }
 
+
+BENCHMARK_LABELS = {"match": "일치", "differ": "차이", "none": "산정 전"}
 
 CSV_COLUMNS: list[tuple[str, str]] = [
     ("id", "프로젝트 ID"),
@@ -300,6 +312,8 @@ CSV_COLUMNS: list[tuple[str, str]] = [
     ("qa_warnings", "QA 경고"),
     ("quality_outcome", "품질관리 결과"),
     ("quality_fixes", "보완 항목"),
+    ("benchmark", "과거 보고서 대조"),
+    ("benchmark_max_diff_pct", "대조 최대 차이(%)"),
     ("llm_calls", "AI 호출"),
     ("llm_cost_usd", "AI 비용(USD)"),
 ]
@@ -344,6 +358,8 @@ def csv_row(p: ProjectMetrics, *, anonymous: bool = False) -> dict[str, Any]:
         "qa_warnings": p.qa_warnings,
         "quality_outcome": p.quality_outcome,
         "quality_fixes": p.quality_fixes,
+        "benchmark": BENCHMARK_LABELS.get(p.benchmark_status or "", ""),
+        "benchmark_max_diff_pct": p.benchmark_max_diff_pct,
         "llm_calls": p.llm_calls,
         "llm_cost_usd": p.llm_cost_usd,
     }
