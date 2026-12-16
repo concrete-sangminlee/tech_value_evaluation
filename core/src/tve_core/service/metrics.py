@@ -33,7 +33,7 @@ from ..timelog import (
     TimeEntry,
     TimeLog,
 )
-from ..worklist import Step, WorkItem, last_return, steps
+from ..worklist import ProjectTodo, Step, WorkItem, last_return, steps
 from ._common import NotFoundError, StateError, _report_sha, _utc
 from .exports import ExportsLayer
 
@@ -291,13 +291,15 @@ class MetricsLayer(ExportsLayer):
 
     # ---- I2 할 일 목록 ----
 
-    def worklist(self, user: User) -> list[WorkItem]:
+    def worklist(self, user: User, only: str | None = None) -> list[WorkItem]:
         """이 사용자가 지금 할 일. 직무 분리 규칙과 결재선(M1)에 걸리는 단계는 넣지 않는다."""
         items: list[WorkItem] = []
         policy = self.approval_policy()
         with self.db.session() as s:
-            rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())))
-            for row in rows:
+            query = select(ProjectRow).order_by(ProjectRow.created_at.desc())
+            if only is not None:
+                query = query.where(ProjectRow.id == only)
+            for row in list(s.scalars(query)):
                 try:
                     self._row(s, user, row.id)
                 except AuthorizationError:
@@ -362,6 +364,31 @@ class MetricsLayer(ExportsLayer):
                     step = Step(key="line", label="결재선 지정", role="evaluator")
                     items.append(self._work_item(row, graph, step, "기관 정책상 검토 전에 필요"))
         return items
+
+    def project_todo(self, user: User, pid: str) -> ProjectTodo:
+        """이 프로젝트에서 이 사용자가 지금 할 일. 없으면 누구 차례인지 (N1)."""
+        items = self.worklist(user, only=pid)
+        policy = self.approval_policy()
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            graph, line = self._graph(row), self._line(row)
+            comments = list(row.review_comments or [])
+            sha = self._latest_sha(s, pid)
+        waiting: list[str] = []
+        for step in steps(graph, comments):
+            if step.role == "evaluator":
+                who = "참여 평가자 " + ", ".join(row.members or [row.created_by])
+            elif step.role == "reviewer":
+                done = len(line.valid_signoffs(sha))
+                who = "검토자 " + (", ".join(line.reviewers) or "(지정 안 함)")
+                if policy.reviews_required > 1:
+                    who += f" · 검토 승인 {done}/{policy.reviews_required}"
+            elif step.role == "approver":
+                who = "승인자 " + (line.approver or "(지정 안 함)")
+            else:
+                continue
+            waiting.append(f"{step.label} ({who})")
+        return ProjectTodo(items=items, waiting=waiting, locked=graph.locked)
 
     def _latest_sha(self, s: Any, pid: str) -> str | None:
         rep = s.scalars(

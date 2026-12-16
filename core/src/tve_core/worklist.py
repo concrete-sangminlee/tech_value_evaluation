@@ -1,4 +1,7 @@
-"""할 일 목록 (Phase I2): 평가 그래프 상태에서 다음 단계와 그 단계를 할 역할을 정한다."""
+"""할 일 목록 (Phase I2): 평가 그래프 상태에서 다음 단계와 그 단계를 할 역할을 정한다.
+
+프로젝트 화면의 "지금 할 일" 칸(N1)은 단계마다 무엇을 어디서 하는지(``HINTS``)를 함께 보인다.
+"""
 
 from __future__ import annotations
 
@@ -74,3 +77,35 @@ class WorkItem(BaseModel):
     step: Step
     since: datetime | None = None
     note: str = ""
+
+
+# 단계별 안내: (무엇을 하는지, 프로젝트 주소 뒤에 붙는 이동 위치)
+HINTS: dict[str, tuple[str, str]] = {
+    "parameters": ("입력 화면에서 값을 채운 뒤 '파라미터 확정'을 누릅니다", "#input"),
+    "valuation": ("'가치 산정 실행'을 누릅니다", "#valuation"),
+    "report": ("'보고서 초안 만들기'를 누릅니다", "#gates"),
+    "qa": (
+        "보고서 화면에서 아래 QA 오류를 해결합니다 (빈 섹션에는 평가자 문장을 씁니다)",
+        "/report",
+    ),
+    "review": (
+        "보고서를 읽고 내부 품질관리 점검표를 채워 검토 승인하거나 보완 요청(반려)합니다",
+        "#quality",
+    ),
+    "approval": ("검토된 보고서를 확인하고 최종 승인하거나 반려합니다", "#gates"),
+    "issue": ("'발행'을 누르면 보고서 번호가 매겨지고 평가가 잠깁니다", "#gates"),
+    "returned": (
+        "반려 사유를 보고 입력·보고서를 고친 뒤 보고서 초안을 다시 만듭니다",
+        "#gates",
+    ),
+    "sections": ("보고서 화면에서 맡은 섹션을 확인하고 '섹션 승인'을 누릅니다", "/report"),
+    "line": ("검토자와 최종 승인자를 지정합니다 (기관 결재 정책)", "#approval-line"),
+}
+
+
+class ProjectTodo(BaseModel):
+    """프로젝트 화면 "지금 할 일" (N1): 이 사용자의 할 일과, 없으면 누구 차례인지."""
+
+    items: list[WorkItem]
+    waiting: list[str]
+    locked: bool = False

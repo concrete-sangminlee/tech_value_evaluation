@@ -89,3 +89,9 @@ form.owner button { margin: 0; }
 :is(input, select).iw-170 { width: 170px; } select.w-auto, input.w-auto { width: auto; }
 h3.h-sub { font-size: 15px; margin: 14px 0 4px; } h3.h-table { font-size: 14px; margin: 12px 0 6px; }
 .plain-link { color: inherit; text-decoration: none; }
+/* 프로젝트 화면 바로가기와 지금 할 일 (N1·N2) */
+nav.jump { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 14px; font-size: 13px; }
+section.todo { border-left: 4px solid var(--accent); }
+section.todo ol { margin: 4px 0 0; padding-left: 20px; } section.todo li { margin: 4px 0; }
+section.todo ul { margin: 4px 0; font-size: 13px; }
+button.link { background: none; border: 0; padding: 0 4px; margin: 0; color: var(--muted); font-size: 12px; text-decoration: underline; cursor: pointer; }

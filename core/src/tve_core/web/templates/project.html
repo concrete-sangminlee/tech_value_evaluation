@@ -5,6 +5,31 @@
 <h1>{{ project.name }}</h1>
 {% if project.revision_of %}<p class="muted">개정 {{ project.revision }}판 · <a href="/projects/{{ project.revision_of }}">이전 판 보기</a></p>{% endif %}
 <p class="muted">평가기준일 {{ project.valuation_date }} · {{ PURPOSES.get(project.purpose, project.purpose) }} · 작성자 {{ project.created_by }}{% if locked %} · <span class="chip s-done">발행됨 (잠김)</span>{% endif %}</p>
+<nav class="jump" aria-label="화면 안 바로가기">
+  <a href="#graph">단계</a><a href="#documents">자료함</a><a href="#members">참여자</a><a href="#engagement">기본사항</a><a href="#input">입력</a><a href="#valuation">가치 산정</a><a href="#benchmark">과거 대조</a><a href="#gates">보고서·결재</a><a href="#time">작업 시간</a>
+  <a href="/projects/{{ project.id }}/inputs">입력 화면 ↗</a>{% if report %}<a href="/projects/{{ project.id }}/report">보고서 화면 ↗</a>{% endif %}
+</nav>
+
+<section class="card todo" id="todo">
+  <h2>지금 할 일</h2>
+  {% if todo.items %}
+  <ol>
+    {% for item in todo.items %}{% set hint = todo_hints.get(item.step.key) %}
+    <li><strong>{{ item.step.label }}</strong>{% if hint %} · {{ hint[0] }} <a href="{{ ('/projects/' ~ project.id ~ hint[1]) if hint[1].startswith('/') else hint[1] }}">바로 가기</a>{% endif %}
+      {% if item.note %}<br><span class="muted">{{ item.note }}</span>{% endif %}
+      {% if item.step.key in ('qa', 'returned') and qa and qa.errors %}
+      <ul>{% for i in qa.errors[:5] %}<li class="issue-error">{{ i.message }}{% if i.section_id %} · <a href="/projects/{{ project.id }}/report#{{ i.sentence_id or i.section_id }}">보고서에서 보기</a>{% endif %}</li>{% endfor %}
+        {% if qa.errors | length > 5 %}<li class="muted">외 {{ qa.errors | length - 5 }}건은 <a href="/projects/{{ project.id }}/report">보고서 화면</a>에서</li>{% endif %}</ul>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% elif todo.locked %}
+  <p>발행된 평가입니다. 바꿀 것이 있으면 아래 <a href="#gates">보고서·결재</a>에서 개정판을 만듭니다.</p>
+  {% else %}
+  <p class="muted">지금 내 차례인 일은 없습니다.{% if todo.waiting %} 다음 차례: {{ todo.waiting | join(' / ') }}{% endif %}</p>
+  {% endif %}
+</section>
 
 <section class="card" id="graph">
   <h2>평가 단계 <span class="muted">({{ project.progress[0] }} / {{ project.progress[1] }})</span></h2>
@@ -15,7 +40,7 @@
       <td>{{ n.label }}{% if n.gate %} <span class="chip">게이트</span>{% endif %}{% if n.optional and n.status not in ('done', 'confirmed') %} <span class="muted">선택</span>{% endif %}</td>
       <td><span class="chip s-{{ n.status }}">{{ n.status_label }}</span></td>
       <td class="muted">{{ n.by or '' }}</td>
-      <td class="muted">{{ n.note or '' }}</td>
+      <td class="muted">{{ n.note or '' }}{% if n.id == 'qa' and report and n.status == 'failed' %} · <a href="/projects/{{ project.id }}/report">보고서에서 보기</a>{% endif %}</td>
     </tr>
     {% endfor %}
   </table>
@@ -56,14 +81,19 @@
 
 <section class="card" id="members">
   <h2>참여 평가자</h2>
-  <p>{% for m in members %}<span class="chip">{{ m }}{% if m == project.created_by %} (작성자){% endif %}</span> {% endfor %}</p>
-  {% if user.username == project.created_by or user.has('admin') %}
+  {% set can_members = (user.username == project.created_by or user.has('admin')) and not locked %}
+  <p>{% for m in members %}<span class="chip">{{ m }}{% if m == project.created_by %} (작성자){% endif %}</span>{% if can_members and m != project.created_by %}<form class="inline" method="post" action="/projects/{{ project.id }}/members"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="username" value="{{ m }}"><input type="hidden" name="action" value="remove"><button class="link" title="참여자에서 빼기" aria-label="{{ m }} 빼기">빼기</button></form>{% endif %} {% endfor %}</p>
+  {% if can_members %}
+  {% set line_people = approval.line.reviewers + ([approval.line.approver] if approval.line.approver else []) %}
+  {% set addable = evaluator_options | rejectattr(0, 'in', members) | rejectattr(0, 'in', line_people) | list %}
+  {% if addable %}
   <form class="inline" method="post" action="/projects/{{ project.id }}/members">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input class="iw-160" type="text" name="username" placeholder="아이디" required aria-label="참여자 아이디">
-    <select class="iw-90" name="action" aria-label="추가 또는 제외"><option value="add">추가</option><option value="remove">제외</option></select>
-    <button class="secondary">적용</button>
+    <input type="hidden" name="action" value="add">
+    <select class="iw-170" name="username" aria-label="추가할 평가자">{% for u, name in addable %}<option value="{{ u }}">{{ name }} ({{ u }})</option>{% endfor %}</select>
+    <button class="secondary">참여자 추가</button>
   </form>
+  {% else %}<span class="muted">더 넣을 수 있는 평가자가 없습니다.</span>{% endif %}
   <span class="muted">검토·승인은 작성자가 아닌 검토자·승인자가 합니다 (직무 분리). 보고서 섹션 담당은 {% if report %}<a href="/projects/{{ project.id }}/report">보고서 화면</a>{% else %}보고서 초안을 만든 뒤 보고서 화면{% endif %}에서 작성자가 정합니다.</span>
   {% endif %}
 </section>
@@ -74,6 +104,7 @@
   {% set missing = engagement.missing() %}
   {% if missing %}<p class="issue-warning">비어 있는 항목: {% for code, sev, label in missing %}{{ label }}{% if sev == 'error' %} (필수){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
   {% set ro = locked or not user.has('evaluator') %}
+  <details{% if missing %} open{% endif %}><summary>{{ '내용 보기·고치기' if not missing else '작성하기' }}{% if not missing %} <span class="muted">필수 기재사항을 모두 적었습니다 (의뢰자: {{ engagement.client }})</span>{% endif %}</summary>
   <form method="post" action="/projects/{{ project.id }}/engagement">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label>의뢰자 (필수)<input type="text" name="client" maxlength="2000" value="{{ engagement.client }}" {% if ro %}disabled{% endif %} placeholder="예: 주식회사 가상기술"></label></p>
@@ -85,6 +116,7 @@
     <p><label>제반 가정 및 제한조건 (필수, 한 줄에 하나)<textarea name="limitations" rows="5" {% if ro %}disabled{% endif %}>{{ engagement.limitations | join('\n') }}</textarea></label></p>
     {% if not ro %}<button>저장</button>{% endif %}
   </form>
+  </details>
 </section>
 
 <section class="card" id="analysis">
@@ -194,7 +226,7 @@
   <p class="muted">이미 발행한 과거 건을 이 시스템으로 다시 평가할 때, 그 보고서의 핵심 수치를 적으면 항목별로 비교하고 차이가 난 곳을 알려 줍니다. 파일럿 지표의 "산정 결과 일치"에 들어갑니다.</p>
   {% endif %}
   {% if user.username in members and user.has('evaluator') %}
-  <details {% if not comparison.rows %}open{% endif %}><summary>{{ '수치 고치기' if comparison.rows else '과거 보고서 수치 적기' }}</summary>
+  <details><summary>{{ '수치 고치기' if comparison.rows else '과거 보고서 수치 적기' }}</summary>
   <form method="post" action="/projects/{{ project.id }}/benchmark">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="grid">
@@ -245,7 +277,7 @@
   {% for c in review_comments %}
   <p class="issue-warning">{{ c.at[:16].replace('T', ' ') }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
   {% endfor %}
-  {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>{% endif %}
+  {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>{{ '보고서 초안 다시 만들기' if report else '보고서 초안 만들기' }}</button></form>{% if report and not locked %} <span class="muted">입력·산정 결과를 다시 반영합니다. 평가자가 쓰거나 고친 문장은 이어지고, 섹션 승인은 산정 결과가 같을 때만 남습니다.</span>{% endif %}{% endif %}
   {% set verdict_label = {'ok': '적합', 'fix': '보완', 'na': '해당 없음'} %}
   {% if report and approval.may_review and approval.signed and not locked %}
   <form method="post" action="/projects/{{ project.id }}/return">
