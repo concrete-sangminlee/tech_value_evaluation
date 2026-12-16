@@ -61,6 +61,8 @@ def register(app: FastAPI, ui: Ui) -> None:
         except forms.FormError as exc:
             flash(request, str(exc), "error")
             return RedirectResponse(f"/projects/{pid}/inputs#{section_id}", status_code=303)
+        # 평가자가 고르지 않은 계산 방식은 기관 기본값으로 채운다 (Q4)
+        draft = service.calc_defaults().fill(draft)
         errors = service.save_input_section(user, pid, draft, notes, section_id)
         mine = forms.section_errors(section, errors)
         if mine:

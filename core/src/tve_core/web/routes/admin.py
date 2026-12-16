@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from ...approval import MAX_REVIEWERS, ApprovalPolicy
 from ...auth import AuthorizationError, Role
+from ...calc_defaults import CHOICES as CALC_CHOICES
 from ...engagement import Engagement
 from ...institution import InstitutionProfile, Qualification
 from ...quality import DEFAULT_CHECKLIST, HINTS
@@ -170,6 +171,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             report_no_example=report_no_example(service.institution().report_no_format),
             report_no_tokens=REPORT_NO_TOKENS,
             approval_policy=service.approval_policy(),
+            calc_defaults=service.calc_defaults(),
+            calc_choices=CALC_CHOICES,
             max_reviewers=MAX_REVIEWERS,
         )
         if error:
@@ -250,6 +253,18 @@ def register(app: FastAPI, ui: Ui) -> None:
             return institution_view(request, error=str(exc), defaults_form=data)
         flash(request, "평가 기본사항 기본 문구를 저장했습니다. 새로 만드는 평가부터 적용됩니다")
         return RedirectResponse("/admin/institution#defaults", status_code=303)
+
+    @app.post("/admin/institution/calc")
+    async def save_calc_defaults(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        data = {k: str(form.get(k) or "") for k, *_ in CALC_CHOICES if form.get(k)}
+        try:
+            service.set_calc_defaults(user_of(request), data)
+        except ValueError as exc:
+            return institution_view(request, error=str(exc))
+        flash(request, "계산 방식 기본값을 저장했습니다. 이후 입력에서 고르지 않은 칸에 적용됩니다")
+        return RedirectResponse("/admin/institution#calc", status_code=303)
 
     @app.post("/admin/institution/checklist")
     async def save_checklist(request: Request) -> Response:

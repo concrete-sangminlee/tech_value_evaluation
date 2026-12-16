@@ -292,6 +292,15 @@ SECTIONS: tuple[Section, ...] = (
                 scalar_ok=True,
             ),
             Field(
+                "operating.nwc_idle",
+                "매출이 없는 해(준비기간)의 운전자본 (고르지 않으면 기관 기본값)",
+                "select",
+                options=(
+                    ("release", "매출 × 비율대로 0이 되어 환입, 매출이 생기면 다시 투입"),
+                    ("hold", "직전 잔액 유지, 매출이 생기는 해에 차이만 투입"),
+                ),
+            ),
+            Field(
                 "operating.investment_recovery",
                 "마지막 해 투자액 회수 포함 (가이드 p.96)",
                 "checkbox",
@@ -308,7 +317,7 @@ SECTIONS: tuple[Section, ...] = (
         (
             Field(
                 "operating.peers.weighting",
-                "평균 방식 (고르지 않으면 최근 연도 가중평균)",
+                "평균 방식 (고르지 않으면 기관 기본값)",
                 "select",
                 options=(
                     ("recent", "최근 연도 가중평균 (오래된 해부터 1, 2, 3 …)"),
@@ -724,6 +733,16 @@ SECTIONS: tuple[Section, ...] = (
             Field("cost.economic_obsolescence.elapsed_years", "경과연수", unit="년"),
             Field("cost.economic_obsolescence.useful_life_years", "내용연수", unit="년"),
             Field("cost.economic_obsolescence.rationale", "경제적 진부화 근거", "text"),
+            Field(
+                "cost.obsolescence_order",
+                "진부화 차감 순서 (고르지 않으면 기관 기본값)",
+                "select",
+                options=(
+                    ("parallel", "두 진부화를 모두 원가 기준으로 계산해 함께 뺀다"),
+                    ("sequential", "기능적 진부화를 먼저 빼고 남은 금액에 경제적 진부화 적용"),
+                ),
+                help="비율·경과연수로 넣은 경제적 진부화에만 영향이 있습니다",
+            ),
         ),
         special=("cost_rows",),
         purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
@@ -738,8 +757,17 @@ SECTIONS: tuple[Section, ...] = (
         (
             Field("market", "시장접근법을 함께 적용 (유사 기술의 거래사례가 있을 때)", "checkbox"),
             Field(
+                "market.adjustment",
+                "조정 방식 (고르지 않으면 기관 기본값)",
+                "select",
+                options=(
+                    ("multiply", "비교 요소별 조정 비율의 곱"),
+                    ("add", "1 + Σ(조정 비율 − 1), 증감률의 합"),
+                ),
+            ),
+            Field(
                 "market.aggregation",
-                "대표값",
+                "대표값 (고르지 않으면 기관 기본값)",
                 "select",
                 options=(
                     ("median", "채택 사례 조정가액의 중앙값"),
@@ -751,8 +779,9 @@ SECTIONS: tuple[Section, ...] = (
         special=("market_rows",),
         purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
         error_prefixes=("market",),
-        intro="조정가액 = 거래금액 × 시점수정 배수 × 비교 요소별 조정 비율 (대상기술 ÷ "
-        "사례기술, 1.10이면 대상기술이 10% 우위). 사례기술과 대상기술의 차이에 대한 분석 "
+        intro="조정가액 = 거래금액 × 시점수정 배수 × 조정 배수. 조정 비율은 대상기술 ÷ "
+        "사례기술 (1.10이면 대상기술이 10% 우위)이고, 조정 배수는 비율의 곱 또는 증감률의 합으로 "
+        "구합니다. 사례기술과 대상기술의 차이에 대한 분석 "
         "근거를 적어야 하고, 조정이 어려우면 다른 방법이 적절합니다 (가이드 p.26).",
     ),
     Section(

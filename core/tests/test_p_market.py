@@ -203,7 +203,8 @@ def test_peers_form_applies_average(
     draft, errors = service.input_draft(kim, pid)
     assert errors == [], errors
     peers = draft["operating"]["peers"]
-    assert peers["apply"] == ["cogs_ratio"] and "weighting" not in peers
+    assert peers["apply"] == ["cogs_ratio"]
+    assert peers["weighting"] == "recent"  # 고르지 않으면 기관 기본값
     assert [c["name"] for c in peers["companies"]] == ["갑", "을", "병"]
     assert peers["companies"][0]["years"][1] == {"year": 2024, "cogs_ratio": 0.62}
     assert "cogs_ratio" not in draft["operating"]  # 유사기업 평균으로 대신한다

@@ -61,7 +61,9 @@ class ProjectsLayer(OrganizationLayer):
                     valuation_date=valuation_date,
                     created_by=user.username,
                     graph=graph.dump(),
-                    input_draft=input_template(name, valuation_date, purpose, currency_unit),
+                    input_draft=self.calc_defaults().fill(
+                        input_template(name, valuation_date, purpose, currency_unit)
+                    ),
                     members=[user.username],
                     # 기관 기본 문구를 복사한다: 나중에 기관 문구를 바꿔도 이 평가는 바뀌지 않는다
                     engagement=Engagement.for_purpose(

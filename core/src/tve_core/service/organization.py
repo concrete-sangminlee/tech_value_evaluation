@@ -13,6 +13,7 @@ from tve_engine.reference import ReferenceStore, ReferenceTable
 
 from ..approval import ApprovalPolicy
 from ..auth import Role, User, require
+from ..calc_defaults import CalcDefaults
 from ..documents import Document
 from ..documents.safety import check_size, check_zip
 from ..engagement import EngagementDefaults
@@ -239,6 +240,24 @@ class OrganizationLayer(AccountsLayer):
         if changed:
             self._set_setting("engagement_defaults", defaults.model_dump(mode="json"), user)
             self.audit.append(user.actor, "institution.defaults", None, {"changed": changed})
+        return defaults
+
+    def calc_defaults(self) -> CalcDefaults:
+        """기관 계산 방식 기본값 (Q4). 등록하지 않았으면 엔진 기본 방식."""
+        with self.db.session() as s:
+            row = s.get(SettingRow, "calc_defaults")
+            return CalcDefaults.model_validate(row.value if row and row.value else {})
+
+    def set_calc_defaults(self, user: User, data: dict[str, Any]) -> CalcDefaults:
+        require(user, Role.ADMIN)
+        try:
+            defaults = CalcDefaults.model_validate(data)
+        except ValidationError:
+            raise ValueError("계산 방식 기본값: 선택지에 없는 값입니다") from None
+        changed = defaults.changed_fields(self.calc_defaults())
+        if changed:
+            self._set_setting("calc_defaults", defaults.model_dump(mode="json"), user)
+            self.audit.append(user.actor, "institution.calc_defaults", None, {"changed": changed})
         return defaults
 
     def quality_checklist(self) -> Checklist:

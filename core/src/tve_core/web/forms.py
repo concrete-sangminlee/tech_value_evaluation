@@ -279,7 +279,7 @@ ROYALTY_MODEL2_TEMPLATE: dict[str, Any] = {
 
 RNPV_TEMPLATE: dict[str, Any] = {"variant": "general", "stages": []}
 COST_TEMPLATE: dict[str, Any] = {"method": "historical", "items": []}
-MARKET_TEMPLATE: dict[str, Any] = {"aggregation": "median", "comparables": []}
+MARKET_TEMPLATE: dict[str, Any] = {"comparables": []}  # 대표값·조정 방식은 기관 기본값
 TEMPLATES = {
     "royalty": ROYALTY_MODEL2_TEMPLATE,
     "rnpv": RNPV_TEMPLATE,
@@ -603,7 +603,7 @@ def _peer_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
         peers = {}
         set_path(draft, "operating.peers", peers)
     if not peers.get("weighting"):
-        peers.pop("weighting", None)  # 고르지 않으면 엔진 기본값 (최근 연도 가중평균)
+        peers.pop("weighting", None)  # 고르지 않으면 기관 기본값 (calc_defaults)
     peers["companies"] = list(companies.values())
     peers["apply"] = [k for k in ("cogs_ratio", "sga_ratio") if form.get(f"peer.apply.{k}") == "on"]
 

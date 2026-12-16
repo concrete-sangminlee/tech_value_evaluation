@@ -59,6 +59,20 @@
     <button>기본 문구 저장</button>
   </form>
 </section>
+<section class="card w-860" id="calc">
+  <h2>계산 방식 기본값</h2>
+  <p class="muted">실무가이드가 산식을 정하지 않아 고를 수 있게 한 계산 방식입니다. 평가자가 입력 화면에서 고르지 않으면 이 값이 들어갑니다. 값은 평가 입력에 그대로 적히므로, 여기서 바꿔도 이미 저장한 평가의 계산은 바뀌지 않습니다. 괄호 안은 도메인 자문 질문지의 질문 번호입니다.</p>
+  <form method="post" action="/admin/institution/calc">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for key, title, options, question in calc_choices %}
+    <p><label>{{ title }} ({{ question }})
+      <select name="{{ key }}">
+        {% for value, label in options %}<option value="{{ value }}" {% if calc_defaults[key] == value %}selected{% endif %}>{{ label }}{% if loop.first %} (엔진 기본){% endif %}</option>{% endfor %}
+      </select></label></p>
+    {% endfor %}
+    <button>계산 방식 저장</button>
+  </form>
+</section>
 <section class="card w-860" id="checklist">
   <h2>품질관리 점검표</h2>
   <p>현재 점검표: <strong>{{ checklist.title }}</strong> · 항목 {{ checklist.items | length }}개</p>
