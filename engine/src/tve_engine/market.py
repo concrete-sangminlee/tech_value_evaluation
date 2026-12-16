@@ -1,10 +1,11 @@
 """시장접근법: 거래사례비교법 (2021 실무가이드 pp.26~27, 「기술평가기준 운영지침」 제37조).
 
-    사례별 조정가액 = 거래금액 × 시점수정 배수 × Π 비교 요소별 조정 비율
+    사례별 조정가액 = 거래금액 × 시점수정 배수 × 조정 배수
+    조정 배수 = Π 비교 요소별 조정 비율 (곱) 또는 1 + Σ(조정 비율 − 1) (합)
     시장접근법 가치 = 채택 사례 조정가액의 중앙값 (또는 평균)
 
 가이드는 "사례기술과 대상기술의 차이를 조정하여 적정가치를 산출하고 차이에 대한 분석근거를
-제시해야 한다"고만 적고 조정 산식은 정하지 않는다. 곱셈 조정과 중앙값 집계는 엔진이 정한 방식이다.
+제시해야 한다"고만 적고 조정 산식은 정하지 않는다. 곱·합 조정과 중앙값 집계는 엔진이 정한 방식이다.
 """
 
 from __future__ import annotations
@@ -25,13 +26,13 @@ SPREAD_WARNING = 2.0  # 채택 사례 조정가액 최대 ÷ 최소
 
 
 def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> MarketResult:
-    rec.assume("market.formula")
+    rec.assume("market.formula" if inp.adjustment == "multiply" else "market.additive")
     rec.assume(f"market.{inp.aggregation}")
     if not (inp.rationale or "").strip():
         rec.warn("시장접근법을 쓰는 이유와 거래사례 선정 기준(market.rationale)을 적으세요")
     cases: list[MarketComparableResult] = []
     for i, c in enumerate(inp.comparables):
-        factor = math.prod(a.ratio for a in c.adjustments)
+        factor = adjustment_factor(c, inp.adjustment)
         adjusted = c.price * c.time_factor * factor
         cases.append(
             MarketComparableResult(
@@ -45,7 +46,11 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
                 source=c.source,
             )
         )
-        detail = " × ".join(f"{a.factor} {a.ratio:g}" for a in c.adjustments) or "조정 없음"
+        if inp.adjustment == "multiply":
+            detail = " × ".join(f"{a.factor} {a.ratio:g}" for a in c.adjustments) or "조정 없음"
+        else:
+            terms = " + ".join(f"{a.factor} {a.ratio - 1:+g}" for a in c.adjustments)
+            detail = f"1 + {terms}" if terms else "조정 없음"
         rec.step(
             f"market.case[{i}]",
             f"거래사례: {c.name}" + ("" if c.adopted else " (불채택)"),
@@ -96,6 +101,12 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
     )
 
 
+def adjustment_factor(c: MarketComparable, mode: str) -> float:
+    if mode == "multiply":
+        return math.prod(a.ratio for a in c.adjustments)
+    return 1 + sum(a.ratio - 1 for a in c.adjustments)
+
+
 def _case_warnings(c: MarketComparable, factor: float, valuation_year: int, rec: Recorder) -> None:
     if not c.adopted:
         if not (c.note or "").strip():
@@ -114,7 +125,7 @@ def _case_warnings(c: MarketComparable, factor: float, valuation_year: int, rec:
     lo, hi = ADJUSTMENT_RANGE
     if not lo <= factor <= hi:
         rec.warn(
-            f"거래사례 '{c.name}'의 조정 비율 곱이 {factor:.2f}배입니다. 대상기술의 차별화된 "
+            f"거래사례 '{c.name}'의 조정 배수가 {factor:.2f}배입니다. 대상기술의 차별화된 "
             "특성을 조정하기 어렵다면 다른 평가방법이 적절합니다 (2021 실무가이드 p.26)"
         )
     if c.time_factor != 1 and not (c.time_basis or "").strip():

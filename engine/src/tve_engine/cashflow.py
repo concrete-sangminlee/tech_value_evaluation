@@ -155,6 +155,8 @@ class OperatingRatios:
     capex: tuple[float, ...]
     nwc: tuple[float, ...]
     investment_recovery: bool = True
+    # 매출이 0인 기간에 운전자본 잔액을 유지한다 (OperatingInput.nwc_idle="hold")
+    nwc_hold: bool = False
     # 업종 평균 방식(가이드 p.95): 자본적지출 = (매출ₜ − 매출ₜ₋₁) × 유·무형자산 비중ₜ + 감가상각비ₜ
     asset_intensity: tuple[float, ...] | None = None
 
@@ -195,7 +197,7 @@ def compute_rows(
         else:
             capex = rev * ratios.capex[i]
         previous_revenue = rev
-        nwc = rev * ratios.nwc[i]
+        nwc = previous_nwc if ratios.nwc_hold and rev == 0 else rev * ratios.nwc[i]
         delta_nwc = nwc - previous_nwc
         previous_nwc = nwc
         fcf_annual = nopat + depreciation - capex - delta_nwc

@@ -75,3 +75,27 @@ def test_historical_without_restatement_warns() -> None:
         )
     )
     assert any("환산하지 않았습니다" in w for w in r.warnings)
+
+
+def test_sequential_obsolescence() -> None:
+    def run(order: str) -> Any:
+        return evaluate(
+            make_input(
+                _cost(
+                    functional_obsolescence={"rate": 0.25},
+                    economic_obsolescence={"elapsed_years": 3, "useful_life_years": 12},
+                    obsolescence_order=order,
+                )
+            )
+        ).cost
+
+    parallel, sequential = run("parallel"), run("sequential")
+    assert math.isclose(parallel.economic_obsolescence, 400 * 0.25)
+    # 순차: 경제적 진부화는 기능적 진부화(100)를 뺀 300에 적용한다
+    assert math.isclose(sequential.economic_obsolescence, 300 * 0.25)
+    assert math.isclose(sequential.value, 400 - 100 - 75)
+    r = evaluate(
+        make_input(_cost(economic_obsolescence={"amount": 30}, obsolescence_order="sequential"))
+    )
+    assert r.cost is not None and math.isclose(r.cost.value, 370)  # 금액 입력은 순서와 무관
+    assert "cost.sequential_obsolescence" in {a.id for a in r.assumptions}
