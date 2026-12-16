@@ -137,6 +137,61 @@ def _transfer_partial() -> ValuationInput:
 
 
 CASES.append(("transfer_partial_period", _transfer_partial()))
+# Phase Q 선택 방식: 진부화 순차 차감, 시장접근법 합 조정, 준비기간 운전자본 유지
+CASES.append(
+    (
+        "cost_sequential",
+        make_input(
+            {
+                "cost": {
+                    "method": "replacement",
+                    "items": [{"name": "인건비", "amount": 300}],
+                    "functional_obsolescence": {"rate": 0.2},
+                    "economic_obsolescence": {"rate": 0.1},
+                    "obsolescence_order": "sequential",
+                }
+            }
+        ),
+    )
+)
+CASES.append(
+    (
+        "market_additive",
+        make_input(
+            {
+                "market": {
+                    "adjustment": "add",
+                    "aggregation": "mean",
+                    "comparables": [
+                        {
+                            "name": "A",
+                            "price": 400,
+                            "adjustments": [
+                                {"factor": "기술성", "ratio": 1.1},
+                                {"factor": "권리성", "ratio": 0.9},
+                                {"factor": "시장성", "ratio": 1.2},
+                            ],
+                        },
+                        {"name": "B", "price": 500},
+                    ],
+                }
+            }
+        ),
+    )
+)
+for _mode in ("release", "hold"):
+    CASES.append(
+        (
+            f"nwc_idle_{_mode}",
+            make_input(
+                {
+                    "economic_life": {"years": 3, "commercialization_lead_years": 2},
+                    "revenue": {"values": [0, 0, 100, 120, 130]},
+                    "operating": {"nwc_ratio": 0.15, "nwc_idle": _mode},
+                }
+            ),
+        )
+    )
 CASES.append(
     (
         "capex_industry_average",

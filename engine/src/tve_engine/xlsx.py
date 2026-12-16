@@ -516,6 +516,12 @@ def _write_calc(
         else:
             formulas["capex"] = f"={c('revenue', i)}*{per_year['capex'][i]}"
         formulas["nwc"] = f"={c('revenue', i)}*{per_year['nwc'][i]}"
+        if resolved.ratios.nwc_hold:
+            # 매출이 0인 기간은 직전 잔액 유지 (엔진 OperatingInput.nwc_idle="hold")
+            prev_nwc = f"{refs['base_revenue']}*{per_year['nwc'][0]}" if i == 0 else c("nwc", i - 1)
+            formulas["nwc"] = (
+                f"=IF({c('revenue', i)}=0,{prev_nwc},{c('revenue', i)}*{per_year['nwc'][i]})"
+            )
         if i == 0:
             formulas["delta_nwc"] = f"={c('nwc', 0)}-{refs['base_revenue']}*{per_year['nwc'][0]}"
         else:
@@ -845,7 +851,8 @@ def _write_cost(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> 
     r = last + 2
     ws.cell(r, 1, "원가").font = HEADER_FONT
     ws.cell(r, 5, f"=SUM(E{first}:E{last})").number_format = FMT_MONEY
-    base = f"$E${r}"
+    base = base_cell = f"$E${r}"
+    sequential = spec.obsolescence_order == "sequential"
     rows: dict[str, int] = {}
     for key, label, adj in (
         ("opportunity", "기회비용", spec.opportunity_cost),
@@ -856,6 +863,9 @@ def _write_cost(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> 
         rows[key] = r
         ws.cell(r, 1, label)
         formula: object = 0
+        # 순차 차감: 경제적 진부화는 기능적 진부화를 뺀 원가에 적용한다 (엔진 cost.after_functional)
+        if key == "economic" and sequential:
+            base = f"MAX(0,{base_cell}-$E${rows['functional']})"
         if adj is not None and adj.amount is not None:
             cell = ws.cell(r, 2, adj.amount)
             cell.number_format, cell.fill = FMT_MONEY, INPUT_FILL
@@ -881,7 +891,7 @@ def _write_cost(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> 
     total = ws.cell(
         r,
         5,
-        f"=MAX(0,{base}+E{rows['opportunity']}-E{rows['functional']}-E{rows['economic']})",
+        f"=MAX(0,{base_cell}+E{rows['opportunity']}-E{rows['functional']}-E{rows['economic']})",
     )
     total.number_format, total.font = FMT_MONEY, HEADER_FONT
     ws.cell(r + 2, 1, cost.limitation)
@@ -898,7 +908,7 @@ def _write_market(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -
         "거래사례",
         "거래금액",
         "시점수정 배수",
-        "조정 비율 곱",
+        "조정 배수" if spec.adjustment == "add" else "조정 비율 곱",
         "조정가액",
         "채택",
         "거래연도",
@@ -928,7 +938,13 @@ def _write_market(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -
             ws.cell(d, 4, adj.rationale or "")
             cells.append(f"C{d}")
             d += 1
-        ws.cell(r, 4, "=" + "*".join(cells) if cells else 1).number_format = "0.0000"
+        if not cells:
+            factor: object = 1
+        elif spec.adjustment == "multiply":
+            factor = "=" + "*".join(cells)
+        else:
+            factor = "=1+" + "+".join(f"({x}-1)" for x in cells)
+        ws.cell(r, 4, factor).number_format = "0.0000"
         ws.cell(r, 5, f"=B{r}*C{r}*D{r}").number_format = FMT_MONEY
         ws.cell(r, 6, "예" if case.adopted else "아니오")
         if case.year is not None:

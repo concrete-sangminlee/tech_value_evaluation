@@ -283,11 +283,14 @@ def _resolve(
         capex=tuple(expand_series("operating.capex_ratio", op.capex_ratio, n)),
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
         investment_recovery=op.investment_recovery,
+        nwc_hold=op.nwc_idle == "hold",
         asset_intensity=tuple(expand_series("operating.asset_intensity", op.asset_intensity, n))
         if op.capex_method == "industry_average" and op.asset_intensity is not None
         else None,
     )
     _sanity(inp, ratios, rec)
+    if any(r == 0 for r in revenue) and any(x > 0 for x in ratios.nwc):
+        rec.assume("nwc.idle_hold" if ratios.nwc_hold else "nwc.idle_release")
     tax = resolve_tax(inp.tax, inp.meta.currency_unit, store, rec, [p.year for p in periods])
     contribution = resolve_contribution(inp.contribution, inp.meta.methodology, rec)
     discount = resolve_discount_rate(inp.discount_rate, store, rec)

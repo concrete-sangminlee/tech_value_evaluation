@@ -324,6 +324,11 @@ class OperatingInput(StrictModel):
         default=None, description="industry_average: 직접 추정이 어려운 사유와 업종 자료 출처"
     )
     nwc_ratio: RatioSeries = Field(default=0.0, description="순운전자본 비율 (매출 대비 잔액)")
+    nwc_idle: Literal["release", "hold"] = Field(
+        default="release",
+        description="매출이 0인 기간(사업화 준비기간 등)의 운전자본. release: 매출 × 비율대로 "
+        "0으로 줄어 환입된다. hold: 직전 잔액을 유지하고 매출이 생기는 해에 차이만 투입한다",
+    )
     investment_recovery: bool = Field(
         default=True,
         description="마지막 기간에 투자액 회수(자본적지출 누계 − 감가상각 누계 "
@@ -904,6 +909,11 @@ class CostInput(StrictModel):
     economic_obsolescence: CostAdjustment | None = Field(
         default=None, description="내용연수 기간 동안의 진부화율로 환산"
     )
+    obsolescence_order: Literal["parallel", "sequential"] = Field(
+        default="parallel",
+        description="parallel: 두 진부화를 모두 원가 기준으로 계산해 함께 뺀다. sequential: "
+        "기능적 진부화를 먼저 빼고, 경제적 진부화(비율·경과연수)는 남은 금액에 적용한다",
+    )
     rationale: str | None = Field(default=None, description="원가접근법을 쓰는 이유")
 
     @model_validator(mode="after")
@@ -944,11 +954,16 @@ class MarketComparable(StrictModel):
 class MarketInput(StrictModel):
     """시장접근법: 거래사례비교법 (2021 실무가이드 pp.26~27, 「기술평가기준 운영지침」 제37조).
 
-    사례별 조정가액 = 거래금액 × 시점수정 배수 × Π 비교 요소별 조정 비율.
+    사례별 조정가액 = 거래금액 × 시점수정 배수 × 조정 배수.
+    조정 배수는 비교 요소별 조정 비율의 곱(multiply) 또는 1 + Σ(비율 − 1)(add)이다.
     채택 사례 조정가액의 중앙값(median) 또는 평균(mean)을 시장접근법 가치로 본다.
     """
 
     comparables: list[MarketComparable] = Field(min_length=1)
+    adjustment: Literal["multiply", "add"] = Field(
+        default="multiply",
+        description="multiply: 조정 비율의 곱. add: 1 + Σ(조정 비율 − 1), 요소별 증감률을 더한다",
+    )
     aggregation: Literal["median", "mean"] = Field(
         default="median", description="median: 중앙값, mean: 산술평균"
     )

@@ -59,7 +59,7 @@ def test_market_mean_and_warnings() -> None:
     assert "거래사례 'A'의 조정 근거가 없습니다: 기술성" in joined
     assert "거래사례 'B'은 2020년 거래인데 시점수정을 하지 않았습니다" in joined
     assert "거래사례 'C'의 시점수정 근거" in joined
-    assert "거래사례 'C'의 조정 비율 곱이 3.00배" in joined
+    assert "거래사례 'C'의 조정 배수가 3.00배" in joined
     assert "거래사례 'D'을 채택하지 않은 사유" in joined
     assert "조정가액 차이가 큽니다" in joined
 
@@ -157,3 +157,20 @@ def test_peers_scenario_and_validation() -> None:
     joined = "\n".join(result.warnings)
     assert "유사기업이 2개사" in joined and "출처가 없습니다: 갑" in joined
     assert result.peers is not None and not any(a.applied for a in result.peers.averages)
+
+
+def test_market_additive_adjustment() -> None:
+    data = _base()
+    data["market"]["adjustment"] = "add"
+    case = data["market"]["comparables"][0]
+    case["adjustments"] = [
+        {"factor": "기술성", "ratio": 1.2, "rationale": "a"},
+        {"factor": "시장성", "ratio": 0.9, "rationale": "b"},
+    ]
+    result = evaluate(ValuationInput.model_validate(data))
+    assert result.market is not None
+    first = result.market.comparables[0]
+    assert first.adjustment == pytest.approx(1.1)  # 1 + 0.2 − 0.1 (곱이면 1.08)
+    assert first.adjusted == pytest.approx(case["price"] * case["time_factor"] * 1.1)
+    ids = {a.id for a in result.assumptions}
+    assert "market.additive" in ids and "market.formula" not in ids

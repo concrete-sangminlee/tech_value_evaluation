@@ -23,7 +23,14 @@ LIMITATION = (
 
 
 def _adjustment(
-    key: str, label: str, adj: CostAdjustment | None, base: float, rec: Recorder
+    key: str,
+    label: str,
+    adj: CostAdjustment | None,
+    base: float,
+    rec: Recorder,
+    *,
+    base_label: str = "원가",
+    base_key: str = "cost.base",
 ) -> float:
     if adj is None:
         return rec.step(f"cost.{key}", label, 0.0, "금액", note="반영하지 않음")
@@ -36,8 +43,8 @@ def _adjustment(
             label,
             base * ((1 + adj.rate) ** adj.years - 1),
             "금액",
-            formula=f"원가 × ((1 + {adj.rate:.2%})^{adj.years:g} − 1)",
-            inputs=("cost.base",),
+            formula=f"{base_label} × ((1 + {adj.rate:.2%})^{adj.years:g} − 1)",
+            inputs=(base_key,),
             source=adj.rationale,
         )
     if adj.rate is not None:
@@ -47,8 +54,8 @@ def _adjustment(
             label,
             base * adj.rate,
             "금액",
-            formula=f"원가 × {adj.rate:.2%}",
-            inputs=("cost.base",),
+            formula=f"{base_label} × {adj.rate:.2%}",
+            inputs=(base_key,),
             source=adj.rationale,
         )
     if adj.elapsed_years is not None and adj.useful_life_years is not None:
@@ -59,8 +66,11 @@ def _adjustment(
             label,
             base * ratio,
             "금액",
-            formula=f"원가 × 경과 {adj.elapsed_years:g}년 ÷ 내용연수 {adj.useful_life_years:g}년",
-            inputs=("cost.base",),
+            formula=(
+                f"{base_label} × 경과 {adj.elapsed_years:g}년 "
+                f"÷ 내용연수 {adj.useful_life_years:g}년"
+            ),
+            inputs=(base_key,),
             source=adj.rationale,
         )
     return rec.step(f"cost.{key}", label, 0.0, "금액", note="반영하지 않음")
@@ -98,7 +108,27 @@ def evaluate_cost(inp: CostInput, rec: Recorder) -> CostResult:
     )
     opportunity = _adjustment("opportunity", "기회비용", inp.opportunity_cost, base, rec)
     functional = _adjustment("functional", "기능적 진부화", inp.functional_obsolescence, base, rec)
-    economic = _adjustment("economic", "경제적 진부화", inp.economic_obsolescence, base, rec)
+    if inp.obsolescence_order == "sequential":
+        rec.assume("cost.sequential_obsolescence")
+        remaining = rec.step(
+            "cost.after_functional",
+            "기능적 진부화 차감 후 원가",
+            max(base - functional, 0.0),
+            "금액",
+            formula="max(0, 원가 − 기능적 진부화)",
+            inputs=("cost.base", "cost.functional"),
+        )
+        economic = _adjustment(
+            "economic",
+            "경제적 진부화",
+            inp.economic_obsolescence,
+            remaining,
+            rec,
+            base_label="(원가 − 기능적 진부화)",
+            base_key="cost.after_functional",
+        )
+    else:
+        economic = _adjustment("economic", "경제적 진부화", inp.economic_obsolescence, base, rec)
     raw = base + opportunity - functional - economic
     if raw < 0:
         rec.warn("진부화 차감액이 원가와 기회비용의 합보다 커서 원가접근법 가치를 0으로 둡니다")
