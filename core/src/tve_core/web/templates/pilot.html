@@ -10,7 +10,7 @@
       <label>시작일 <input type="date" name="since" value="{{ report.since or '' }}"></label>
       <label>종료일 <input type="date" name="until" value="{{ report.until or '' }}"></label>
     </div>
-    <label><input type="checkbox" name="anonymous" value="1" {% if report.anonymous %}checked{% endif %} style="width:auto"> 프로젝트 이름 빼기 (기관 밖에 낼 때)</label>
+    <label><input class="w-auto" type="checkbox" name="anonymous" value="1" {% if report.anonymous %}checked{% endif %}> 프로젝트 이름 빼기 (기관 밖에 낼 때)</label>
     <button>보기</button>
     · <a href="/admin/pilot.csv{% if query %}?{{ query }}{% endif %}">CSV 내려받기</a>
   </form>
@@ -42,7 +42,7 @@
 <section class="card" id="projects">
   <h2>프로젝트별</h2>
   {% if rows %}
-  <div style="overflow-x:auto"><table class="compact">
+  <div class="scroll-x"><table class="compact">
     <tr><th>프로젝트</th>{% for key, label in stages %}<th>{{ label }}</th>{% endfor %}<th class="num">생성→발행</th><th class="num">반려</th><th class="num">작업 기록</th><th class="num">기존 방식</th><th class="num">절감</th><th class="num">감사 추정</th><th class="num">초안 그대로/고침/지움</th><th class="num">인용 통과</th><th class="num">QA 오류·경고</th><th>과거 보고서 대조</th></tr>
     {% for p, r in rows %}
     <tr>

@@ -12,19 +12,19 @@
       <td>{% if not u.sso %}
         <form class="inline" method="post" action="/admin/users/{{ u.username }}/reset-password">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="password" name="temporary" placeholder="임시 비밀번호" required minlength="10" style="width:150px;display:inline-block" aria-label="{{ u.username }} 임시 비밀번호">
+          <input class="iw-150" type="password" name="temporary" placeholder="임시 비밀번호" required minlength="10" aria-label="{{ u.username }} 임시 비밀번호">
           <button class="secondary">비밀번호 초기화</button></form>
         {% if u.mfa %}<form class="inline" method="post" action="/admin/users/{{ u.username }}/reset-mfa"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">2단계 인증 초기화</button></form>{% endif %}
         <form class="inline" method="post" action="/admin/users/{{ u.username }}/sso">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           {% if u.sso %}<button class="secondary">통합 로그인 연결 풀기</button>
-          {% else %}<input name="subject" placeholder="발급자|sub" required maxlength="255" style="width:170px;display:inline-block" aria-label="{{ u.username }} 통합 로그인 식별자">
+          {% else %}<input class="iw-170" name="subject" placeholder="발급자|sub" required maxlength="255" aria-label="{{ u.username }} 통합 로그인 식별자">
           <button class="secondary">통합 로그인 연결</button>{% endif %}</form>
       {% endif %}
         <details><summary>역할·상태</summary>
         <form class="inline" method="post" action="/admin/users/{{ u.username }}/roles">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          {% for r in roles %}<label style="margin-right:8px"><input type="checkbox" name="roles" value="{{ r.value }}" {% if r.value in u.role_values %}checked{% endif %}> {{ r.label }}</label>{% endfor %}
+          {% for r in roles %}<label class="mr-8"><input type="checkbox" name="roles" value="{{ r.value }}" {% if r.value in u.role_values %}checked{% endif %}> {{ r.label }}</label>{% endfor %}
           <button class="secondary">역할 저장</button></form>
         <form class="inline" method="post" action="/admin/users/{{ u.username }}/active">
           <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -35,7 +35,7 @@
     {% endfor %}
   </table>
 </section>
-<section class="card" style="max-width:560px">
+<section class="card w-560">
   <h2>사용자 추가</h2>
   <form method="post" action="/admin/users">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -44,7 +44,7 @@
     <p><label>임시 비밀번호 (10자 이상, 영문자·숫자 포함)<input type="password" name="password" required minlength="10"></label></p>
     <p class="muted">사용자는 첫 로그인 때 비밀번호를 바꿔야 합니다.</p>
     <p>역할:
-      {% for r in roles %}<label style="margin-right:10px"><input type="checkbox" name="roles" value="{{ r.value }}"> {{ r.label }}</label>{% endfor %}
+      {% for r in roles %}<label class="mr-10"><input type="checkbox" name="roles" value="{{ r.value }}"> {{ r.label }}</label>{% endfor %}
     </p>
     <p class="muted">직무 분리: 평가를 작성한 사람은 그 평가의 검토·승인을 할 수 없습니다.</p>
     <button>추가</button>

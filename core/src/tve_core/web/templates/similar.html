@@ -35,8 +35,8 @@
     <tr><th>평가</th><th>고른 까닭</th><th>목적</th><th>기준일</th><th>방법</th><th>수명</th><th>할인율</th><th>기여도</th><th>로열티율</th><th>평가액</th><th>보고서</th></tr>
     {% for c in view.cases %}{% set e = c.entry %}
     <tr>
-      <td style="white-space:normal"><a href="/projects/{{ e.project_id }}">{{ e.name }}</a></td>
-      <td class="muted" style="white-space:normal">{{ c.reasons | join(' · ') }}</td>
+      <td class="wrap"><a href="/projects/{{ e.project_id }}">{{ e.name }}</a></td>
+      <td class="muted wrap">{{ c.reasons | join(' · ') }}</td>
       <td>{{ purposes.get(e.purpose, e.purpose) }}</td>
       <td>{{ e.valuation_date }}</td>
       <td>{% for m in e.methods %}{{ methods[m] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>

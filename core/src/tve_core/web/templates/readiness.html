@@ -18,8 +18,8 @@
   <table>
     <tr><th>항목</th><th>상태</th><th>내용</th><th></th></tr>
     {% for i in items %}
-    <tr><td style="white-space:nowrap">{{ i.label }}</td><td style="white-space:nowrap"><span class="chip {{ status_class[i.status] }}">{{ status_label[i.status] }}</span></td><td class="muted">{{ i.detail }}</td>
-      <td style="white-space:nowrap">{% if i.link and i.status != 'ok' %}<a href="{{ i.link }}">설정하러 가기</a>{% elif i.link %}<a href="{{ i.link }}">보기</a>{% endif %}</td></tr>
+    <tr><td class="nowrap">{{ i.label }}</td><td class="nowrap"><span class="chip {{ status_class[i.status] }}">{{ status_label[i.status] }}</span></td><td class="muted">{{ i.detail }}</td>
+      <td class="nowrap">{% if i.link and i.status != 'ok' %}<a href="{{ i.link }}">설정하러 가기</a>{% elif i.link %}<a href="{{ i.link }}">보기</a>{% endif %}</td></tr>
     {% endfor %}
   </table>
 </section>

@@ -246,6 +246,7 @@ class ReportsLayer(ValuationLayer):
         known = self.evidence(user, pid) if evidence_ids is not None else {}
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
+                self._check_section(user, pid, section.id, section.title)
                 if evidence_ids is not None and not sentence.clause:
                     cited = [e for e in evidence_ids if e in known]
                     for e in cited:
@@ -262,6 +263,7 @@ class ReportsLayer(ValuationLayer):
                     sentence.first_origin = sentence.source
                 sentence.text = text
                 sentence.origin = "evaluator"
+                sentence.by = user.username
                 section.approved = False
                 break
         else:
@@ -290,13 +292,18 @@ class ReportsLayer(ValuationLayer):
         text = _clean_text(text)
         rid, draft, _ = self._require_report(user, pid, write=True)
         section = draft.section(section_id)
+        self._check_section(user, pid, section.id, section.title)
         known = self.evidence(user, pid)
         cited = [e for e in (evidence_ids or []) if e in known]
         for e in cited:
             draft.evidence[e] = known[e]
         section.sentences.append(
             Sentence(
-                id=f"e{secrets.token_hex(3)}", text=text, evidence_ids=cited, origin="evaluator"
+                id=f"e{secrets.token_hex(3)}",
+                text=text,
+                evidence_ids=cited,
+                origin="evaluator",
+                by=user.username,
             )
         )
         section.approved = False
@@ -313,6 +320,7 @@ class ReportsLayer(ValuationLayer):
                     continue
                 if sentence.clause or sentence.origin == "template":
                     raise StateError("필수 문구·양식 문구는 지울 수 없습니다")
+                self._check_section(user, pid, section.id, section.title)
                 section.sentences.remove(sentence)
                 section.approved = False
                 draft.removed.append(
@@ -343,9 +351,56 @@ class ReportsLayer(ValuationLayer):
     def approve_section(self, user: User, pid: str, section_id: str) -> QaReport:
         require(user, Role.EVALUATOR)
         rid, draft, _ = self._require_report(user, pid, write=True)
-        draft.section(section_id).approved = True
+        section = draft.section(section_id)
+        self._check_section(user, pid, section.id, section.title)
+        section.approved = True
         self.audit.append(user.actor, "report.approve_section", pid, {"section": section_id})
         return self._save_report(user, pid, rid, draft)
+
+    # ---- L1 섹션 담당 ----
+
+    def section_owners(self, user: User, pid: str) -> dict[str, str]:
+        with self.db.session() as s:
+            return dict(self._row(s, user, pid).section_owners or {})
+
+    def report_sections(self, purpose: str) -> list[tuple[str, str]]:
+        """보고서 양식의 섹션 (id, 제목). 초안이 없어도 담당을 미리 정할 수 있게."""
+        return [(sec.id, sec.title) for sec in self._spec(purpose).sections]
+
+    def assign_section(self, user: User, pid: str, section_id: str, owner: str | None) -> None:
+        """보고서 섹션 담당 평가자를 정한다 (책임 평가자=작성자 또는 관리자). None이면 해제."""
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if user.username != row.created_by and not user.has(Role.ADMIN):
+                raise AuthorizationError(
+                    "책임 평가자(작성자)나 관리자만 섹션 담당을 정할 수 있습니다"
+                )
+            if self._graph(row).locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            titles = dict(self.report_sections(row.purpose))
+            if section_id not in titles:
+                raise NotFoundError(f"보고서 섹션을 찾을 수 없습니다: {section_id}")
+            if owner is not None and owner not in (row.members or []):
+                raise ValueError("참여 평가자에게만 섹션을 맡길 수 있습니다")
+            owners = dict(row.section_owners or {})
+            before = owners.get(section_id)
+            if owner is None:
+                owners.pop(section_id, None)
+            else:
+                owners[section_id] = owner
+            row.section_owners = owners
+        if before != owner:
+            self.audit.append(
+                user.actor, "report.assign", pid, {"section": section_id, "owner": owner}
+            )
+
+    def _check_section(self, user: User, pid: str, section_id: str, title: str) -> None:
+        """담당이 정해진 섹션은 담당자와 책임 평가자(작성자)만 고친다. 감사 기록보다 먼저."""
+        with self.db.session() as s:
+            row = self._row(s, user, pid, write=True)
+            owner = (row.section_owners or {}).get(section_id)
+            if owner and user.username not in (owner, row.created_by):
+                raise AuthorizationError(f"'{title}' 섹션은 {owner} 평가자 담당입니다")
 
     def _require_report(
         self, user: User, pid: str, *, write: bool = False

@@ -5,7 +5,7 @@
 {% if 'enroll_mfa' in actions %}<div class="flash error">이 역할은 2단계 인증이 필수입니다. 아래에서 등록하세요.</div>{% endif %}
 
 {% if not account.sso %}
-<section class="card" style="max-width:560px">
+<section class="card w-560">
   <h2>비밀번호 변경</h2>
   {% if account.password_changed_at %}<p class="muted">마지막 변경: {{ account.password_changed_at.strftime('%Y-%m-%d') }}</p>{% endif %}
   <form method="post" action="/account/password">
@@ -22,7 +22,7 @@
 {% endif %}
 
 {% if not account.sso %}
-<section class="card" id="mfa" style="max-width:560px">
+<section class="card w-560" id="mfa">
   <h2>2단계 인증</h2>
   {% if recovery %}
   <p><strong>복구 코드</strong> (한 번만 보입니다. 인쇄하거나 안전한 곳에 보관하세요. 각 코드는 한 번만 쓸 수 있습니다)</p>
@@ -51,7 +51,7 @@
 </section>
 {% endif %}
 {% if user.has('evaluator') %}
-<section class="card" id="qualification" style="max-width:560px">
+<section class="card w-560" id="qualification">
   <h2>평가자 자격·경력</h2>
   <p class="muted">보고서 '평가자의 적격성' 표에 들어갑니다 (운영지침 제71조: 평가자의 전문성과 자격).</p>
   <form method="post" action="/account/qualification">

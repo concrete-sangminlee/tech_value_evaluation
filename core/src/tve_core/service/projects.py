@@ -359,6 +359,10 @@ class ProjectsLayer(OrganizationLayer):
                 if username == row.created_by:
                     raise ValueError("작성자는 참여자에서 뺄 수 없습니다")
                 members = [m for m in members if m != username]
+                # 빠진 사람이 맡던 보고서 섹션은 담당 없음으로 돌린다
+                owners = dict(row.section_owners or {})
+                if username in owners.values():
+                    row.section_owners = {k: v for k, v in owners.items() if v != username}
             row.members = members
         self.audit.append(
             user.actor,

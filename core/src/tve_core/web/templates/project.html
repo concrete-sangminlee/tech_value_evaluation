@@ -34,7 +34,7 @@
     {% else %}<tr><td colspan="5" class="muted">문서가 없습니다</td></tr>{% endfor %}
   </table>
   {% if not locked %}
-  <form method="post" action="/projects/{{ project.id }}/documents" enctype="multipart/form-data" style="margin-top:10px">
+  <form class="mt-10" method="post" action="/projects/{{ project.id }}/documents" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.hwp,.txt">
     <button>올리기</button>
@@ -60,11 +60,11 @@
   {% if user.username == project.created_by or user.has('admin') %}
   <form class="inline" method="post" action="/projects/{{ project.id }}/members">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="text" name="username" placeholder="아이디" required style="width:160px;display:inline-block" aria-label="참여자 아이디">
-    <select name="action" style="width:90px;display:inline-block" aria-label="추가 또는 제외"><option value="add">추가</option><option value="remove">제외</option></select>
+    <input class="iw-160" type="text" name="username" placeholder="아이디" required aria-label="참여자 아이디">
+    <select class="iw-90" name="action" aria-label="추가 또는 제외"><option value="add">추가</option><option value="remove">제외</option></select>
     <button class="secondary">적용</button>
   </form>
-  <span class="muted">검토·승인은 작성자가 아닌 검토자·승인자가 합니다 (직무 분리).</span>
+  <span class="muted">검토·승인은 작성자가 아닌 검토자·승인자가 합니다 (직무 분리). 보고서 섹션 담당은 {% if report %}<a href="/projects/{{ project.id }}/report">보고서 화면</a>{% else %}보고서 초안을 만든 뒤 보고서 화면{% endif %}에서 작성자가 정합니다.</span>
   {% endif %}
 </section>
 
@@ -93,7 +93,7 @@
   {% if usage.llm.calls %}<p class="muted">AI 사용량: 호출 {{ usage.llm.calls }}회 · 입력 {{ '{:,}'.format(usage.llm.input_tokens) }} / 출력 {{ '{:,}'.format(usage.llm.output_tokens) }} 토큰{% if usage.llm.cost_usd %} · 약 ${{ '%.2f' % usage.llm.cost_usd }}{% endif %}{% if usage.llm.blocked %} · 정책 차단 {{ usage.llm.blocked }}회{% endif %} · 외부 조회 {{ usage.external.requests }}회</p>{% endif %}
   <form method="post" action="/projects/{{ project.id }}/analysis">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% for key, label in AGENT_LABELS.items() %}<label style="margin-right:12px"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
+    {% for key, label in AGENT_LABELS.items() %}<label class="mr-12"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
     <button {% if locked or not llm_ready %}disabled{% endif %}>분석 실행</button>
   </form>
 </section>
@@ -142,7 +142,7 @@
     <button {% if locked %}disabled{% endif %}>저장</button>
   </form>
   </details>
-  <form method="post" action="/projects/{{ project.id }}/confirm" style="margin-top:8px">
+  <form class="mt-8" method="post" action="/projects/{{ project.id }}/confirm">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button {% if locked or input_errors %}disabled{% endif %}>파라미터 확정</button>
   </form>
@@ -228,16 +228,16 @@
   {% if report and user.has('reviewer') and not locked %}
   <form method="post" action="/projects/{{ project.id }}/gates/review" id="quality">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <h3 style="font-size:15px;margin:14px 0 4px">내부 품질관리 점검표 (검토자)</h3>
+    <h3 class="h-sub">내부 품질관리 점검표 (검토자)</h3>
     <p class="muted">{{ checklist.title }}. 모두 적합 또는 해당 없음이어야 검토를 통과시킬 수 있고, 보완 항목이 있으면 의견을 적어 반려합니다. 회색 글씨는 자동 점검 참고이며 판단은 검토자가 합니다.</p>
-    <div style="overflow-x:auto"><table class="checklist">
+    <div class="scroll-x"><table class="checklist">
       <tr><th>구분</th><th>점검 항목</th><th>판정</th><th>의견</th></tr>
       {% for item in checklist.items %}
       {% set prev = quality.items.get(item.id) if quality else None %}
       <tr>
         <td>{% if loop.changed(item.group) %}<strong>{{ checklist.groups[item.group] }}</strong>{% endif %}</td>
         <td><strong>{{ item.id }}</strong> {{ item.label }}{% for h in hints.get(item.hint, []) if item.hint %}<br><span class="muted">· {{ h }}</span>{% endfor %}</td>
-        <td style="white-space:nowrap">{% for v, label in verdict_label.items() %}<label class="pick" style="display:inline"><input type="radio" name="q.{{ item.id }}" value="{{ v }}" {% if prev and prev.verdict == v %}checked{% endif %}> {{ label }}</label> {% endfor %}</td>
+        <td class="nowrap">{% for v, label in verdict_label.items() %}<label class="pick di"><input type="radio" name="q.{{ item.id }}" value="{{ v }}" {% if prev and prev.verdict == v %}checked{% endif %}> {{ label }}</label> {% endfor %}</td>
         <td><input type="text" name="n.{{ item.id }}" maxlength="1000" value="{{ prev.note if prev else '' }}" aria-label="{{ item.id }} 의견"></td>
       </tr>
       {% endfor %}
@@ -262,7 +262,7 @@
   </form>
   {% endif %}
   {% if locked %}
-  <form method="post" action="/projects/{{ project.id }}/revision" style="margin-top:10px">
+  <form class="mt-10" method="post" action="/projects/{{ project.id }}/revision">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>개정 사유 <input type="text" name="reason" required placeholder="예: 의뢰기업 추가 자료 반영"></label>
     <button class="secondary">개정판 만들기</button>
@@ -276,7 +276,7 @@
   <p>기록 합계 <strong>{{ fmt_minutes(time_log.total_minutes) }}</strong>{% if time_log.baseline_minutes %} · 기존 방식 예상 {{ fmt_minutes(time_log.baseline_minutes) }}{% if time_log.saving is not none %} · 절감 <strong>{{ '%.0f' % (time_log.saving * 100) }}%</strong>{% endif %}{% endif %}
   {% if time_log.entries %} · 사람별 {% for who, m in time_log.by_person().items() %}<span class="chip">{{ who }} {{ fmt_minutes(m) }}</span> {% endfor %}{% endif %}</p>
   {% if time_log.entries %}
-  <div style="overflow-x:auto"><table>
+  <div class="scroll-x"><table>
     <tr><th>날짜</th><th>사람</th><th>작업</th><th class="num">시간</th><th>메모</th><th></th></tr>
     {% for e in time_log.entries|sort(attribute='day', reverse=True) %}
     <tr><td>{{ e.day }}</td><td>{{ e.by }}</td><td>{{ e.kind_label }}</td><td class="num">{{ fmt_minutes(e.minutes) }}</td><td>{{ e.note }}</td>
@@ -300,7 +300,7 @@
   {% if user.username in members and user.has('evaluator') %}
   <form class="inline" method="post" action="/projects/{{ project.id }}/time/baseline">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>기존 방식이었다면 걸렸을 시간 <input type="number" name="hours" min="0" step="0.5" value="{{ '%g' % (time_log.baseline_minutes / 60) if time_log.baseline_minutes else '' }}" style="width:100px;display:inline-block"> 시간</label>
+    <label>기존 방식이었다면 걸렸을 시간 <input class="iw-100" type="number" name="hours" min="0" step="0.5" value="{{ '%g' % (time_log.baseline_minutes / 60) if time_log.baseline_minutes else '' }}"> 시간</label>
     <button class="secondary">저장</button> <span class="muted">비우고 저장하면 지웁니다. 기관 경험치로 한 번 적습니다.</span>
   </form>
   {% endif %}
