@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from tve_engine import ValuationInput
 from tve_engine.models import ValuationResult
 
+from .. import reportno
 from ..auth import AuthorizationError, Role, User, require
 from ..engagement import Assessor, Engagement
 from ..graph import GraphLockedError, NodeStatus
@@ -21,7 +23,7 @@ from ..reports import ReportDraft, ReportSpec, Sentence, build_report, check_rep
 from ..reports.builder import apply_engagement
 from ..reports.models import RemovedSentence, Signature, strip_control
 from ..reports.qa import QaReport, Severity
-from ..storage import ProjectRow, ReportRow, UserRow, now
+from ..storage import ProjectRow, ReportRow, SettingRow, UserRow, now
 from ._common import (
     AUTHOR_ACTIONS,
     GATE_NODES,
@@ -32,7 +34,6 @@ from ._common import (
     _carry_over,
     _clean_text,
     _must,
-    _report_no,
     _report_sha,
 )
 from .valuation import ValuationLayer
@@ -557,17 +558,60 @@ class ReportsLayer(ValuationLayer):
             self._check_duties(row, user, "issued")
             draft.status = "issued"
             draft.issued_at = now()
-            draft.report_no = _report_no(row, draft.issued_at)
+            draft.report_no, bump_seq = self._next_report_no(s, row, draft.issued_at)
             draft.signatures = self._signatures(s, row, user, draft.issued_at)
             # 일반사항 표의 보고일을 채운다 (내용은 승인된 그대로)
             apply_engagement(draft, spec, inp, result, engagement, assessors, institution)
             rep = _must(s.get(ReportRow, rid), "보고서")
             rep.draft = draft.model_dump(mode="json")
             self._graph_update(s, row, "issued", NodeStatus.DONE, user, draft.id)
+            bump_seq()  # 마지막에 쓴다 (위 docstring)
         self.audit.append(
             user.actor, "report.issue", pid, {"report_id": draft.id, "tech_value": draft.tech_value}
         )
         return draft
+
+    def _next_report_no(
+        self, s: Any, row: ProjectRow, issued_at: datetime
+    ) -> tuple[str, Callable[[], None]]:
+        """기관 번호 형식으로 보고서 번호를 정하고, 일련번호를 올리는 함수를 돌려준다 (K1).
+
+        일련번호 행은 발행 트랜잭션 처음에 잠가 읽고(PostgreSQL FOR UPDATE), 올리는 쓰기는
+        트랜잭션 마지막에 한다. SQLite는 먼저 쓰면 감사 기록(별도 연결)이 잠금에 걸린다.
+        발행이 실패해 트랜잭션이 되돌려지면 번호도 되돌려진다.
+        """
+        fmt = self.institution().report_no_format
+        seq, bump = 0, lambda: None
+        if reportno.uses_seq(fmt):
+            scope = reportno.seq_scope(fmt, issued_at)
+            self._ensure_seq_row()
+            counter = s.scalars(
+                select(SettingRow).where(SettingRow.key == "report_seq").with_for_update()
+            ).one()
+            seq = int((counter.value or {}).get(scope, 0)) + 1
+
+            def bump() -> None:
+                counter.value = {**(counter.value or {}), scope: seq}
+                counter.updated_at = now()
+
+        number = reportno.render(
+            fmt,
+            issued_at=issued_at,
+            seq=seq,
+            project_id=row.id,
+            revision=row.revision or 1,
+            purpose=row.purpose,
+        )
+        return number, bump
+
+    def _ensure_seq_row(self) -> None:
+        """일련번호 행을 미리 만든다 (처음 두 건이 동시에 발행돼도 행을 하나만 만들게)."""
+        try:
+            with self.db.session() as s, s.begin():
+                if s.get(SettingRow, "report_seq") is None:
+                    s.add(SettingRow(key="report_seq", value={}, updated_by="system"))
+        except IntegrityError:
+            pass  # 다른 발행이 먼저 만들었다
 
     def _signatures(self, s: Any, row: ProjectRow, issuer: User, at: datetime) -> list[Signature]:
         """보고서 서명란: 작성 평가자, 검토자, 승인·발행자 (단계 기록의 수행자)."""

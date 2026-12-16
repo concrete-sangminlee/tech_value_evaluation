@@ -7,11 +7,14 @@ from typing import Any
 
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import ValidationError
 
 from ...auth import AuthorizationError, Role
 from ...engagement import Engagement
 from ...institution import InstitutionProfile, Qualification
 from ...quality import DEFAULT_CHECKLIST, HINTS
+from ...reportno import TOKEN_HELP as REPORT_NO_TOKENS
+from ...reportno import example as report_no_example
 from ..common import Ui
 
 
@@ -163,6 +166,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             hint_names=list(HINTS.values()),
             all_qualifications=list(Qualification),
             template=service.report_template_info(),
+            report_no_example=report_no_example(service.institution().report_no_format),
+            report_no_tokens=REPORT_NO_TOKENS,
         )
         if error:
             response.status_code = 400
@@ -193,16 +198,25 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         form = await request.form()
         valid_until = str(form.get("valid_until") or "")
-        profile = InstitutionProfile(
+        try:
+            profile = _institution_from(form, valid_until)
+        except ValidationError as exc:
+            # 번호 형식 등 검사 오류를 사람이 읽는 문장으로 (pydantic 머리말을 뗀다)
+            msg = str(exc.errors()[0].get("msg", "입력을 확인하세요"))
+            raise ValueError(msg.removeprefix("Value error, ")) from exc
+        service.set_institution(user_of(request), profile)
+        flash(request, "기관 정보를 저장했습니다")
+        return RedirectResponse("/admin/institution", status_code=303)
+
+    def _institution_from(form: Any, valid_until: str) -> InstitutionProfile:
+        return InstitutionProfile(
             name=str(form.get("name", "")).strip(),
             head=str(form.get("head", "")).strip()[:128],
             qualifications=[Qualification(str(q)) for q in form.getlist("qualifications")],
             designation=str(form.get("designation") or "").strip() or None,
             valid_until=date.fromisoformat(valid_until) if valid_until else None,
+            report_no_format=str(form.get("report_no_format") or ""),
         )
-        service.set_institution(user_of(request), profile)
-        flash(request, "기관 정보를 저장했습니다")
-        return RedirectResponse("/admin/institution", status_code=303)
 
     @app.post("/admin/institution/defaults")
     async def save_engagement_defaults(request: Request) -> Response:

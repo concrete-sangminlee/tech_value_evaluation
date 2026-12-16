@@ -45,6 +45,7 @@ HINTS = {
     "method": "평가방법",
     "revenue": "매출",
     "engine": "엔진경고",
+    "similar": "유사사례",
 }
 HINT_KEYS = {label: key for key, label in HINTS.items()}
 
@@ -212,6 +213,7 @@ DEFAULT_CHECKLIST = Checklist(
             group="factors",
             label="영향요인(기술수명 영향요인, 기술사업화 위험프리미엄, 개별기술강도, "
             "조정계수 1·2) 평점과 평가요인 분석의견의 정합성",
+            hint="similar",
         ),
         CheckItem(id="A6", group="factors", label="평가요소별 동일·유사 소항목 평점 사이의 일관성"),
         CheckItem(

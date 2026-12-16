@@ -9,6 +9,7 @@ import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ...auth import Role
 from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import form_value
 from ...benchmark import parse_form as parse_benchmark
@@ -69,10 +70,14 @@ def register(app: FastAPI, ui: Ui) -> None:
         report = service.latest_report(user, pid)
         engagement = service.engagement(user, pid)
         bench = service.benchmark(user, pid)
+        project = service.project(user, pid)
+        # 검토자 점검표를 채울 때만 유사 과거 평가 범위를 계산한다 (열람이 감사 기록에 남는다)
+        reviewing = report is not None and user.has(Role.REVIEWER) and not project.locked
+        similar = service.similar_cases(user, pid).ranges if reviewing and latest else None
         return page(
             request,
             "project.html",
-            project=service.project(user, pid),
+            project=project,
             documents=service.documents(user, pid),
             proposals=service.proposals(user, pid),
             findings=service.findings(user, pid),
@@ -106,6 +111,7 @@ def register(app: FastAPI, ui: Ui) -> None:
                 draft,
                 service.input_notes(user, pid),
                 latest[2] if latest else None,
+                similar,
             ),
         )
 

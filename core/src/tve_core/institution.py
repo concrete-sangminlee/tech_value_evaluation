@@ -9,7 +9,10 @@ from __future__ import annotations
 from datetime import date
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .reportno import DEFAULT_FORMAT
+from .reportno import validate as validate_report_no
 
 
 class Qualification(StrEnum):
@@ -44,6 +47,14 @@ class InstitutionProfile(BaseModel):
     qualifications: list[Qualification] = Field(default_factory=list)
     designation: str | None = Field(default=None, description="지정 번호·고시")
     valid_until: date | None = Field(default=None, description="지정 유효기간 (있으면)")
+    report_no_format: str = Field(
+        default=DEFAULT_FORMAT, description="보고서 번호 형식 (reportno.py 자리표시자)"
+    )
+
+    @field_validator("report_no_format", mode="before")
+    @classmethod
+    def _check_report_no(cls, v: object) -> str:
+        return validate_report_no(str(v or ""))
 
     def active(self, on: date) -> list[Qualification]:
         if self.valid_until is not None and on > self.valid_until:
