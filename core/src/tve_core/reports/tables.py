@@ -447,7 +447,7 @@ def market_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
             "거래금액",
             "시점수정",
             "비교 요소별 조정",
-            "조정 비율",
+            "조정 배수" if m.adjustment == "add" else "조정 비율",
             "조정가액",
         ],
         rows=rows,

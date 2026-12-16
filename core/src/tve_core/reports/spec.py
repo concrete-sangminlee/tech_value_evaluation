@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 SectionKind = Literal["template", "narrative", "tables", "appendix"]
 
@@ -56,6 +56,14 @@ class ReportSpec(BaseModel):
     clauses: dict[str, str] = Field(description="필수 문구 ID → 문장")
     sections: list[SectionSpec]
     conservatism: ConservatismRules = Field(default_factory=ConservatismRules)
+
+    @model_validator(mode="after")
+    def _unique_sections(self) -> ReportSpec:
+        ids = [s.id for s in self.sections]
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        if dup:  # 승인·편집이 섹션 id로 이어지므로 겹치면 다른 섹션이 섞인다
+            raise ValueError(f"보고서 사양의 섹션 id가 겹칩니다: {dup}")
+        return self
 
     @classmethod
     def load(cls, path: str | Path) -> ReportSpec:

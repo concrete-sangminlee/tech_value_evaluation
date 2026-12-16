@@ -92,6 +92,7 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
     rec.warn(LIMITATION)
     return MarketResult(
         aggregation=inp.aggregation,
+        adjustment=inp.adjustment,
         comparables=cases,
         adopted_count=len(adopted),
         low=low,
