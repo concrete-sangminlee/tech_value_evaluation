@@ -23,7 +23,6 @@ from ..connectors.public_data import PUBLIC_DATA_HOSTS
 from ..reports import ReportDraft
 from ..reports.models import strip_control
 from ..sso import OidcConfig
-from ..storage import ProjectRow
 
 T = TypeVar("T")
 log = logging.getLogger("tve.service")
@@ -417,11 +416,6 @@ def _qr_data_uri(text: str) -> str:
     import segno
 
     return str(segno.make(text, error="m").svg_data_uri(scale=4, border=2))
-
-
-def _report_no(row: ProjectRow, issued_at: datetime) -> str:
-    """보고서 번호: 발행연도-프로젝트-판. 기관 번호 체계가 있으면 양식에서 바꾼다 [확인]."""
-    return f"TVE-{issued_at:%Y}-{row.id.removeprefix('prj_')[:6].upper()}-{row.revision or 1:02d}"
 
 
 def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> ReportDraft:

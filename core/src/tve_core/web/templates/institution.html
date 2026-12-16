@@ -12,6 +12,12 @@
     {% endfor %}
     <p><label>지정 번호·고시<input type="text" name="designation" value="{{ institution.designation or '' }}"></label></p>
     <p><label>지정 유효기간 (있으면)<input type="date" name="valid_until" value="{{ institution.valid_until or '' }}"></label></p>
+    <p id="report-no"><label>보고서 번호 형식<input type="text" name="report_no_format" maxlength="64" value="{{ institution.report_no_format }}"></label>
+      <span class="muted">예: {{ report_no_example }} · 비우면 기본 형식. 발행할 때 매깁니다 (이미 발행한 번호는 바뀌지 않습니다).</span></p>
+    <details><summary class="muted">쓸 수 있는 자리표시자</summary>
+      <table class="compact">{% for k, v in report_no_tokens.items() %}<tr><td><code>{{ '{' ~ k ~ '}' }}</code></td><td class="muted" style="white-space:normal">{{ v }}</td></tr>{% endfor %}</table>
+      <p class="muted">같은 번호가 나오지 않도록 <code>{SEQ}</code>나 <code>{ID}</code>를 꼭 넣습니다. 예: <code>기평-{YYYY}-{SEQ:4}</code>, <code>{PURPOSE}{YY}-{SEQ:3}-{REV:2}</code></p>
+    </details>
     <p class="muted">현물출자 평가는 기술이전법 제35조 기술평가기관·기술진흥원이 평가해야 공인된 감정인의 감정으로 봅니다 (제23조①). 벤처기업 출자는 벤처기업법 시행령 제4조 기관도 됩니다. 자격이 없으면 현물출자 보고서는 QA 오류로 승인·발행되지 않습니다.</p>
     <button>저장</button>
   </form>

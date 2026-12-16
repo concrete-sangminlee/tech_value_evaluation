@@ -19,6 +19,8 @@ from ..evidence.models import Evidence
 from ..graph import NodeStatus
 from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
 from ..quality import DEFAULT_CHECKLIST
+from ..reportno import DEFAULT_FORMAT as DEFAULT_REPORT_NO
+from ..reportno import example as report_no_example
 from ..reports import ReportDraft
 from ..reports.models import strip_control
 from ..storage import ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow, now
@@ -446,6 +448,17 @@ class MetricsLayer(ExportsLayer):
             bool(defaults.changed_fields(type(defaults)())),
             "없으면 내장 문구",
             "/admin/institution#defaults",
+            optional=True,
+        )
+        custom_no = inst.report_no_format != DEFAULT_REPORT_NO
+        add(
+            "보고서",
+            "보고서 번호 형식",
+            custom_no,
+            f"{inst.report_no_format} (예: {report_no_example(inst.report_no_format)})"
+            if custom_no
+            else "없으면 기본 형식 (TVE-연도-프로젝트-판)",
+            "/admin/institution#report-no",
             optional=True,
         )
         checklist = self.quality_checklist()

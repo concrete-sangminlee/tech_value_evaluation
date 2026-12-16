@@ -11,6 +11,7 @@ from typing import Any
 
 from tve_engine.models import ValuationResult
 
+from ..archive import AssumptionRange
 from ..engagement import Engagement
 from ..reports.placeholders import methods_text
 from ..reports.qa import QaReport
@@ -36,14 +37,39 @@ def _sheet_hints(draft: Mapping[str, Any], notes: Mapping[str, Any]) -> list[str
     return out
 
 
+def _fmt(value: float | None, unit: str) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.2f}년" if unit == "years" else f"{value * 100:.2f}%"
+
+
+def similar_hints(ranges: list[AssumptionRange]) -> list[str]:
+    """유사 과거 평가 대비 가정 범위 (J2). 범위 밖 항목을 먼저, 판정할 사례가 모자라면 그렇다고."""
+    outside = [r for r in ranges if r.status == "outside"]
+    inside = [r for r in ranges if r.status == "inside"]
+    out = [
+        f"유사 과거 평가 {r.cases}건 대비 범위 밖: {r.label} {_fmt(r.current, r.unit)} "
+        f"(유사 {_fmt(r.low, r.unit)}~{_fmt(r.high, r.unit)}) — 차이의 까닭이 보고서에 있는지"
+        for r in outside
+    ]
+    if inside:
+        out.append("유사 과거 평가 범위 안: " + ", ".join(r.label for r in inside))
+    if not out:
+        out.append("유사 과거 평가가 3건 미만이라 가정 범위를 판정하지 않았습니다")
+    return out
+
+
 def quality_hints(
     qa: QaReport | None,
     engagement: Engagement,
     draft: Mapping[str, Any],
     notes: Mapping[str, Any],
     result: ValuationResult | None,
+    similar: list[AssumptionRange] | None = None,
 ) -> dict[str, list[str]]:
     hints: dict[str, list[str]] = {}
+    if similar:
+        hints["similar"] = similar_hints(similar)
     missing = engagement.missing()
     if missing:
         labels = ", ".join(label for _, _, label in missing)
