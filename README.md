@@ -41,6 +41,7 @@
 | [docs/PHASE_M.md](docs/PHASE_M.md) | Phase M 결재선 지정·기관 결재 정책·복수 검토 |
 | [docs/PHASE_N.md](docs/PHASE_N.md) | Phase N 실사용 다듬기 (지금 할 일, 화면 정리) |
 | [docs/PHASE_O.md](docs/PHASE_O.md) | Phase O 보고서 화면 다듬기 (목차, 섹션 담당 표) |
+| [docs/domain/advisory_questions.md](docs/domain/advisory_questions.md) | 도메인 자문 질문지 (산식·보고서 관행·점검 기준의 [확인] 항목 모음) |
 | [docs/PHASE_P.md](docs/PHASE_P.md) | Phase P 시장접근법·유사기업 (거래사례비교법, 유사기업 재무정보, 후보 추천) |
 | [CHANGELOG.md](CHANGELOG.md) | 단계별 변경 내역과 PR 번호 |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |
