@@ -401,6 +401,15 @@ class AccountsLayer(ServiceBase):
                 for r in s.scalars(select(UserRow).order_by(UserRow.username))
             ]
 
+    def users_with_role(self, role: Role) -> list[tuple[str, str]]:
+        """활성 사용자 중 이 역할이 있는 사람 (아이디, 이름). 결재선 지정 화면에 쓴다."""
+        with self.db.session() as s:
+            return [
+                (r.username, r.display_name)
+                for r in s.scalars(select(UserRow).order_by(UserRow.username))
+                if r.active and role.value in (r.roles or [])
+            ]
+
     def set_user_roles(self, by: User, username: str, roles: list[Role]) -> None:
         """역할을 바꾼다. 마지막 활성 관리자의 관리자 역할은 뺄 수 없다."""
         require(by, Role.ADMIN)

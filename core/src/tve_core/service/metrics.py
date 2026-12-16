@@ -34,7 +34,7 @@ from ..timelog import (
     TimeLog,
 )
 from ..worklist import Step, WorkItem, last_return, steps
-from ._common import NotFoundError, StateError, _utc
+from ._common import NotFoundError, StateError, _report_sha, _utc
 from .exports import ExportsLayer
 
 
@@ -292,8 +292,9 @@ class MetricsLayer(ExportsLayer):
     # ---- I2 할 일 목록 ----
 
     def worklist(self, user: User) -> list[WorkItem]:
-        """이 사용자가 지금 할 일. 직무 분리 규칙에 걸리는 단계는 넣지 않는다."""
+        """이 사용자가 지금 할 일. 직무 분리 규칙과 결재선(M1)에 걸리는 단계는 넣지 않는다."""
         items: list[WorkItem] = []
+        policy = self.approval_policy()
         with self.db.session() as s:
             rows = list(s.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())))
             for row in rows:
@@ -304,25 +305,38 @@ class MetricsLayer(ExportsLayer):
                 graph = self._graph(row)
                 comments = list(row.review_comments or [])
                 member = user.username in (row.members or [])
+                line = self._line(row)
+                missing_line = policy.line_required and not (line.reviewers and line.approver)
                 authors: set[str] | None = None
                 for step in steps(graph, comments):
                     if step.role == "evaluator":
                         if not (member and user.has(Role.EVALUATOR)):
                             continue
                     elif step.role in ("reviewer", "approver"):
-                        if not user.has(Role(step.role)):
+                        if not user.has(Role(step.role)) or missing_line:
                             continue
                         authors = authors if authors is not None else self._authors(row)
                         if user.username in authors:
                             continue
-                        review = graph.state.get("review")
-                        if (
-                            step.role == "approver"
-                            and review is not None
-                            and review.status == NodeStatus.CONFIRMED
-                            and review.by == user.username
-                        ):
-                            continue
+                        if step.role == "reviewer":
+                            sha = self._latest_sha(s, row.id)
+                            if not line.may_review(user.username) or line.signed(
+                                user.username, sha
+                            ):
+                                continue
+                            done = len(line.valid_signoffs(sha))
+                            if policy.reviews_required > 1:
+                                label = f"{step.label} ({done}/{policy.reviews_required})"
+                                step = step.model_copy(update={"label": label})
+                        else:
+                            if not line.may_approve(user.username):
+                                continue
+                            review = graph.state.get("review")
+                            reviewed = {so.by for so in line.signoffs}
+                            if review is not None and review.status == NodeStatus.CONFIRMED:
+                                reviewed.add(review.by or "")
+                            if user.username in reviewed:
+                                continue
                     else:
                         continue
                     ret = last_return(comments)
@@ -339,7 +353,21 @@ class MetricsLayer(ExportsLayer):
                             role="evaluator",
                         )
                         items.append(self._work_item(row, graph, step, ", ".join(pending)[:120]))
+                if (
+                    missing_line
+                    and user.username == row.created_by
+                    and not graph.locked
+                    and graph.status("qa") in (NodeStatus.DONE, NodeStatus.CONFIRMED)
+                ):
+                    step = Step(key="line", label="결재선 지정", role="evaluator")
+                    items.append(self._work_item(row, graph, step, "기관 정책상 검토 전에 필요"))
         return items
+
+    def _latest_sha(self, s: Any, pid: str) -> str | None:
+        rep = s.scalars(
+            select(ReportRow).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
+        ).first()
+        return _report_sha(ReportDraft.model_validate(rep.draft)) if rep is not None else None
 
     def _work_item(self, row: ProjectRow, graph: ValuationGraph, step: Step, note: str) -> WorkItem:
         times = [st.updated_at for st in graph.state.values() if st.updated_at]
@@ -488,6 +516,16 @@ class MetricsLayer(ExportsLayer):
             if custom_no
             else "없으면 기본 형식 (TVE-연도-프로젝트-판)",
             "/admin/institution#report-no",
+            optional=True,
+        )
+        policy = self.approval_policy()
+        add(
+            "보고서",
+            "결재 정책",
+            policy != type(policy)(),
+            f"검토자 {policy.reviews_required}명 · 결재선 지정 "
+            + ("필수" if policy.line_required else "선택"),
+            "/admin/institution#approval",
             optional=True,
         )
         checklist = self.quality_checklist()

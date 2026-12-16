@@ -9,6 +9,7 @@ from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
+from ...approval import MAX_REVIEWERS, ApprovalPolicy
 from ...auth import AuthorizationError, Role
 from ...engagement import Engagement
 from ...institution import InstitutionProfile, Qualification
@@ -168,6 +169,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             template=service.report_template_info(),
             report_no_example=report_no_example(service.institution().report_no_format),
             report_no_tokens=REPORT_NO_TOKENS,
+            approval_policy=service.approval_policy(),
+            max_reviewers=MAX_REVIEWERS,
         )
         if error:
             response.status_code = 400
@@ -217,6 +220,21 @@ def register(app: FastAPI, ui: Ui) -> None:
             valid_until=date.fromisoformat(valid_until) if valid_until else None,
             report_no_format=str(form.get("report_no_format") or ""),
         )
+
+    @app.post("/admin/institution/approval")
+    async def save_approval_policy(request: Request) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        try:
+            policy = ApprovalPolicy(
+                reviews_required=int(str(form.get("reviews_required") or "1")),
+                line_required=form.get("line_required") == "1",
+            )
+        except (ValueError, ValidationError):
+            raise ValueError(f"검토자 수는 1명에서 {MAX_REVIEWERS}명 사이로 고르세요") from None
+        service.set_approval_policy(user_of(request), policy)
+        flash(request, "결재 정책을 저장했습니다")
+        return RedirectResponse("/admin/institution#approval", status_code=303)
 
     @app.post("/admin/institution/defaults")
     async def save_engagement_defaults(request: Request) -> Response:

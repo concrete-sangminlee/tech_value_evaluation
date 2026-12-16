@@ -157,6 +157,9 @@ class ProjectRow(Base):
     section_owners: Mapped[dict[str, str] | None] = mapped_column(
         JSON, nullable=True
     )  # 보고서 섹션 id → 담당 평가자 (L1). 없으면 참여 평가자 누구나 고친다
+    approval_line: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True
+    )  # 결재선: 지정 검토자·승인자와 검토 서명 (M1, approval.ApprovalLine)
 
 
 class DocumentRow(Base):

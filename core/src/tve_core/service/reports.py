@@ -8,13 +8,14 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from tve_engine import ValuationInput
 from tve_engine.models import ValuationResult
 
 from .. import reportno
+from ..approval import ApprovalLine, ApprovalPolicy, SignOff, check_line
 from ..auth import AuthorizationError, Role, User, require
 from ..engagement import Assessor, Engagement
 from ..graph import GraphLockedError, NodeStatus
@@ -37,6 +38,22 @@ from ._common import (
     _report_sha,
 )
 from .valuation import ValuationLayer
+
+
+class ApprovalView(BaseModel):
+    """프로젝트 화면의 결재선 칸 (M4)."""
+
+    line: ApprovalLine
+    policy: ApprovalPolicy
+    signoffs: list[SignOff]
+    needed: int
+    complete: bool
+    can_edit: bool
+    may_review: bool
+    may_approve: bool
+    signed: bool
+    reviewer_options: list[tuple[str, str]]
+    approver_options: list[tuple[str, str]]
 
 
 class ReportsLayer(ValuationLayer):
@@ -402,6 +419,104 @@ class ReportsLayer(ValuationLayer):
             if owner and user.username not in (owner, row.created_by):
                 raise AuthorizationError(f"'{title}' 섹션은 {owner} 평가자 담당입니다")
 
+    # ---- M1 결재선 ----
+
+    def _line(self, row: ProjectRow) -> ApprovalLine:
+        return ApprovalLine.model_validate(row.approval_line or {})
+
+    def approval_line(self, user: User, pid: str) -> ApprovalLine:
+        with self.db.session() as s:
+            return self._line(self._row(s, user, pid))
+
+    def approval_view(self, user: User, pid: str) -> ApprovalView:
+        """프로젝트 화면의 결재선 칸: 지정, 지금 보고서에 대한 검토 서명, 이 사용자의 권한."""
+        policy = self.approval_policy()
+        rep = self.latest_report(user, pid)
+        sha = _report_sha(rep[1]) if rep else None
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            line, graph = self._line(row), self._graph(row)
+            can_edit = (user.username == row.created_by or user.has(Role.ADMIN)) and not (
+                graph.locked
+            )
+        return ApprovalView(
+            line=line,
+            policy=policy,
+            signoffs=line.valid_signoffs(sha),
+            needed=policy.reviews_required,
+            complete=bool(line.reviewers and line.approver),
+            can_edit=can_edit,
+            may_review=user.has(Role.REVIEWER) and line.may_review(user.username),
+            may_approve=user.has(Role.APPROVER) and line.may_approve(user.username),
+            signed=line.signed(user.username, sha),
+            reviewer_options=self.users_with_role(Role.REVIEWER),
+            approver_options=self.users_with_role(Role.APPROVER),
+        )
+
+    def set_approval_line(
+        self, user: User, pid: str, reviewers: list[str], approver: str | None
+    ) -> ApprovalLine:
+        """결재선을 정한다 (책임 평가자=작성자 또는 관리자). 둘 다 비우면 지정을 푼다.
+
+        검토가 끝난 뒤에는 승인자만, 최종 승인 뒤에는 아무것도 바꿀 수 없다 (반려 후 바꾼다).
+        """
+        reviewers = [r.strip() for r in reviewers if r and r.strip()]
+        approver = (approver or "").strip() or None
+        policy = self.approval_policy()
+        with self.db.session() as s, s.begin():
+            row = self._row(s, user, pid)
+            if user.username != row.created_by and not user.has(Role.ADMIN):
+                raise AuthorizationError("책임 평가자(작성자)나 관리자만 결재선을 정할 수 있습니다")
+            graph = self._graph(row)
+            if graph.locked:
+                raise StateError("발행된 평가는 바꿀 수 없습니다")
+            line = self._line(row)
+            if graph.status("approval") == NodeStatus.CONFIRMED:
+                raise StateError("최종 승인 뒤에는 결재선을 바꿀 수 없습니다. 반려 후 바꾸세요")
+            if graph.status("review") == NodeStatus.CONFIRMED and reviewers != line.reviewers:
+                raise StateError("검토가 끝난 뒤에는 검토자를 바꿀 수 없습니다. 반려 후 바꾸세요")
+            users = {u.username: u for u in s.scalars(select(UserRow))}
+            for name, role in [*((r, Role.REVIEWER) for r in reviewers), (approver, Role.APPROVER)]:
+                if name is None:
+                    continue
+                target = users.get(name)
+                if target is None or not target.active:
+                    raise NotFoundError(f"사용자를 찾을 수 없습니다: {name}")
+                if role.value not in (target.roles or []):
+                    raise ValueError(f"{name}: {role.label} 역할이 없습니다")
+            problems = check_line(policy, reviewers, approver, authors=self._authors(row))
+            if problems:
+                raise ValueError("; ".join(problems))
+            changed = (reviewers, approver) != (line.reviewers, line.approver)
+            line.reviewers, line.approver = reviewers, approver
+            if changed:
+                line.set_by, line.set_at = user.username, now()
+            row.approval_line = line.model_dump(mode="json")
+        if changed:
+            self.audit.append(
+                user.actor, "approval.line", pid, {"reviewers": reviewers, "approver": approver}
+            )
+        return line
+
+    def _check_line(self, row: ProjectRow, user: User, step: str) -> None:
+        """결재선이 지정됐으면 지정된 사람만 결재한다. 기관 정책이 지정을 요구하면 먼저 지정."""
+        line = self._line(row)
+        policy = self.approval_policy()
+        if policy.line_required and not (line.reviewers and line.approver):
+            raise StateError("기관 결재 정책상 결재선(검토자·승인자)을 먼저 지정해야 합니다")
+        if step == "review":
+            if not line.may_review(user.username):
+                raise AuthorizationError(
+                    "결재선에 지정된 검토자가 아닙니다 (지정: " + ", ".join(line.reviewers) + ")"
+                )
+            if line.reviewers and len(line.reviewers) < policy.reviews_required:
+                raise StateError(
+                    f"결재선 검토자가 기관 결재 정책({policy.reviews_required}명)보다 적습니다. "
+                    "결재선을 다시 지정하세요"
+                )
+        elif not line.may_approve(user.username):
+            raise AuthorizationError(f"결재선에 지정된 승인자가 아닙니다 (지정: {line.approver})")
+
     def _require_report(
         self, user: User, pid: str, *, write: bool = False
     ) -> tuple[int, ReportDraft, QaReport]:
@@ -445,8 +560,10 @@ class ReportsLayer(ValuationLayer):
         review = graph.state.get("review")
         # 반려로 PENDING이 된 기록의 by는 반려한 사람이다: 통과한 검토만 본다
         passed = review is not None and review.status == NodeStatus.CONFIRMED
-        reviewer = review.by if passed and review is not None else None
-        if step in ("approval", "issued") and reviewer == user.username:
+        reviewers = {so.by for so in self._line(row).signoffs}
+        if passed and review is not None and review.by:
+            reviewers.add(review.by)
+        if step in ("approval", "issued") and user.username in reviewers:
             raise AuthorizationError("검토한 사람은 승인·발행할 수 없습니다 (직무 분리)")
 
     def pass_gate(
@@ -455,9 +572,13 @@ class ReportsLayer(ValuationLayer):
         pid: str,
         gate: Literal["review", "approval"],
         checklist: Mapping[str, Any] | None = None,
-    ) -> None:
+    ) -> tuple[int, int]:
         """검토·최종 승인. 검토는 내부 품질관리 점검표(실무가이드 <표 8>)를 모두 적합 또는
-        해당 없음으로 채워야 통과한다. 승인은 검토한 그 보고서 내용일 때만 된다."""
+        해당 없음으로 채워야 통과한다. 승인은 검토한 그 보고서 내용일 때만 된다.
+
+        기관 결재 정책이 검토자 여러 명을 요구하면(M3) 검토 승인은 서명으로 쌓이고, 같은 보고서
+        내용에 정책 인원만큼 서명이 모여야 검토 단계가 통과된다. (서명 수, 필요 수)를 돌려준다.
+        """
         role = Role.REVIEWER if gate == "review" else Role.APPROVER
         require(user, role)
         rep = self._require_report(user, pid)
@@ -467,6 +588,7 @@ class ReportsLayer(ValuationLayer):
         with self.db.session() as s:
             row = self._row(s, user, pid)
             self._check_duties(row, user, gate)
+            self._check_line(row, user, gate)
             purpose = row.purpose
             stored = row.quality_review
         items: dict[str, ItemResult] = {}
@@ -492,23 +614,37 @@ class ReportsLayer(ValuationLayer):
                 f"QA 오류 {len(qa.errors)}건이 남아 있습니다: "
                 + "; ".join(i.message for i in qa.errors[:5])
             )
+        sha = _report_sha(draft)
+        needed = self.approval_policy().reviews_required if gate == "review" else 1
+        signed = 1
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             graph = self._graph(row)
             if gate == "review" and graph.status("approval") == NodeStatus.CONFIRMED:
                 # 다시 검토하면 최종 승인이 조용히 풀리므로 막는다: 반려 후 다시 진행한다
                 raise StateError("이미 최종 승인된 보고서입니다. 바꿀 것이 있으면 반려하세요")
-            self._graph_update(s, row, gate, NodeStatus.CONFIRMED, user)
             if gate == "review":
+                # 같은 사람이 다시 검토하면 점검표를 고쳐 적는 것이다 (서명은 사람마다 하나로 센다)
+                line = self._line(row)
+                line.signoffs = [so for so in line.signoffs if so.by != user.username]
                 review = QualityReview(
                     items=items,
                     by=user.username,
                     at=now(),
-                    report_sha256=_report_sha(draft),
+                    report_sha256=sha,
                     outcome="passed",
                     checklist=current,
                 )
                 row.quality_review = review.model_dump(mode="json")
+                signoff = SignOff(
+                    by=user.username, at=review.at, report_sha256=sha, counts=review.counts()
+                )
+                line.signoffs.append(signoff)
+                row.approval_line = line.model_dump(mode="json")
+                signed = len(line.valid_signoffs(sha))
+            if signed >= needed:
+                note = f"검토 {signed}/{needed}" if gate == "review" and needed > 1 else None
+                self._graph_update(s, row, gate, NodeStatus.CONFIRMED, user, note)
         if gate == "review" and review is not None:
             self.audit.append(
                 user.actor,
@@ -516,6 +652,11 @@ class ReportsLayer(ValuationLayer):
                 pid,
                 {"outcome": "passed", "counts": review.counts(), "report_id": draft.id},
             )
+            if needed > 1:
+                self.audit.append(
+                    user.actor, "review.signoff", pid, {"signed": signed, "needed": needed}
+                )
+        return signed, needed
 
     def quality_review(self, user: User, pid: str) -> QualityReview | None:
         with self.db.session() as s:
@@ -562,6 +703,12 @@ class ReportsLayer(ValuationLayer):
             graph = self._graph(row)
             if graph.locked:
                 raise GraphLockedError("발행된 평가는 반려할 수 없습니다. 개정판을 만드세요")
+            line = self._line(row)
+            if line.designated and user.username not in line.people():
+                raise AuthorizationError("결재선에 지정된 검토자·승인자만 반려할 수 있습니다")
+            if line.signoffs:
+                line.signoffs = []  # 반려하면 검토 서명을 처음부터 다시 받는다
+                row.approval_line = line.model_dump(mode="json")
             for node in ("approval", "review"):
                 if graph.status(node) != NodeStatus.PENDING:
                     graph.mark(node, NodeStatus.PENDING, by=user.username, note="반려")
@@ -605,16 +752,18 @@ class ReportsLayer(ValuationLayer):
         if latest is None:
             raise StateError("가치 산정 결과가 없습니다")
         _, inp, result = latest
+        signed_draft = draft.model_copy(deep=True)  # 검토 서명이 가리키는 내용 (발행 표시 전)
         spec = self._spec(inp.meta.purpose.value)
         engagement, assessors = self._engagement_of(pid), self.assessors(pid)
         institution = self._institution_line(inp.meta.valuation_date)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
             self._check_duties(row, user, "issued")
+            self._check_line(row, user, "issued")
             draft.status = "issued"
             draft.issued_at = now()
             draft.report_no, bump_seq = self._next_report_no(s, row, draft.issued_at)
-            draft.signatures = self._signatures(s, row, user, draft.issued_at)
+            draft.signatures = self._signatures(s, row, user, draft.issued_at, signed_draft)
             # 일반사항 표의 보고일을 채운다 (내용은 승인된 그대로)
             apply_engagement(draft, spec, inp, result, engagement, assessors, institution)
             rep = _must(s.get(ReportRow, rid), "보고서")
@@ -668,7 +817,14 @@ class ReportsLayer(ValuationLayer):
         except IntegrityError:
             pass  # 다른 발행이 먼저 만들었다
 
-    def _signatures(self, s: Any, row: ProjectRow, issuer: User, at: datetime) -> list[Signature]:
+    def _signatures(
+        self,
+        s: Any,
+        row: ProjectRow,
+        issuer: User,
+        at: datetime,
+        draft: ReportDraft | None = None,
+    ) -> list[Signature]:
         """보고서 서명란: 작성 평가자, 검토자, 승인·발행자 (단계 기록의 수행자)."""
         graph = self._graph(row)
 
@@ -681,7 +837,12 @@ class ReportsLayer(ValuationLayer):
 
         evaluators = [row.created_by] + [m for m in (row.members or []) if m != row.created_by]
         out = [person("평가자", u, graph.state["valuation"].updated_at) for u in evaluators]
-        out.append(person("검토자", graph.state["review"].by, graph.state["review"].updated_at))
+        sha = _report_sha(draft) if draft is not None else None
+        signoffs = self._line(row).valid_signoffs(sha) if sha else []
+        if signoffs:
+            out.extend(person("검토자", so.by, so.at) for so in signoffs)
+        else:
+            out.append(person("검토자", graph.state["review"].by, graph.state["review"].updated_at))
         out.append(person("승인자", graph.state["approval"].by, graph.state["approval"].updated_at))
         if issuer.username != graph.state["approval"].by:
             out.append(person("발행자", issuer.username, at))

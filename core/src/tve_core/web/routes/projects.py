@@ -105,6 +105,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             fmt_minutes=format_minutes,
             today=datetime.now(KST).date().isoformat(),
             quality=service.quality_review(user, pid),
+            approval=service.approval_view(user, pid),
             hints=quality_hints(
                 report[2] if report else None,
                 engagement,
