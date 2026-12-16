@@ -1298,6 +1298,7 @@ class CostResult(StrictModel):
     opportunity_cost: float
     functional_obsolescence: float
     economic_obsolescence: float
+    obsolescence_order: str = Field(default="parallel", description="진부화 차감 순서")
     value: float
     limitation: str
 
@@ -1315,6 +1316,7 @@ class MarketComparableResult(StrictModel):
 
 class MarketResult(StrictModel):
     aggregation: str
+    adjustment: str = Field(default="multiply", description="조정 배수 계산 방식 (multiply·add)")
     comparables: list[MarketComparableResult]
     adopted_count: int
     low: float = Field(description="채택 사례 조정가액 최솟값")

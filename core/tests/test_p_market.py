@@ -107,10 +107,10 @@ def test_market_form_valuation_and_report(
     spec = ReportSpec.builtin("tech_transfer")
     inp = ValuationInput.model_validate(service.input_draft(kim, pid)[0])
     resolver = Resolver(inp, r, spec.clauses, spec.validity)
-    text = resolver.resolve(sections["market"].sentences[0].text)
+    text = resolver.resolve(sections["market_approach"].sentences[0].text)
     assert "거래사례 3건 중 2건을 채택하여 (1건은 비교 가능성이 낮아 제외)" in text
     assert "비교 가능성의 문제가 상존한다" in text
-    table = sections["market"].tables[0]
+    table = sections["market_approach"].tables[0]
     assert table.rows[2][0] == "C 패키지 (불채택)"
     assert table.rows[-1][0] == "기술가치 (채택 2건 중앙값)"
     assert "peers" not in sections

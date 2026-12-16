@@ -130,8 +130,19 @@ def build_report(
                     for f in relevant
                 ]
         for table_id in sec.tables:
-            if table_id in BUILDERS:
-                draft.tables.append(BUILDERS[table_id](inp, result))
+            optional = table_id.endswith("?")  # "id?": 결과가 없으면 표를 넣지 않는다
+            builder = BUILDERS.get(table_id.rstrip("?"))
+            if builder is None:
+                continue
+            if not optional:
+                draft.tables.append(builder(inp, result))
+                continue
+            try:
+                table = builder(inp, result)
+            except ValueError:
+                continue
+            if table.rows:
+                draft.tables.append(table)
         sections.append(draft)
 
     cited = _citation_order(sections)

@@ -148,6 +148,7 @@ def evaluate_cost(inp: CostInput, rec: Recorder) -> CostResult:
         opportunity_cost=opportunity,
         functional_obsolescence=functional,
         economic_obsolescence=economic,
+        obsolescence_order=inp.obsolescence_order,
         value=value,
         limitation=LIMITATION,
     )

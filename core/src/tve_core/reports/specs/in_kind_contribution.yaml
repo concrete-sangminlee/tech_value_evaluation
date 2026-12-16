@@ -33,7 +33,8 @@ sections:
     template:
       - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
       - text: "평가기준일은 {{m:valuation_date}}이며, 출자 가액은 {{v:contribution_amount}}이다."
-      - text: "평가 결과 대상 기술의 가치는 {{v:concluded_value}}으로, 출자 가액의 {{v:coverage}}에 해당한다."
+      - text: "평가 방법은 {{v:methods_text}}이다."
+      - text: "{{v:conclusion_text}} 이는 출자 가액의 {{v:coverage}}에 해당한다."
       - text: "{{clause:legal_basis}}"
         clause: legal_basis
       - text: "{{clause:usage_restriction}}"
@@ -98,7 +99,7 @@ sections:
       - text: "{{v:cost_text}}"
     tables: [cost]
 
-  - id: market
+  - id: market_approach
     title: 가치 산정 — 시장접근법 (거래사례비교법)
     kind: tables
     requires_result: [market]

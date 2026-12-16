@@ -29,8 +29,8 @@ sections:
     kind: template
     template:
       - text: "본 보고서는 {{m:purpose_label}} 목적으로 「{{m:name}}」의 기술가치를 평가한 결과이다."
-      - text: "평가기준일은 {{m:valuation_date}}이며, 주된 평가 방법은 로열티공제법이고 수익접근법(기술요소법)을 함께 적용하였다."
-      - text: "평가방법별 결과를 검토하여 대상 기술의 가치를 {{v:concluded_value}}으로 결론지었다."
+      - text: "평가기준일은 {{m:valuation_date}}이며, 평가 방법은 {{v:methods_text}}이다."
+      - text: "{{v:conclusion_text}}"
       - text: "{{clause:usage_restriction}}"
         clause: usage_restriction
       - text: "{{clause:validity}}"
@@ -66,6 +66,7 @@ sections:
   - id: royalty
     title: 가치 산정 — 로열티공제법
     kind: tables
+    requires_result: [royalty]
     template:
       - text: "{{v:royalty_rate_text}}"
       - text: "{{v:royalty_value_text}}"
@@ -80,7 +81,7 @@ sections:
     tables: [rnpv_probability, rnpv_cashflow]
 
   - id: income
-    title: 가치 산정 — 기술요소법 (비교)
+    title: 가치 산정 — 기술요소법
     kind: tables
     template:
       - text: "같은 추정 매출과 할인율로 기술요소법을 적용한 결과 기술가치는 {{v:tech_value}}이다 (기술기여도 {{v:contribution}})."
@@ -94,7 +95,7 @@ sections:
       - text: "{{v:cost_text}}"
     tables: [cost]
 
-  - id: market
+  - id: market_approach
     title: 가치 산정 — 시장접근법 (거래사례비교법)
     kind: tables
     requires_result: [market]
@@ -113,6 +114,7 @@ sections:
   - id: conclusion
     title: 평가 결론
     kind: tables
+    requires_result: [conclusion]
     template:
       - text: "평가방법별 결과와 결론 근거는 다음 표와 같으며, 최종 평가액은 {{v:concluded_value}}이다."
     tables: [conclusion]
@@ -121,9 +123,9 @@ sections:
     title: 민감도 분석
     kind: tables
     template:
-      - text: "최종 로열티율과 할인율의 변화에 따른 로열티공제법 기술가치의 변동은 다음 표와 같다."
+      - text: "주요 가정의 변화에 따른 평가방법별 기술가치의 변동은 다음 표와 같다."
       - text: "주요 가정을 함께 바꾼 시나리오별 기술요소법 결과는 시나리오 분석 표와 같다."
-    tables: [royalty_sensitivity, scenarios]
+    tables: ["royalty_sensitivity?", "sensitivity_one_way?", scenarios]
 
   - id: limitations
     title: 제반 가정 및 제한조건

@@ -97,6 +97,40 @@ def methods_text(r: ValuationResult) -> str:
     return ", ".join(names[:-1]) + " 및 " + names[-1]
 
 
+def _with_weights(outcomes: Any) -> str:
+    parts = [f"{o.method} {fmt_percent(o.weight)}" for o in outcomes if o.weight]
+    return ", ".join(parts)
+
+
+def conclusion_text(r: ValuationResult, unit: Any) -> str:
+    """최종 평가액을 어떻게 정했는지 (보고서 개요). 결론 방식과 실제 가중치를 그대로 적는다."""
+    c = r.conclusion
+    value = fmt_money(r.concluded_value, unit)
+    if c is None:
+        if methods_text(r) == "수익접근법(기술요소법)":
+            return f"평가 결과 대상 기술의 가치는 {attach(value, '로')} 산정되었다."
+        return (
+            "최종 평가액을 정하는 방식(결론)을 따로 정하지 않아 기술요소법에 의한 "
+            f"{attach(value, '를')} 대상 기술의 가치로 보았다. 다른 방법의 결과는 각 산정 "
+            "절에 적었다."
+        )
+    if c.method == "weighted":
+        return (
+            f"최종 평가액은 방법별 결과를 {_with_weights(c.outcomes)}의 가중치로 평균한 "
+            f"{value}이다."
+        )
+    if c.method == "selected":
+        chosen = next(o.method for o in c.outcomes if o.weight)
+        return (
+            f"방법별 결과를 검토하여 {chosen}에 의한 {attach(value, '를')} 최종 평가액으로 "
+            "채택하였다."
+        )
+    return (
+        f"방법별 결과({fmt_money(c.low, unit)}~{fmt_money(c.high, unit)})를 검토하여 평가자가 "
+        f"최종 평가액을 {attach(value, '로')} 정하였다."
+    )
+
+
 class Resolver:
     def __init__(
         self,
@@ -132,6 +166,7 @@ class Resolver:
                 "economic_life": _life_text(r),
                 "concluded_value": fmt_money(r.concluded_value, self.unit),
                 "methods_text": methods_text(r),
+                "conclusion_text": conclusion_text(r, self.unit),
             }
             if r.royalty is not None:
                 values |= {
@@ -297,13 +332,40 @@ COST_METHOD = {
 
 
 def _cost_text(c: Any, unit: Any) -> str:
-    return (
-        f"{COST_METHOD[c.method]}으로 산정한 원가 {fmt_money(c.cost_base, unit)}에 기회비용 "
-        f"{attach(fmt_money(c.opportunity_cost, unit), '을')} 더하고 기능적 진부화 "
-        f"{attach(fmt_money(c.functional_obsolescence, unit), '와')} 경제적 진부화 "
-        f"{attach(fmt_money(c.economic_obsolescence, unit), '를')} 차감한 결과, 원가접근법에 의한 "
-        f"기술가치는 {fmt_money(c.value, unit)}이다. {c.limitation}"
-    )
+    """원가접근법 서술. 0인 항목은 적지 않고, 순차 차감이면 그 순서를 밝힌다."""
+    base = f"{COST_METHOD[c.method]}으로 산정한 원가 {fmt_money(c.cost_base, unit)}"
+    deductions = [
+        f"{label} {fmt_money(amount, unit)}"
+        for label, amount in (
+            ("기능적 진부화", c.functional_obsolescence),
+            ("경제적 진부화", c.economic_obsolescence),
+        )
+        if amount
+    ]
+    deducted = ""
+    if deductions:
+        joined = (
+            attach(deductions[0], "와") + " " + deductions[1]
+            if len(deductions) == 2
+            else deductions[0]
+        )
+        deducted = f" {attach(joined, '를')} 차감한"
+        if c.obsolescence_order == "sequential" and len(deductions) == 2:
+            deducted += "(경제적 진부화는 기능적 진부화를 뺀 금액에 적용)"
+    if c.opportunity_cost:
+        opp = f"기회비용 {attach(fmt_money(c.opportunity_cost, unit), '을')}"
+        text = f"{base}에 {opp} 더하고{deducted} 결과" if deducted else f"{base}에 {opp} 더한 결과"
+    elif deducted:
+        text = f"{base}에서{deducted} 결과"
+    else:
+        text = f"{attach(base, '를')} 그대로 적용한 결과"
+    return f"{text}, 원가접근법에 의한 기술가치는 {fmt_money(c.value, unit)}이다. {c.limitation}"
+
+
+ADJUSTMENT_TEXT = {
+    "multiply": "비교 요소별 조정 비율을 곱하여",
+    "add": "비교 요소별 증감률(조정 비율 − 1)을 합하여",
+}
 
 
 def _market_text(m: Any, unit: Any) -> str:
@@ -313,6 +375,7 @@ def _market_text(m: Any, unit: Any) -> str:
     return (
         f"유사 기술의 거래사례 {len(m.comparables)}건 중 {m.adopted_count}건을 채택하여{dropped} "
         "거래금액에 시점수정과 기술성·권리성·시장성 등 비교 요소별 차이를 반영한 조정가액을 "
+        f"구하였다. 조정 배수는 {ADJUSTMENT_TEXT.get(m.adjustment, ADJUSTMENT_TEXT['multiply'])} "
         f"구하였다. 채택 사례의 조정가액은 {fmt_money(m.low, unit)}~"
         f"{fmt_money(m.high, unit)}이며, 그 {label}인 {attach(fmt_money(m.value, unit), '을')} "
         "시장접근법에 "
