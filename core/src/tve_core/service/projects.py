@@ -9,7 +9,15 @@ from typing import Any
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from ..archive import ArchiveEntry, ArchiveHit, ArchiveQuery, AssumptionRange, SimilarCase
+from ..archive import (
+    ArchiveEntry,
+    ArchiveHit,
+    ArchiveQuery,
+    AssumptionRange,
+    Candidate,
+    SimilarCase,
+)
+from ..archive import candidates as archive_candidates
 from ..archive import entry_from as archive_entry
 from ..archive import ranges as assumption_ranges
 from ..archive import search as archive_search
@@ -26,6 +34,8 @@ class SimilarView(BaseModel):
     target: ArchiveEntry
     cases: list[SimilarCase]
     ranges: list[AssumptionRange]
+    market_candidates: list[Candidate] = []
+    peer_candidates: list[Candidate] = []
 
 
 class ProjectsLayer(OrganizationLayer):
@@ -163,7 +173,14 @@ class ProjectsLayer(OrganizationLayer):
         self.audit.append(
             user.actor, "archive.similar", pid, {"cases": [c.entry.project_id for c in cases]}
         )
-        return SimilarView(target=target, cases=cases, ranges=assumption_ranges(target, cases))
+        market, peers = archive_candidates(cases)
+        return SimilarView(
+            target=target,
+            cases=cases,
+            ranges=assumption_ranges(target, cases),
+            market_candidates=market,
+            peer_candidates=peers,
+        )
 
     def project(self, user: User, pid: str) -> ProjectView:
         with self.db.session() as s:

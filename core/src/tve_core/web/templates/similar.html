@@ -53,4 +53,21 @@
   <p class="muted">비슷한 평가가 없습니다. 입력의 기술 분류(IPC)·업종 코드를 채우면 더 잘 찾습니다. 직접 찾으려면 <a href="/archive">과거 평가 검색</a>을 쓰세요.</p>
   {% endif %}
 </section>
+
+<section class="card" id="candidates">
+  <h2>유사 평가에서 쓴 거래사례·유사기업</h2>
+  <p class="muted">위 유사 평가의 입력에서 모은 후보입니다. 자동으로 넣지 않습니다. 이번 대상기술과 비교할 수 있는지 확인한 뒤 입력 화면의 <a href="/projects/{{ project.id }}/inputs#market">시장접근법</a>·<a href="/projects/{{ project.id }}/inputs#peers">유사기업 재무정보</a>에 옮겨 적으세요. 거래금액은 그 평가의 금액 단위이고 시점수정 전 값입니다.</p>
+  {% for title, rows in [('거래사례 (시장접근법, 채택한 사례만)', view.market_candidates), ('유사기업', view.peer_candidates)] %}
+  <h3>{{ title }} {{ rows | length }}건</h3>
+  {% if rows %}
+  <table class="compact">
+    <tr><th>이름</th><th>내용</th><th>쓴 평가</th></tr>
+    {% for c in rows %}
+    <tr><td class="wrap">{{ c.name }}</td><td class="muted wrap">{{ c.detail or '—' }}</td>
+      <td class="wrap">{% for pid, name in c.projects %}<a href="/projects/{{ pid }}">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">없습니다.</p>{% endif %}
+  {% endfor %}
+</section>
 {% endblock %}

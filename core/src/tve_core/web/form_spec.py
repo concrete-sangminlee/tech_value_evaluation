@@ -299,7 +299,29 @@ SECTIONS: tuple[Section, ...] = (
             Field("operating.source", "근거", "text"),
         ),
         error_prefixes=("operating",),
-        intro="첫 해에만 값을 넣으면 모든 연도에 같은 비율을 씁니다.",
+        intro="첫 해에만 값을 넣으면 모든 연도에 같은 비율을 씁니다. 유사기업 평균을 적용한 "
+        "비율은 비워 두세요 (다음 '유사기업 재무정보' 섹션).",
+    ),
+    Section(
+        "peers",
+        "유사기업 재무정보",
+        (
+            Field(
+                "operating.peers.weighting",
+                "평균 방식 (고르지 않으면 최근 연도 가중평균)",
+                "select",
+                options=(
+                    ("recent", "최근 연도 가중평균 (오래된 해부터 1, 2, 3 …)"),
+                    ("simple", "단순평균"),
+                ),
+            ),
+            Field("operating.peers.rationale", "유사기업 선정 기준과 활용 사유", "text"),
+        ),
+        special=("peer_rows",),
+        error_prefixes=("operating.peers",),
+        intro="사업계획을 믿기 어렵거나 신사업인 경우 대상기술 제품과 같거나 비슷한 제품을 "
+        "사업화하는 3~5개 유사기업의 재무정보를 씁니다 (가이드 p.80 ③). 연도별 기업 평균을 "
+        "구한 뒤 평균하고, 적용을 고른 비율은 비용·투자 섹션의 값 대신 씁니다.",
     ),
     Section(
         "tax",
@@ -711,6 +733,29 @@ SECTIONS: tuple[Section, ...] = (
         "반영하지 못하는 한계가 보고서에 자동으로 적힙니다.",
     ),
     Section(
+        "market",
+        "시장접근법 (거래사례비교법)",
+        (
+            Field("market", "시장접근법을 함께 적용 (유사 기술의 거래사례가 있을 때)", "checkbox"),
+            Field(
+                "market.aggregation",
+                "대표값",
+                "select",
+                options=(
+                    ("median", "채택 사례 조정가액의 중앙값"),
+                    ("mean", "채택 사례 조정가액의 산술평균"),
+                ),
+            ),
+            Field("market.rationale", "시장접근법을 쓰는 이유와 사례 선정 기준", "text"),
+        ),
+        special=("market_rows",),
+        purposes=("tech_transfer", "ip_collateral", "in_kind_contribution"),
+        error_prefixes=("market",),
+        intro="조정가액 = 거래금액 × 시점수정 배수 × 비교 요소별 조정 비율 (대상기술 ÷ "
+        "사례기술, 1.10이면 대상기술이 10% 우위). 사례기술과 대상기술의 차이에 대한 분석 "
+        "근거를 적어야 하고, 조정이 어려우면 다른 방법이 적절합니다 (가이드 p.26).",
+    ),
+    Section(
         "in_kind",
         "현물출자",
         (
@@ -756,6 +801,7 @@ SECTIONS: tuple[Section, ...] = (
                     ("기술요소법", "기술요소법"),
                     ("rNPV", "rNPV (위험조정 순현재가치)"),
                     ("원가접근법", "원가접근법"),
+                    ("시장접근법", "시장접근법 (거래사례비교법)"),
                 ),
                 show={"conclusion.method": ("selected",)},
             ),
@@ -783,3 +829,5 @@ SECTIONS: tuple[Section, ...] = (
 SECTION_BY_ID = {s.id: s for s in SECTIONS}
 MAX_SERIES = 20
 MAX_ROWS = 8
+MAX_PEER_ROWS = 15  # 유사기업 5개사 × 3개년
+MARKET_FACTORS = ("기술성", "권리성", "시장성", "사업성")

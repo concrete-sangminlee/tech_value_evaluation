@@ -2,7 +2,8 @@
 
 {{v:tech_value}}            엔진 결과 (tech_value, business_value, contribution,
                             discount_rate, economic_life, concluded_value,
-                            rNPV: rnpv_value, rnpv_text, 원가접근법: cost_value, cost_text
+                            rNPV: rnpv_value, rnpv_text, 원가접근법: cost_value, cost_text,
+                            시장접근법: market_value, market_text, 유사기업: peers_text
                             로열티공제법: royalty_value, final_royalty_rate, base_royalty_rate,
                             royalty_tech_share, adjustment_factor, pioneering_rate,
                             현물출자: contribution_amount, conservative_value, coverage)
@@ -89,6 +90,8 @@ def methods_text(r: ValuationResult) -> str:
         names.append("위험조정 순현재가치법(rNPV)")
     if r.cost is not None:
         names.append("원가접근법(보조)")
+    if r.market is not None:
+        names.append("시장접근법(거래사례비교법)")
     if len(names) == 1:
         return names[0]
     return ", ".join(names[:-1]) + " 및 " + names[-1]
@@ -151,6 +154,13 @@ class Resolver:
                     "cost_value": fmt_money(r.cost.value, self.unit),
                     "cost_text": _cost_text(r.cost, self.unit),
                 }
+            if r.market is not None:
+                values |= {
+                    "market_value": fmt_money(r.market.value, self.unit),
+                    "market_text": _market_text(r.market, self.unit),
+                }
+            if r.peers is not None:
+                values["peers_text"] = _peers_text(r.peers)
             if r.in_kind is not None:
                 values |= {
                     "contribution_amount": fmt_money(r.in_kind.contribution_amount, self.unit),
@@ -293,4 +303,31 @@ def _cost_text(c: Any, unit: Any) -> str:
         f"{attach(fmt_money(c.functional_obsolescence, unit), '와')} 경제적 진부화 "
         f"{attach(fmt_money(c.economic_obsolescence, unit), '를')} 차감한 결과, 원가접근법에 의한 "
         f"기술가치는 {fmt_money(c.value, unit)}이다. {c.limitation}"
+    )
+
+
+def _market_text(m: Any, unit: Any) -> str:
+    label = "중앙값" if m.aggregation == "median" else "산술평균"
+    excluded = len(m.comparables) - m.adopted_count
+    dropped = f" ({excluded}건은 비교 가능성이 낮아 제외)" if excluded else ""
+    return (
+        f"유사 기술의 거래사례 {len(m.comparables)}건 중 {m.adopted_count}건을 채택하여{dropped} "
+        "거래금액에 시점수정과 기술성·권리성·시장성 등 비교 요소별 차이를 반영한 조정가액을 "
+        f"구하였다. 채택 사례의 조정가액은 {fmt_money(m.low, unit)}~"
+        f"{fmt_money(m.high, unit)}이며, 그 {label}인 {attach(fmt_money(m.value, unit), '을')} "
+        "시장접근법에 "
+        f"의한 기술가치로 본다. {m.limitation}"
+    )
+
+
+def _peers_text(p: Any) -> str:
+    label = "최근 연도에 가중치를 둔 가중평균" if p.weighting == "recent" else "단순평균"
+    parts = [
+        f"{a.label} {fmt_percent(a.value)}" + ("(적용)" if a.applied else "(참고)")
+        for a in p.averages
+    ]
+    return (
+        f"대상기술 제품과 유사한 제품을 사업화하는 유사기업 {len(p.companies)}개사"
+        f"({', '.join(p.companies)})의 재무정보를 연도별로 평균한 뒤 {label}을 구하였다: "
+        f"{', '.join(parts)}."
     )

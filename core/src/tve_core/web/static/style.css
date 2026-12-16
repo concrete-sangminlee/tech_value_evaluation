@@ -48,6 +48,7 @@ table.mini td { padding: 3px 4px; font-size: 12.5px; }
 .field label { display: block; font-size: 13px; color: var(--muted); }
 .field.wide { grid-column: 1 / -1; }
 .series { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 4px; }
+input.wide { width: 100%; }
 .series input, input.w { width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px;
   font: inherit; text-align: right; font-variant-numeric: tabular-nums; }
 table.sheet td, table.sheet th { padding: 4px 6px; }

@@ -95,6 +95,22 @@ sections:
       - text: "{{v:cost_text}}"
     tables: [cost]
 
+  - id: market
+    title: 가치 산정 — 시장접근법 (거래사례비교법)
+    kind: tables
+    requires_result: [market]
+    template:
+      - text: "{{v:market_text}}"
+    tables: [market]
+
+  - id: peers
+    title: 비용 추정 — 유사기업 재무정보
+    kind: tables
+    requires_result: [peers]
+    template:
+      - text: "{{v:peers_text}}"
+    tables: [peers]
+
   - id: conclusion
     title: 평가 결론
     kind: tables
