@@ -17,6 +17,7 @@ from ...pilot import KST
 from ...service import PURPOSES
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
+from ...worklist import HINTS as TODO_HINTS
 from ..common import EMPTY_FORM, Ui
 from ..quality_view import quality_hints
 
@@ -106,6 +107,9 @@ def register(app: FastAPI, ui: Ui) -> None:
             today=datetime.now(KST).date().isoformat(),
             quality=service.quality_review(user, pid),
             approval=service.approval_view(user, pid),
+            todo=service.project_todo(user, pid),
+            todo_hints=TODO_HINTS,
+            evaluator_options=service.users_with_role(Role.EVALUATOR),
             hints=quality_hints(
                 report[2] if report else None,
                 engagement,
