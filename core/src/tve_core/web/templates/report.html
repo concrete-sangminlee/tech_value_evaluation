@@ -14,11 +14,33 @@
 </fieldset>
 {% else %}<p class="muted">등록된 근거가 없습니다. 자료함에서 자료를 열어 구절을 근거로 등록하세요.</p>{% endif %}{% endmacro %}
 {% set titles = {} %}{% for s in draft.sections %}{% set _ = titles.update({s.id: s.title}) %}{% endfor %}
+{% set errs_by = {} %}{% for i in qa.errors if i.section_id %}{% set _ = errs_by.update({i.section_id: errs_by.get(i.section_id, 0) + 1}) %}{% endfor %}
+{% set needs = draft.sections | selectattr('requires_evaluator') | list %}
+{% set is_member = user.username in members %}
 <p><a href="/projects/{{ project.id }}">← {{ project.name }}</a></p>
 <h1>{{ draft.title }}</h1>
 <p class="muted">{{ draft.form_status }} · 상태 {{ status_label.get(draft.status, draft.status) }} · 엔진 {{ draft.engine_version }}</p>
 
-<section class="card">
+<div class="inputs-layout">
+<nav class="card side" aria-label="보고서 목차">
+  <strong>목차</strong>
+  <ol>
+    {% for s in draft.sections %}
+    <li><a href="#{{ s.id }}">{{ s.title }}</a>
+      {% if errs_by.get(s.id) %}<span class="chip s-failed" title="QA 오류">오류 {{ errs_by[s.id] }}</span>{% endif %}
+      {% if s.requires_evaluator %}<span class="chip {{ 's-done' if s.approved else 's-stale' }}" title="평가자 승인">{{ '승인' if s.approved else '미승인' }}</span>{% endif %}
+      {% if owners.get(s.id) %}<span class="muted">· {{ owners[s.id] }}</span>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  <hr>
+  <p>QA 오류 <strong class="{{ 'issue-error' if qa.errors else '' }}">{{ qa.errors | length }}</strong> · 경고 {{ qa.warnings | length }}<br>
+     평가자 승인 {{ needs | selectattr('approved') | list | length }} / {{ needs | length }}</p>
+  <p><a href="#qa">QA 결과</a>{% if can_assign and not locked %} · <a href="#owners">섹션 담당</a>{% endif %}{% if draft.removed %} · <a href="#removed">지운 문장</a>{% endif %}</p>
+  <p><a href="/projects/{{ project.id }}#gates">검토·발행으로 ↗</a></p>
+</nav>
+<div>
+
+<section class="card" id="qa">
   <h2>QA 결과: 오류 {{ qa.errors | length }} · 경고 {{ qa.warnings | length }}</h2>
   <ul>
     {% for i in qa.issues %}
@@ -33,22 +55,14 @@
     {% if s.requires_evaluator %}<span class="chip {{ 's-done' if s.approved else 's-stale' }}">{{ '평가자 승인됨' if s.approved else '평가자 승인 필요' }}</span>{% endif %}
     {% if owners.get(s.id) %}<span class="chip">담당 {{ owners[s.id] }}</span>{% endif %}
   </h2>
-  {% if can_assign and not locked %}
-  <form class="owner" method="post" action="/projects/{{ project.id }}/report/sections/{{ s.id }}/owner">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <span class="muted">담당 평가자</span>
-    <select name="owner" aria-label="{{ s.title }} 담당 평가자"><option value="">담당 없음 (참여 평가자 누구나)</option>
-      {% for m in members %}<option value="{{ m }}" {% if owners.get(s.id) == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
-    </select>
-    <button class="secondary">지정</button>
-  </form>
-  {% endif %}
+  {% set editable = is_member and not locked and (not owners.get(s.id) or user.username in (owners[s.id], project.created_by)) %}
+  {% if is_member and not locked and not editable %}<p class="muted">{{ owners[s.id] }} 평가자 담당 섹션입니다. 담당자와 책임 평가자만 고칩니다.</p>{% endif %}
   {% if s.id in ('limitations', 'overview') %}<p class="muted">일반사항 표와 제한조건은 <a href="/projects/{{ project.id }}#engagement">평가 기본사항</a>에서 고칩니다.</p>{% elif s.id == 'qualification' %}<p class="muted">자격·경력은 각 평가자가 <a href="/account#qualification">내 계정</a>에서 적습니다.</p>{% endif %}
   {% for x in s.sentences %}
   <div class="sentence" id="{{ x.id }}">
     {{ render(x.text) }}{% for e in x.evidence_ids %}{% if e in numbers %} <sup>[{{ numbers[e] }}]</sup>{% endif %}{% endfor %}
     <span class="origin">{{ origin_label.get(x.origin, x.origin) }}{% if x.by %} · {{ x.by }}{% endif %}{% if x.clause %} · 필수 문구{% endif %}</span>
-    {% if not locked and not x.clause and x.origin != 'template' %}
+    {% if editable and not x.clause and x.origin != 'template' %}
     <details><summary>수정</summary>
       <form method="post" action="/projects/{{ project.id }}/report/sentences/{{ x.id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -74,7 +88,7 @@
   {% endif %}
   {% if t.note %}<p class="muted">{{ t.note }}</p>{% endif %}
   {% endfor %}
-  {% if not locked %}
+  {% if editable %}
   <details><summary>평가자 문장 추가</summary>
     <form method="post" action="/projects/{{ project.id }}/report/sections/{{ s.id }}/sentences">
       <input type="hidden" name="csrf" value="{{ csrf }}"><textarea name="text" rows="2" required></textarea>{{ picker([]) }}<button class="secondary">추가</button>
@@ -88,6 +102,27 @@
   {% endif %}
 </section>
 {% endfor %}
+{% if can_assign and not locked %}
+<section class="card" id="owners">
+  <h2>섹션 담당 <span class="muted">책임 평가자·관리자</span></h2>
+  <details><summary>담당 정하기 <span class="muted">지금 {{ owners | length }}개 섹션에 담당이 있습니다</span></summary>
+  <p class="muted">담당을 정한 섹션은 담당자와 책임 평가자(작성자)만 고치고 승인합니다. 담당자의 할 일에 "담당 섹션 승인"이 나옵니다. 담당은 참여 평가자 중에서 고릅니다.</p>
+  <form method="post" action="/projects/{{ project.id }}/report/owners">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <table>
+      <tr><th>섹션</th><th>담당 평가자</th></tr>
+      {% for s in draft.sections %}
+      <tr><td>{{ s.title }}{% if s.requires_evaluator %} <span class="muted">평가자 작성</span>{% endif %}</td>
+        <td><select class="w-auto" name="owner.{{ s.id }}" aria-label="{{ s.title }} 담당 평가자"><option value="">담당 없음 (참여 평가자 누구나)</option>
+          {% for m in members %}<option value="{{ m }}" {% if owners.get(s.id) == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
+        </select></td></tr>
+      {% endfor %}
+    </table>
+    <button class="secondary">담당 저장</button>
+  </form>
+  </details>
+</section>
+{% endif %}
 {% if draft.removed %}
 <section class="card" id="removed">
   <h2>지운 문장 <span class="muted">{{ draft.removed|length }}개 · 보고서에는 나오지 않습니다</span></h2>
@@ -99,4 +134,6 @@
   </table>
 </section>
 {% endif %}
+</div>
+</div>
 {% endblock %}

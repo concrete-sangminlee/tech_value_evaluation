@@ -112,10 +112,10 @@ def test_report_page_assign_form(service: ProjectService) -> None:  # noqa: F811
         )
         assert r.status_code == 303 and r.headers["location"].endswith(f"#{sec}")
         html = client.get(f"/projects/{pid}/report").text
-        assert "담당 choi" in html and 'name="owner"' in html
+        assert "담당 choi" in html and 'name="owner.' in html
         service.add_sentence(u["choi"], pid, sec, "담당자 문장")  # 섹션 승인이 풀린다
         _login(client, "choi")  # 담당자는 지정 양식이 없다
         html = client.get(f"/projects/{pid}/report").text
-        assert "담당 choi" in html and 'name="owner"' not in html
+        assert "담당 choi" in html and 'name="owner.' not in html
         home = client.get("/").text
         assert "담당 섹션 승인 (1)" in home
