@@ -46,6 +46,10 @@ def test_golden_case(path: Path) -> None:
         assert result.cost is not None
         for key, value in expected["cost"].items():
             assert _close(getattr(result.cost, key), float(value), tol), key
+    if "market" in expected:
+        assert result.market is not None
+        for key, value in expected["market"].items():
+            assert _close(getattr(result.market, key), float(value), tol), key
     if "tech_value" not in expected:
         return
     assert _close(result.tech_value, expected["tech_value"], tol)

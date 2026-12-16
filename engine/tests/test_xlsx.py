@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from pycel import ExcelCompiler
 
 from tve_engine import ValuationInput, evaluate_full, load_input
-from tve_engine.xlsx import CALC, COST, FIRST_PERIOD_COL, RNPV, ROYALTY, export_xlsx
+from tve_engine.xlsx import CALC, COST, FIRST_PERIOD_COL, MARKET, RNPV, ROYALTY, export_xlsx
 
 from .conftest import ENGINE_DIR, EXAMPLE, GOLDEN_DIR, make_input
 from .test_golden import _load
@@ -62,6 +62,35 @@ CASES += [
                     "functional_obsolescence": {"rate": 0.1},
                     "economic_obsolescence": {"elapsed_years": 2, "useful_life_years": 8},
                 }
+            }
+        ),
+    ),
+    (
+        "market_cases",
+        make_input(
+            {
+                "market": {
+                    "aggregation": "median",
+                    "comparables": [
+                        {
+                            "name": "A",
+                            "price": 400,
+                            "time_factor": 1.05,
+                            "adjustments": [
+                                {"factor": "기술성", "ratio": 1.1},
+                                {"factor": "권리성", "ratio": 0.9},
+                            ],
+                        },
+                        {"name": "B", "price": 500},
+                        {"name": "C", "price": 300, "adjustments": [{"factor": "x", "ratio": 1.5}]},
+                        {"name": "D", "price": 900, "adopted": False},
+                    ],
+                },
+                "conclusion": {
+                    "method": "weighted",
+                    "weights": {"기술요소법": 1, "시장접근법": 3},
+                    "rationale": "시험",
+                },
             }
         ),
     ),
@@ -206,6 +235,16 @@ def test_xlsx_recalculates_to_engine_values(name: str, inp: ValuationInput, tmp_
         )
         total = xl.evaluate(f"{COST}!E{row}")
         assert _close(total, result.cost.value), (total, result.cost.value)
+
+    if result.market is not None:
+        sheet = wb[MARKET]
+        row = next(
+            r
+            for r in range(1, sheet.max_row + 1)
+            if sheet.cell(r, 1).value == "기술가치 (시장접근법)"
+        )
+        total = xl.evaluate(f"{MARKET}!E{row}")
+        assert _close(total, result.market.value), (total, result.market.value)
 
     if result.rnpv is not None:
         sheet = wb[RNPV]

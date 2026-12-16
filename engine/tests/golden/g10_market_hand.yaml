@@ -1,0 +1,64 @@
+name: 시장접근법, 거래사례비교법 손계산
+origin: hand
+description: >-
+  거래사례 4건 중 3건 채택. 조정가액 = 거래금액 × 시점수정 × 요소별 조정 비율의 곱,
+  채택 사례 조정가액의 중앙값 (가이드 pp.26~27, 조정 산식은 엔진이 정한 방식).
+  기술요소법 입력은 엔진 형식을 맞추기 위한 값이다.
+hand_calculation: |
+  A: 400 × 1.05 × (1.10 × 0.90) = 415.8
+  B: 500 × 1.00 × (0.80)        = 400
+  C: 300 × 1.10 × (1.20 × 1.25) = 495
+  D: 900 (불채택)
+  중앙값(400, 415.8, 495) = 415.8, 범위 400 ~ 495
+input:
+  meta:
+    name: G10
+    valuation_date: 2025-12-31
+    purpose: tech_transfer
+  economic_life: {method: direct, years: 3}
+  revenue: {method: explicit, base_year_revenue: 1000, values: [1000, 1100, 1200]}
+  operating: {cogs_ratio: 0.6, sga_ratio: 0.2}
+  tax: {method: flat, rate: 0.2}
+  contribution:
+    industry_factor: {value: 0.5}
+    tech_share: 0.8
+    tech_strength: {value: 0.6}
+  discount_rate: {method: direct, rate: 0.1}
+  market:
+    rationale: 같은 세분류 업종의 특허 양도 사례
+    comparables:
+      - name: A
+        price: 400
+        year: 2023
+        time_factor: 1.05
+        time_basis: 생산자물가지수
+        source: NTB
+        adjustments:
+          - {factor: 기술성, ratio: 1.10, rationale: 성능 우위}
+          - {factor: 권리성, ratio: 0.90, rationale: 잔존 권리기간 짧음}
+      - name: B
+        price: 500
+        year: 2025
+        source: NTB
+        adjustments:
+          - {factor: 시장성, ratio: 0.80, rationale: 목표시장 작음}
+      - name: C
+        price: 300
+        year: 2024
+        time_factor: 1.10
+        time_basis: 생산자물가지수
+        source: 기관 내부 사례
+        adjustments:
+          - {factor: 기술성, ratio: 1.20, rationale: 적용 범위 넓음}
+          - {factor: 거래조건, ratio: 1.25, rationale: 사례는 통상실시권}
+      - name: D
+        price: 900
+        adopted: false
+        note: 패키지 거래(설비 포함)라 비교 불가
+expected:
+  market:
+    value: 415.8
+    low: 400
+    high: 495
+    adopted_count: 3
+tolerance: 1.0e-9
