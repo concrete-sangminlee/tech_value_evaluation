@@ -25,6 +25,7 @@ SUMMARY, INPUT, CALC, SENSITIVITY, NOTES = "요약", "입력", "계산", "민감
 ROYALTY = "로열티공제법"
 RNPV = "rNPV"
 COST = "원가접근법"
+MARKET = "시장접근법"
 FIRST_PERIOD_COL = 3  # C열부터 추정 기간
 
 INPUT_FILL = PatternFill("solid", fgColor="FFF4CC")
@@ -127,6 +128,10 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws_cost = wb.create_sheet(COST, len(wb.sheetnames) - 2)
         totals["cost_value"] = _write_cost(ws_cost, inp, result)
         sheets.append(ws_cost)
+    if result.market is not None:
+        ws_mkt = wb.create_sheet(MARKET, len(wb.sheetnames) - 2)
+        totals["market_value"] = _write_market(ws_mkt, inp, result)
+        sheets.append(ws_mkt)
     if result.in_kind is not None:
         ws_ik = wb.create_sheet(IN_KIND, len(wb.sheetnames) - 2)
         _write_in_kind(ws_ik, inp, result, totals)
@@ -883,6 +888,74 @@ def _write_cost(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> 
     return ref(COST, 5, r)
 
 
+def _write_market(ws: Worksheet, inp: ValuationInput, result: ValuationResult) -> str:
+    """시장접근법 시트. 거래금액·시점수정·조정 비율을 바꾸면 다시 계산된다 (채택 여부는 고정)."""
+    market, spec = result.market, inp.market
+    assert market is not None and spec is not None
+    unit = inp.meta.currency_unit.value
+    ws.cell(1, 1, "시장접근법 (거래사례비교법) — 노란 칸은 입력").font = TITLE_FONT
+    headers = (
+        "거래사례",
+        "거래금액",
+        "시점수정 배수",
+        "조정 비율 곱",
+        "조정가액",
+        "채택",
+        "거래연도",
+        "채택 조정가액",
+    )
+    for c, h in enumerate(headers, start=1):
+        ws.cell(3, c, h).font = HEADER_FONT
+    first = 4
+    detail = first + len(spec.comparables) + 2
+    ws.cell(detail, 1, "비교 요소별 조정 (대상기술 ÷ 사례기술)").font = HEADER_FONT
+    for c, h in enumerate(("거래사례", "비교 요소", "조정 비율", "근거"), start=1):
+        ws.cell(detail + 1, c, h).font = HEADER_FONT
+    d = detail + 2
+    adopted: list[str] = []
+    for i, case in enumerate(spec.comparables):
+        r = first + i
+        ws.cell(r, 1, case.name)
+        for c, (v, fmt) in enumerate(((case.price, FMT_MONEY), (case.time_factor, "0.0000")), 2):
+            cell = ws.cell(r, c, v)
+            cell.number_format, cell.fill = fmt, INPUT_FILL
+        cells = []
+        for adj in case.adjustments:
+            ws.cell(d, 1, case.name)
+            ws.cell(d, 2, adj.factor)
+            cell = ws.cell(d, 3, adj.ratio)
+            cell.number_format, cell.fill = "0.0000", INPUT_FILL
+            ws.cell(d, 4, adj.rationale or "")
+            cells.append(f"C{d}")
+            d += 1
+        ws.cell(r, 4, "=" + "*".join(cells) if cells else 1).number_format = "0.0000"
+        ws.cell(r, 5, f"=B{r}*C{r}*D{r}").number_format = FMT_MONEY
+        ws.cell(r, 6, "예" if case.adopted else "아니오")
+        if case.year is not None:
+            ws.cell(r, 7, case.year)
+        if case.adopted:
+            adopted.append(f"E{r}")
+            ws.cell(r, 8, f"=E{r}").number_format = FMT_MONEY
+    last = first + len(spec.comparables) - 1
+    rng = f"H{first}:H{last}"
+    r = d + 1
+    n = len(adopted)
+    if market.aggregation == "median":
+        # MEDIAN 대신 SMALL: 채택 사례 수가 정해져 있으므로 가운데 순위를 고정해 쓴다
+        k = (n + 1) // 2
+        formula = f"=SMALL({rng},{k})" if n % 2 else f"=(SMALL({rng},{k})+SMALL({rng},{k + 1}))/2"
+        label = "중앙값"
+    else:
+        formula, label = f"=AVERAGE({rng})", "산술평균"
+    ws.cell(r, 1, "기술가치 (시장접근법)").font = HEADER_FONT
+    ws.cell(r, 2, unit)
+    ws.cell(r, 4, f"채택 사례 {label}")
+    total = ws.cell(r, 5, formula)
+    total.number_format, total.font = FMT_MONEY, HEADER_FONT
+    ws.cell(r + 2, 1, market.limitation)
+    return ref(MARKET, 5, r)
+
+
 def _tax_formula(spec: tuple[object, ...], ebit: str) -> str:
     if spec[0] == "flat":
         return f"=MAX(0,{ebit})*{spec[1]}"
@@ -950,6 +1023,10 @@ def _write_summary(
         rows.append(
             ("기술가치 — 원가접근법 (엑셀 재계산)", f"={totals['cost_value']}", unit, FMT_MONEY)
         )
+    if "market_value" in totals:
+        rows.append(
+            ("기술가치 — 시장접근법 (엑셀 재계산)", f"={totals['market_value']}", unit, FMT_MONEY)
+        )
     if result.conclusion is not None:
         c = result.conclusion
         rows.append(
@@ -985,6 +1062,7 @@ METHOD_TOTALS = {
     "로열티공제법": "royalty_value",
     "rNPV": "rnpv_value",
     "원가접근법": "cost_value",
+    "시장접근법": "market_value",
 }
 
 

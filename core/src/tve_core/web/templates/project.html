@@ -190,6 +190,7 @@
     {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ '{:,.1f}'.format(valuation.royalty.value) }} {{ unit }}</td></tr>{% endif %}
     {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ '{:,.1f}'.format(valuation.rnpv.value) }} {{ unit }}</td></tr>{% endif %}
     {% if valuation.cost %}<tr><th>원가접근법 (참고)</th><td class="num">{{ '{:,.1f}'.format(valuation.cost.value) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.market %}<tr><th>시장접근법</th><td class="num">{{ '{:,.1f}'.format(valuation.market.value) }} {{ unit }}</td></tr>{% endif %}
     <tr><th>기술기여도</th><td class="num">{{ '{:.2%}'.format(valuation.contribution.value) }}</td></tr>
     <tr><th>할인율</th><td class="num">{{ '{:.2%}'.format(valuation.discount_rate.rate) }}</td></tr>
     <tr><th>경제적 수명</th><td class="num">{{ '{:.2f}'.format(valuation.economic_life.years) }}년</td></tr>

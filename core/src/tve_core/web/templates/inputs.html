@@ -23,6 +23,7 @@
     <tr><td>최종 로열티율</td><td class="num">{{ '{:.2%}'.format(preview.royalty.final_rate) }}</td></tr>{% endif %}
     {% if preview.rnpv %}<tr><td>rNPV</td><td class="num">{{ '{:,.1f}'.format(preview.rnpv.value) }}</td></tr>{% endif %}
     {% if preview.cost %}<tr><td>원가접근법 (참고)</td><td class="num">{{ '{:,.1f}'.format(preview.cost.value) }}</td></tr>{% endif %}
+    {% if preview.market %}<tr><td>시장접근법</td><td class="num">{{ '{:,.1f}'.format(preview.market.value) }}</td></tr>{% endif %}
     {% if preview.conclusion %}<tr><td><strong>최종 평가액</strong></td><td class="num"><strong>{{ '{:,.1f}'.format(preview.conclusion.value) }}</strong></td></tr>{% endif %}
     <tr><td>경제적 수명</td><td class="num">{{ '{:.2f}'.format(preview.economic_life.years) }}년</td></tr>
     <tr><td>할인율</td><td class="num">{{ '{:.2%}'.format(preview.discount_rate.rate) }}</td></tr>
@@ -41,7 +42,7 @@
 {% set errs = f.section_errors(s, errors) %}
 <section class="card" id="{{ s.id }}">
   <h2>{{ s.title }}</h2>
-  {% if s.intro %}<p class="muted">{{ s.intro }}</p>{% endif %}
+  {% if s.intro %}<p class="muted">{{ s.intro }}{% if s.id in ('market', 'peers') %} <a href="/projects/{{ project.id }}/similar#candidates">유사 평가에서 쓴 후보 보기 ↗</a>{% endif %}</p>{% endif %}
   {% if errs %}<ul class="issue-error">{% for e in errs[:8] %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
   <form method="post" action="/projects/{{ project.id }}/inputs/{{ s.id }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -131,7 +132,7 @@
       {% for i in range([rows|length, 5]|max) %}{% set r = rows[i] if i < rows|length else None %}
       <tr><td><input type="text" name="cmp.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="거래 {{ i + 1 }}"></td>
         <td><input class="w" type="text" name="cmp.{{ i }}.rate" value="{{ '%g' % (r.rate * 100) if r else '' }}" aria-label="거래 {{ i + 1 }} 로열티율"></td>
-        <td><input type="checkbox" name="cmp.{{ i }}.adopted" {% if not r or r.adopted %}checked{% endif %} aria-label="거래 {{ i + 1 }} 채택"></td>
+        <td><input type="checkbox" name="cmp.{{ i }}.adopted" {% if not r or r.get('adopted', true) %}checked{% endif %} aria-label="거래 {{ i + 1 }} 채택"></td>
         <td><input type="text" name="cmp.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="거래 {{ i + 1 }} 출처"></td></tr>
       {% endfor %}
     </table>
@@ -185,12 +186,52 @@
     </table>
     </div>{% endif %}
 
+    {% if 'market_rows' in s.special %}<div {{ f.rule_attrs(draft, block='market') }}>
+    {% set rows = vdraft.market.comparables or [] %}
+    <h3>거래사례</h3>
+    <p class="muted">비교 요소 칸은 대상기술 ÷ 사례기술 비율입니다 (1.1 = 대상기술 10% 우위, 0.9 = 10% 열위, 비우면 조정 없음). 시점수정 배수는 거래시점 금액을 평가시점으로 환산하는 배수입니다.</p>
+    <div class="scroll-x"><table>
+      <tr><th>거래사례</th><th>거래금액 ({{ draft.meta.currency_unit }})</th><th>거래연도</th><th>시점수정</th>{% for name in f.MARKET_FACTORS %}<th>{{ name }}</th>{% endfor %}<th>채택</th><th>출처</th></tr>
+      {% for i in range([rows|length + 1, 4]|max) %}{% set r = rows[i] if i < rows|length else None %}
+      {% set adj = {} %}{% if r %}{% for a in r.adjustments or [] %}{% set _ = adj.update({a.factor: a.ratio}) %}{% endfor %}{% endif %}
+      <tr><td><input class="iw-170" type="text" name="mkt.{{ i }}.name" value="{{ r.name if r else '' }}" aria-label="거래사례 {{ i + 1 }}" placeholder="예: ○○대 특허 양도">{% if r %}<input type="hidden" name="mkt.{{ i }}.orig" value="{{ r.name }}">{% endif %}</td>
+        <td><input class="w" type="text" inputmode="decimal" name="mkt.{{ i }}.price" value="{{ '%g' % r.price if r else '' }}" aria-label="거래사례 {{ i + 1 }} 거래금액"></td>
+        <td><input class="w" type="text" inputmode="numeric" name="mkt.{{ i }}.year" value="{{ r.get('year') or '' if r else '' }}" aria-label="거래사례 {{ i + 1 }} 거래연도"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="mkt.{{ i }}.time" value="{{ '%g' % r.time_factor if r and r.get('time_factor') is not none else '' }}" aria-label="거래사례 {{ i + 1 }} 시점수정 배수" placeholder="1"></td>
+        {% for name in f.MARKET_FACTORS %}<td><input class="w" type="text" inputmode="decimal" name="mkt.{{ i }}.f{{ loop.index0 }}" value="{{ '%g' % adj[name] if name in adj else '' }}" aria-label="거래사례 {{ i + 1 }} {{ name }} 조정 비율"></td>{% endfor %}
+        <td><input type="checkbox" name="mkt.{{ i }}.adopted" {% if not r or r.get('adopted', true) %}checked{% endif %} aria-label="거래사례 {{ i + 1 }} 채택"></td>
+        <td><input type="text" name="mkt.{{ i }}.source" value="{{ r.source or '' if r else '' }}" aria-label="거래사례 {{ i + 1 }} 출처"></td></tr>
+      {% set basis = (r.adjustments[0].rationale if r and r.adjustments else None) or (r.get('time_basis') if r else None) or (r.get('note') if r else None) or '' %}
+      <tr><td colspan="{{ 6 + f.MARKET_FACTORS|length }}"><input class="wide" type="text" name="mkt.{{ i }}.basis" value="{{ basis }}" aria-label="거래사례 {{ i + 1 }} 근거" placeholder="차이 분석·시점수정 근거 (채택하지 않으면 그 사유)"></td></tr>
+      {% endfor %}
+    </table></div>
+    </div>{% endif %}
+
+    {% if 'peer_rows' in s.special %}
+    {% set pe = (draft.operating or {}).peers or {} %}{% set prow = [] %}
+    {% for c in pe.companies or [] %}{% for y in c.years %}{% set _ = prow.append((c, y)) %}{% endfor %}{% endfor %}
+    <h3>유사기업 (기업·연도별 한 줄)</h3>
+    <div class="scroll-x"><table>
+      <tr><th>기업명</th><th>연도</th><th>매출원가율 (%)</th><th>판관비율 (%)</th><th>출처</th></tr>
+      {% for i in range([prow|length + 3, 6]|max) if i < f.MAX_PEER_ROWS %}{% set r = prow[i] if i < prow|length else None %}
+      <tr><td><input type="text" name="peer.{{ i }}.name" value="{{ r[0].name if r else '' }}" aria-label="유사기업 줄 {{ i + 1 }} 기업명"></td>
+        <td><input class="w" type="text" inputmode="numeric" name="peer.{{ i }}.year" value="{{ r[1].year if r else '' }}" aria-label="유사기업 줄 {{ i + 1 }} 연도"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="peer.{{ i }}.cogs" value="{{ '%g' % (r[1].cogs_ratio * 100) if r and r[1].get('cogs_ratio') is not none else '' }}" aria-label="유사기업 줄 {{ i + 1 }} 매출원가율"></td>
+        <td><input class="w" type="text" inputmode="decimal" name="peer.{{ i }}.sga" value="{{ '%g' % (r[1].sga_ratio * 100) if r and r[1].get('sga_ratio') is not none else '' }}" aria-label="유사기업 줄 {{ i + 1 }} 판관비율"></td>
+        <td><input type="text" name="peer.{{ i }}.source" value="{{ r[0].source or '' if r else '' }}" aria-label="유사기업 줄 {{ i + 1 }} 출처" placeholder="예: DART 사업보고서"></td></tr>
+      {% endfor %}
+    </table></div>
+    {% set applied = pe.apply or [] %}
+    <p><label><input type="checkbox" name="peer.apply.cogs_ratio" {% if 'cogs_ratio' in applied %}checked{% endif %}> 매출원가율에 유사기업 평균 적용</label>
+      <label><input type="checkbox" name="peer.apply.sga_ratio" {% if 'sga_ratio' in applied %}checked{% endif %}> 판관비율에 유사기업 평균 적용</label></p>
+    {% endif %}
+
     {% if 'external' in s.special %}
     {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
     <h3>방법별 가중치 (가중평균 방식일 때)와 엔진 밖 방법</h3>
     <table>
       <tr><th>방법</th><th>결과 (엔진 밖 방법만)</th><th>가중치</th></tr>
-      {% for name in ['기술요소법', '로열티공제법'] %}
+      {% for name, block in f.ENGINE_METHODS if block is none or draft[block] is mapping %}
       <tr><td>{{ name }}</td><td class="muted">엔진 계산</td><td><input class="w" type="text" name="w.{{ name }}" value="{{ '%g' % w[name] if name in w else '' }}" aria-label="{{ name }} 가중치"></td></tr>
       {% endfor %}
       {% for i in range([ext|length, 3]|max) %}{% set r = ext[i] if i < ext|length else None %}

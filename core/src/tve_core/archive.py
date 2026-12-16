@@ -22,6 +22,7 @@ METHOD_LABELS = {
     "royalty": "로열티공제법",
     "rnpv": "rNPV",
     "cost": "원가접근법",
+    "market": "시장접근법",
 }
 
 
@@ -34,6 +35,24 @@ class ArchiveQuery(BaseModel):
     date_from: date | None = None
     date_to: date | None = None
     limit: int = 50
+
+
+class MarketCaseRef(BaseModel):
+    """과거 평가에 쓴 거래사례 (시장접근법 후보)."""
+
+    name: str
+    price: float
+    year: int | None = None
+    source: str | None = None
+    adopted: bool = True
+
+
+class PeerRef(BaseModel):
+    """과거 평가에 쓴 유사기업 (재무정보 후보)."""
+
+    name: str
+    source: str | None = None
+    years: list[int] = []
 
 
 class ArchiveEntry(BaseModel):
@@ -52,6 +71,9 @@ class ArchiveEntry(BaseModel):
     contribution: float | None = None
     royalty_rate: float | None = None
     report_status: str | None = None
+    currency_unit: str | None = None
+    market_cases: list[MarketCaseRef] = []
+    peers: list[PeerRef] = []
     text: str = ""  # 검색용 본문 (보고서 문장·결과 요약)
 
 
@@ -74,7 +96,7 @@ def entry_from(
 ) -> ArchiveEntry:
     """프로젝트 행, 입력(확정본 우선), 마지막 산정 결과·보고서 초안으로 색인 항목을 만든다."""
     methods = ["income"] + [
-        m for m in ("royalty", "rnpv", "cost") if isinstance(draft.get(m), dict)
+        m for m in ("royalty", "rnpv", "cost", "market") if isinstance(draft.get(m), dict)
     ]
     ipc = [str(v) for v in (_get(draft, "economic_life.tct.ipc"),) if v]
     industries = [
@@ -101,6 +123,9 @@ def entry_from(
         ipc=ipc,
         industries=sorted(set(industries)),
         report_status=report.get("status") if report else None,
+        currency_unit=_get(draft, "meta.currency_unit"),
+        market_cases=_market_cases(draft),
+        peers=_peers(draft),
         text="\n".join(t for t in text_parts if t),
     )
     if result:
@@ -176,6 +201,72 @@ ASSUMPTIONS: list[tuple[str, str, str]] = [
     ("contribution", "기술기여도", "rate"),
     ("royalty_rate", "로열티율", "rate"),
 ]
+
+
+def _market_cases(draft: dict[str, Any]) -> list[MarketCaseRef]:
+    out = []
+    for c in _get(draft, "market.comparables") or []:
+        if isinstance(c, dict) and c.get("name") and isinstance(c.get("price"), int | float):
+            out.append(
+                MarketCaseRef(
+                    name=str(c["name"]),
+                    price=float(c["price"]),
+                    year=c.get("year") if isinstance(c.get("year"), int) else None,
+                    source=c.get("source"),
+                    adopted=c.get("adopted", True) is not False,
+                )
+            )
+    return out
+
+
+def _peers(draft: dict[str, Any]) -> list[PeerRef]:
+    out = []
+    for c in _get(draft, "operating.peers.companies") or []:
+        if isinstance(c, dict) and c.get("name"):
+            years = sorted(
+                y["year"]
+                for y in c.get("years") or []
+                if isinstance(y, dict) and isinstance(y.get("year"), int)
+            )
+            out.append(PeerRef(name=str(c["name"]), source=c.get("source"), years=years))
+    return out
+
+
+class Candidate(BaseModel):
+    """유사 평가에서 모은 후보: 같은 이름은 한 번만, 쓴 평가 수가 많은 순."""
+
+    name: str
+    used: int
+    projects: list[tuple[str, str]]  # (project_id, 평가명)
+    detail: str = ""
+
+
+def candidates(cases: list[SimilarCase]) -> tuple[list[Candidate], list[Candidate]]:
+    """유사 평가에서 쓴 거래사례·유사기업 후보 (Phase P). 자동 채택은 하지 않는다."""
+    market: dict[str, Candidate] = {}
+    peers: dict[str, Candidate] = {}
+    for c in cases:
+        e = c.entry
+        unit = e.currency_unit or ""
+        for m in e.market_cases:
+            if not m.adopted:
+                continue
+            year = f"{m.year}년 · " if m.year else ""
+            src = f" · {m.source}" if m.source else ""
+            cand = market.setdefault(m.name, Candidate(name=m.name, used=0, projects=[], detail=""))
+            cand.used += 1
+            cand.projects.append((e.project_id, e.name))
+            cand.detail = cand.detail or f"{year}거래금액 {m.price:,.1f} {unit}{src}".strip()
+        for p in e.peers:
+            cand = peers.setdefault(p.name, Candidate(name=p.name, used=0, projects=[]))
+            cand.used += 1
+            cand.projects.append((e.project_id, e.name))
+            cand.detail = cand.detail or (p.source or "")
+    return _by_use(market), _by_use(peers)
+
+
+def _by_use(found: dict[str, Candidate]) -> list[Candidate]:
+    return sorted(found.values(), key=lambda x: (-x.used, x.name))
 
 
 class SimilarCase(BaseModel):

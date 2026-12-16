@@ -253,11 +253,61 @@ def _check_series(name: str, series: RatioSeries, upper: float) -> None:
         raise ValueError(f"{name}: 0~{upper} 범위를 벗어난 값 {bad}")
 
 
+class PeerYear(StrictModel):
+    year: int = Field(ge=1950, le=2200)
+    cogs_ratio: float | None = Field(default=None, ge=0, le=1.5, description="매출원가율")
+    sga_ratio: float | None = Field(default=None, ge=0, le=1.5, description="판관비율")
+
+
+class PeerCompany(StrictModel):
+    name: str = Field(min_length=1)
+    years: list[PeerYear] = Field(min_length=1)
+    source: str | None = Field(default=None, description="자료 출처 (예: DART 사업보고서)")
+    note: str | None = Field(default=None, description="선정 사유·특이사항")
+
+    @model_validator(mode="after")
+    def _years(self) -> PeerCompany:
+        years = [y.year for y in self.years]
+        if len(years) != len(set(years)):
+            raise ValueError(f"{self.name}: 연도가 중복됩니다")
+        return self
+
+
+class PeerInput(StrictModel):
+    """유사기업 재무정보 활용 (2021 실무가이드 p.80 ③, 「기술평가기준 운영지침」 제44조).
+
+    대상기술 제품과 같거나 비슷한 제품을 사업화하는 3~5개 유사기업의 비율을 평균한다.
+    연도별로 기업 평균을 낸 뒤, recent는 최근 연도에 큰 가중치(오래된 해부터 1, 2, 3 …)를 준다.
+    """
+
+    companies: list[PeerCompany] = Field(min_length=1)
+    weighting: Literal["recent", "simple"] = Field(
+        default="recent", description="recent: 최근 연도 가중평균, simple: 단순평균"
+    )
+    apply: list[Literal["cogs_ratio", "sga_ratio"]] = Field(
+        default_factory=list, description="평가 비율 대신 유사기업 평균을 쓸 항목"
+    )
+    rationale: str | None = Field(default=None, description="유사기업 선정 기준과 활용 사유")
+
+    @model_validator(mode="after")
+    def _names(self) -> PeerInput:
+        names = [c.name for c in self.companies]
+        if len(names) != len(set(names)):
+            raise ValueError("유사기업 이름이 중복됩니다")
+        if len(self.apply) != len(set(self.apply)):
+            raise ValueError("apply 항목이 중복됩니다")
+        return self
+
+
 class OperatingInput(StrictModel):
     """매출 대비 비율로 표현한 비용·투자 가정. 값 하나면 전 기간 동일, 목록이면 연도별."""
 
-    cogs_ratio: RatioSeries = Field(description="매출원가율 (감가상각비 포함)")
-    sga_ratio: RatioSeries = Field(description="판매비와관리비율 (감가상각비 포함)")
+    cogs_ratio: RatioSeries | None = Field(
+        default=None, description="매출원가율 (감가상각비 포함). peers.apply로 대신할 수 있다"
+    )
+    sga_ratio: RatioSeries | None = Field(
+        default=None, description="판매비와관리비율 (감가상각비 포함). peers.apply로 대신할 수 있다"
+    )
     depreciation_ratio: RatioSeries = Field(default=0.0, description="감가상각비율 (가산용)")
     capex_ratio: RatioSeries = Field(default=0.0, description="자본적지출 비율")
     capex_method: Literal["ratio", "industry_average"] = Field(
@@ -280,11 +330,28 @@ class OperatingInput(StrictModel):
         "+ 운전자본 증가 누계)를 더한다 (가이드 p.96)",
     )
     source: str | None = None
+    peers: PeerInput | None = Field(
+        default=None, description="유사기업 재무정보 (가이드 p.80 ③, 3~5개사)"
+    )
 
     @model_validator(mode="after")
     def _ranges(self) -> OperatingInput:
-        _check_series("cogs_ratio", self.cogs_ratio, 1.5)
-        _check_series("sga_ratio", self.sga_ratio, 1.5)
+        peers = self.peers
+        applied = set(peers.apply) if peers is not None else set()
+        for key, label in (("cogs_ratio", "매출원가율"), ("sga_ratio", "판관비율")):
+            value = getattr(self, key)
+            if peers is not None and key in applied:
+                if value is not None:
+                    raise ValueError(
+                        f"{key}: 유사기업 평균을 적용하면 {label}을 직접 넣지 않습니다"
+                    )
+                rows = [y for c in peers.companies for y in c.years]
+                if all(getattr(y, key) is None for y in rows):
+                    raise ValueError(f"유사기업 자료에 {label}({key})이 없습니다")
+            elif value is None:
+                raise ValueError(f"{key}({label})가 필요합니다")
+            else:
+                _check_series(key, value, 1.5)
         _check_series("depreciation_ratio", self.depreciation_ratio, 1.0)
         _check_series("capex_ratio", self.capex_ratio, 1.0)
         _check_series("nwc_ratio", self.nwc_ratio, 1.0)
@@ -852,8 +919,55 @@ class CostInput(StrictModel):
         return self
 
 
+class MarketAdjustment(StrictModel):
+    factor: str = Field(
+        min_length=1, description="비교 요소 (예: 기술성, 권리성, 시장성, 거래조건)"
+    )
+    ratio: float = Field(gt=0, le=5, description="대상기술 ÷ 사례기술 (1.10 = 대상기술이 10% 우위)")
+    rationale: str | None = Field(default=None, description="차이 분석 근거")
+
+
+class MarketComparable(StrictModel):
+    name: str = Field(min_length=1, description="사례 이름 (예: ○○대 → △△사 특허 양도)")
+    price: float = Field(gt=0, description="거래금액 (평가 금액 단위)")
+    year: int | None = Field(default=None, ge=1950, le=2200, description="거래연도")
+    time_factor: float = Field(
+        default=1.0, gt=0, le=10, description="시점수정 배수 (거래시점 → 평가시점)"
+    )
+    time_basis: str | None = Field(default=None, description="시점수정 근거 (예: 물가지수)")
+    adjustments: list[MarketAdjustment] = Field(default_factory=list)
+    adopted: bool = True
+    source: str | None = Field(default=None, description="거래정보 출처")
+    note: str | None = Field(default=None, description="불채택 사유 등")
+
+
+class MarketInput(StrictModel):
+    """시장접근법: 거래사례비교법 (2021 실무가이드 pp.26~27, 「기술평가기준 운영지침」 제37조).
+
+    사례별 조정가액 = 거래금액 × 시점수정 배수 × Π 비교 요소별 조정 비율.
+    채택 사례 조정가액의 중앙값(median) 또는 평균(mean)을 시장접근법 가치로 본다.
+    """
+
+    comparables: list[MarketComparable] = Field(min_length=1)
+    aggregation: Literal["median", "mean"] = Field(
+        default="median", description="median: 중앙값, mean: 산술평균"
+    )
+    rationale: str | None = Field(
+        default=None, description="시장접근법을 쓰는 이유와 거래사례 선정 기준"
+    )
+
+    @model_validator(mode="after")
+    def _cases(self) -> MarketInput:
+        if not any(c.adopted for c in self.comparables):
+            raise ValueError("채택한 거래사례가 1건 이상 필요합니다")
+        names = [c.name for c in self.comparables]
+        if len(names) != len(set(names)):
+            raise ValueError("거래사례 이름이 중복됩니다")
+        return self
+
+
 class MethodValue(StrictModel):
-    method: str = Field(description="예: 거래사례비교법, 원가법 (엔진 밖에서 구한 결과)")
+    method: str = Field(description="예: 원가법, 기관 자체 방법 (엔진 밖에서 구한 결과)")
     value: float
     weight: float = Field(default=0.0, ge=0)
     rationale: str | None = None
@@ -944,6 +1058,7 @@ class ValuationInput(StrictModel):
     in_kind: InKindInput | None = Field(default=None, description="현물출자 정보")
     rnpv: RnpvInput | None = Field(default=None, description="rNPV (제약·바이오)")
     cost: CostInput | None = Field(default=None, description="원가접근법 (보조·교차 검증)")
+    market: MarketInput | None = Field(default=None, description="시장접근법 (거래사례비교법)")
 
     @model_validator(mode="after")
     def _methodology(self) -> ValuationInput:
@@ -1172,6 +1287,42 @@ class CostResult(StrictModel):
     limitation: str
 
 
+class MarketComparableResult(StrictModel):
+    name: str
+    year: int | None
+    price: float
+    time_factor: float
+    adjustment: float = Field(description="비교 요소별 조정 비율의 곱")
+    adjusted: float = Field(description="조정가액")
+    adopted: bool
+    source: str | None = None
+
+
+class MarketResult(StrictModel):
+    aggregation: str
+    comparables: list[MarketComparableResult]
+    adopted_count: int
+    low: float = Field(description="채택 사례 조정가액 최솟값")
+    high: float = Field(description="채택 사례 조정가액 최댓값")
+    value: float
+    limitation: str
+
+
+class PeerAverage(StrictModel):
+    key: str
+    label: str
+    value: float
+    years: list[int]
+    companies: int
+    applied: bool
+
+
+class PeerResult(StrictModel):
+    weighting: str
+    companies: list[str]
+    averages: list[PeerAverage]
+
+
 class ConclusionResult(StrictModel):
     method: str
     value: float
@@ -1225,6 +1376,8 @@ class ValuationResult(StrictModel):
     in_kind: InKindResult | None = None
     rnpv: RnpvResult | None = None
     cost: CostResult | None = None
+    market: MarketResult | None = None
+    peers: PeerResult | None = None
 
     @property
     def concluded_value(self) -> float:

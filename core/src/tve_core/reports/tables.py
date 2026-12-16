@@ -415,6 +415,85 @@ def cost_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     )
 
 
+def market_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    if result.market is None:
+        raise ValueError("시장접근법 결과가 없습니다. 평가 입력에 market을 넣으세요")
+    m, spec = result.market, inp.market
+    assert spec is not None
+    rows = []
+    for case, given in zip(m.comparables, spec.comparables, strict=True):
+        detail = ", ".join(f"{a.factor} {a.ratio:g}" for a in given.adjustments) or "—"
+        rows.append(
+            [
+                case.name + ("" if case.adopted else " (불채택)"),
+                str(case.year) if case.year is not None else "—",
+                money(case.price),
+                f"{case.time_factor:g}",
+                detail,
+                f"{case.adjustment:.4f}",
+                money(case.adjusted),
+            ]
+        )
+    label = "중앙값" if m.aggregation == "median" else "산술평균"
+    rows.append(
+        [f"기술가치 (채택 {m.adopted_count}건 {label})", "", "", "", "", "", money(m.value)]
+    )
+    return TableBlock(
+        id="market",
+        title=f"거래사례비교법 산정 (단위: {inp.meta.currency_unit.value})",
+        columns=[
+            "거래사례",
+            "거래연도",
+            "거래금액",
+            "시점수정",
+            "비교 요소별 조정",
+            "조정 비율",
+            "조정가액",
+        ],
+        rows=rows,
+        source="engine",
+    )
+
+
+def peers_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    if result.peers is None or inp.operating.peers is None:
+        raise ValueError("유사기업 재무정보가 없습니다. 평가 입력에 operating.peers를 넣으세요")
+    rows = []
+    for c in inp.operating.peers.companies:
+        for y in sorted(c.years, key=lambda y: y.year):
+            rows.append(
+                [
+                    c.name,
+                    str(y.year),
+                    pct(y.cogs_ratio) if y.cogs_ratio is not None else "—",
+                    pct(y.sga_ratio) if y.sga_ratio is not None else "—",
+                    c.source or "",
+                ]
+            )
+    by_key = {a.key: a for a in result.peers.averages}
+    label = "최근 연도 가중평균" if result.peers.weighting == "recent" else "단순평균"
+    rows.append(
+        [
+            f"평균 ({label})",
+            "",
+            *(
+                pct(by_key[k].value) + (" (적용)" if by_key[k].applied else "")
+                if k in by_key
+                else "—"
+                for k in ("cogs_ratio", "sga_ratio")
+            ),
+            "",
+        ]
+    )
+    return TableBlock(
+        id="peers",
+        title="유사기업 재무정보",
+        columns=["기업", "연도", "매출원가율", "판관비율", "출처"],
+        rows=rows,
+        source="engine",
+    )
+
+
 def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     if result.conclusion is None:
         raise ValueError("복수 방법 결론이 없습니다. 평가 입력에 conclusion을 넣으세요")
@@ -573,6 +652,8 @@ BUILDERS: dict[str, Callable[[ValuationInput, ValuationResult], TableBlock]] = {
     "rnpv_probability": rnpv_probability_table,
     "rnpv_cashflow": rnpv_cashflow_table,
     "cost": cost_table,
+    "market": market_table,
+    "peers": peers_table,
     "conclusion": conclusion_table,
     "in_kind_summary": in_kind_summary_table,
     "in_kind_checks": in_kind_checks_table,

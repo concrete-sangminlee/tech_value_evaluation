@@ -15,6 +15,8 @@ from typing import Any
 from markupsafe import Markup, escape
 
 from .form_spec import (
+    MARKET_FACTORS,
+    MAX_PEER_ROWS,
     MAX_ROWS,
     MAX_SERIES,
     SECTIONS,
@@ -66,7 +68,15 @@ def del_path(data: dict[str, Any], path: str) -> None:
         node.pop(parts[-1], None)
 
 
-OPTIONAL_BLOCKS = ("royalty", "rnpv", "cost")  # 체크해서 켜는 평가방법
+OPTIONAL_BLOCKS = ("royalty", "rnpv", "cost", "market")  # 체크해서 켜는 평가방법
+# 결론 가중치를 줄 수 있는 엔진 방법: (방법 이름, 켜는 블록. None이면 늘 있음)
+ENGINE_METHODS = (
+    ("기술요소법", None),
+    ("로열티공제법", "royalty"),
+    ("rNPV", "rnpv"),
+    ("원가접근법", "cost"),
+    ("시장접근법", "market"),
+)
 
 
 def visible(f: Field | Section | Sheet, draft: Mapping[str, Any]) -> bool:
@@ -269,7 +279,13 @@ ROYALTY_MODEL2_TEMPLATE: dict[str, Any] = {
 
 RNPV_TEMPLATE: dict[str, Any] = {"variant": "general", "stages": []}
 COST_TEMPLATE: dict[str, Any] = {"method": "historical", "items": []}
-TEMPLATES = {"royalty": ROYALTY_MODEL2_TEMPLATE, "rnpv": RNPV_TEMPLATE, "cost": COST_TEMPLATE}
+MARKET_TEMPLATE: dict[str, Any] = {"aggregation": "median", "comparables": []}
+TEMPLATES = {
+    "royalty": ROYALTY_MODEL2_TEMPLATE,
+    "rnpv": RNPV_TEMPLATE,
+    "cost": COST_TEMPLATE,
+    "market": MARKET_TEMPLATE,
+}
 
 
 def _toggle(
@@ -502,10 +518,100 @@ def _cost_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     c["items"] = items
 
 
+def _market_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
+    """거래사례 표. 화면에 없는 비교 요소(엔진 입력으로 넣은 것)는 그대로 둔다."""
+    m = draft.get("market")
+    if not isinstance(m, dict):
+        return
+    before = {c.get("name"): c for c in m.get("comparables") or [] if isinstance(c, dict)}
+    rows = []
+    for i in range(MAX_ROWS):
+        name = form.get(f"mkt.{i}.name", "").strip()
+        price = form.get(f"mkt.{i}.price", "").strip()
+        if not (name or price):
+            continue
+        label = name or f"거래사례 {i + 1}"
+        basis = form.get(f"mkt.{i}.basis", "").strip() or None
+        adopted = form.get(f"mkt.{i}.adopted") == "on"
+        row: dict[str, Any] = {
+            "name": label,
+            "price": _clean(_number(price or "0", f"{label} 거래금액")),
+            "adopted": adopted,
+            "source": form.get(f"mkt.{i}.source", "").strip() or None,
+        }
+        year = form.get(f"mkt.{i}.year", "").strip()
+        if year:
+            y = _number(year, f"{label} 거래연도")
+            if y != int(y):
+                raise FormError(f"{label} 거래연도: 정수로 입력하세요")
+            row["year"] = int(y)
+        time = form.get(f"mkt.{i}.time", "").strip()
+        if time:
+            row["time_factor"] = _clean(_number(time, f"{label} 시점수정 배수"))
+            if row["time_factor"] != 1:
+                row["time_basis"] = basis
+        old = before.get(form.get(f"mkt.{i}.orig", label)) or {}
+        adjustments = [
+            a
+            for a in old.get("adjustments") or []
+            if isinstance(a, dict) and a.get("factor") not in MARKET_FACTORS
+        ]
+        for j, factor in enumerate(MARKET_FACTORS):
+            raw = form.get(f"mkt.{i}.f{j}", "").strip()
+            if raw:
+                ratio = _clean(_number(raw, f"{label} {factor} 조정 비율"))
+                adjustments.append({"factor": factor, "ratio": ratio, "rationale": basis})
+        row["adjustments"] = adjustments
+        if not adopted:
+            row["note"] = basis
+        rows.append(row)
+    m["comparables"] = rows
+
+
+def _peer_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
+    """유사기업 표 (기업·연도별 한 줄). 비어 있으면 유사기업 자료를 지운다."""
+    companies: dict[str, dict[str, Any]] = {}
+    for i in range(MAX_PEER_ROWS):
+        name = form.get(f"peer.{i}.name", "").strip()
+        year = form.get(f"peer.{i}.year", "").strip()
+        cogs = form.get(f"peer.{i}.cogs", "").strip()
+        sga = form.get(f"peer.{i}.sga", "").strip()
+        if not (name or year or cogs or sga):
+            continue
+        if not name or not year:
+            raise FormError(f"유사기업 {i + 1}번째 줄: 기업명과 연도를 함께 넣으세요")
+        y = _number(year, f"{name} 연도")
+        if y != int(y):
+            raise FormError(f"{name} 연도: 정수로 입력하세요")
+        entry: dict[str, Any] = {"year": int(y)}
+        if cogs:
+            entry["cogs_ratio"] = _number(cogs, f"{name} {int(y)} 매출원가율", percent=True)
+        if sga:
+            entry["sga_ratio"] = _number(sga, f"{name} {int(y)} 판관비율", percent=True)
+        company = companies.setdefault(name, {"name": name, "years": [], "source": None})
+        company["years"].append(entry)
+        source = form.get(f"peer.{i}.source", "").strip()
+        if source:
+            company["source"] = source
+    if not companies:
+        op = draft.get("operating")
+        if isinstance(op, dict):
+            op.pop("peers", None)
+        return
+    peers = get_path(draft, "operating.peers")
+    if not isinstance(peers, dict):
+        peers = {}
+        set_path(draft, "operating.peers", peers)
+    if not peers.get("weighting"):
+        peers.pop("weighting", None)  # 고르지 않으면 엔진 기본값 (최근 연도 가중평균)
+    peers["companies"] = list(companies.values())
+    peers["apply"] = [k for k in ("cogs_ratio", "sga_ratio") if form.get(f"peer.apply.{k}") == "on"]
+
+
 def _external(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     rows = []
     weights: dict[str, float] = {}
-    for name in ("기술요소법", "로열티공제법"):
+    for name, _ in ENGINE_METHODS:
         raw = form.get(f"w.{name}", "").strip()
         if raw:
             weights[name] = _number(raw, f"{name} 가중치")
@@ -594,6 +700,8 @@ def _scenarios(draft: dict[str, Any], form: Mapping[str, str]) -> None:
 SPECIALS: dict[str, Callable[[dict[str, Any], Mapping[str, str]], None]] = {
     "rnpv_rows": _rnpv_rows,
     "cost_rows": _cost_rows,
+    "market_rows": _market_rows,
+    "peer_rows": _peer_rows,
     "composition": _composition,
     "comparables": _comparables,
     "external": _external,
@@ -615,6 +723,12 @@ def _post_process(section: Section, draft: dict[str, Any]) -> None:
             set_path(draft, "discount_rate.buildup", None)
         elif isinstance(b, dict) and b.get("debt_spread") is not None:
             b["company_size"] = b.get("company_size")
+    if section.id in ("operating", "peers"):
+        op = draft.get("operating")
+        peers = op.get("peers") if isinstance(op, dict) else None
+        if isinstance(op, dict) and isinstance(peers, dict):
+            for key in peers.get("apply") or []:
+                op.pop(key, None)  # 유사기업 평균으로 대신하는 비율 (엔진이 둘 다 넣으면 거부)
     if section.id == "operating":
         op = draft.get("operating")
         if isinstance(op, dict):

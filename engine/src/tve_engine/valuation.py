@@ -25,6 +25,7 @@ from .cost import evaluate_cost
 from .discount import resolve_discount_rate
 from .in_kind import check_in_kind
 from .life import resolve_life
+from .market import evaluate_market
 from .models import (
     ContributionResult,
     DiscountRateResult,
@@ -32,6 +33,7 @@ from .models import (
     OneWayPoint,
     OneWaySensitivity,
     Period,
+    RatioSeries,
     ScenarioResult,
     SensitivityInput,
     SensitivityResult,
@@ -40,6 +42,7 @@ from .models import (
     ValuationResult,
     YearRow,
 )
+from .peers import apply_peers
 from .reference import ReferenceStore
 from .rnpv import evaluate_rnpv
 from .royalty import evaluate_royalty
@@ -88,6 +91,7 @@ def evaluate(inp: ValuationInput, store: ReferenceStore | None = None) -> Valuat
 def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> Evaluation:
     store = store or ReferenceStore.builtin()
     rec = Recorder()
+    inp, peers = apply_peers(inp, rec)
     life, contribution, discount, resolved = _resolve(inp, store, rec)
 
     rec.assume("method.tech_factor")
@@ -156,6 +160,11 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             rec=rec,
         )
     cost = evaluate_cost(inp.cost, rec) if inp.cost is not None else None
+    market = (
+        evaluate_market(inp.market, rec, valuation_year=inp.meta.valuation_date.year)
+        if inp.market is not None
+        else None
+    )
     conclusion = None
     if inp.conclusion is not None:
         engine_values = {"기술요소법": tech_value}
@@ -165,6 +174,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             engine_values["rNPV"] = rnpv.value
         if cost is not None:
             engine_values["원가접근법"] = cost.value
+        if market is not None:
+            engine_values["시장접근법"] = market.value
         conclusion = conclude(inp.conclusion, engine_values)
         rec.step(
             "value.concluded",
@@ -180,7 +191,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         )
         for w in conclusion_warnings(conclusion):
             rec.warn(w)
-    elif royalty is not None or rnpv is not None or cost is not None:
+    elif any(m is not None for m in (royalty, rnpv, cost, market)):
         rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
 
     _require_finite(
@@ -190,6 +201,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             "로열티공제법": royalty.value if royalty is not None else 0.0,
             "rNPV": rnpv.value if rnpv is not None else 0.0,
             "원가접근법": cost.value if cost is not None else 0.0,
+            "시장접근법": market.value if market is not None else 0.0,
             "최종 평가액": conclusion.value if conclusion is not None else 0.0,
         }
     )
@@ -213,6 +225,8 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         conclusion=conclusion,
         rnpv=rnpv,
         cost=cost,
+        market=market,
+        peers=peers,
     )
     if inp.in_kind is not None:
         in_kind = check_in_kind(inp, result)
@@ -263,8 +277,8 @@ def _resolve(
     revenue = resolve_revenue(inp.revenue, periods, rec)
     op = inp.operating
     ratios = OperatingRatios(
-        cogs=tuple(expand_series("operating.cogs_ratio", op.cogs_ratio, n)),
-        sga=tuple(expand_series("operating.sga_ratio", op.sga_ratio, n)),
+        cogs=tuple(expand_series("operating.cogs_ratio", _required(op.cogs_ratio), n)),
+        sga=tuple(expand_series("operating.sga_ratio", _required(op.sga_ratio), n)),
         depreciation=tuple(expand_series("operating.depreciation_ratio", op.depreciation_ratio, n)),
         capex=tuple(expand_series("operating.capex_ratio", op.capex_ratio, n)),
         nwc=tuple(expand_series("operating.nwc_ratio", op.nwc_ratio, n)),
@@ -516,6 +530,13 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
         else:
             merged[key] = value
     return merged
+
+
+def _required(series: RatioSeries | None) -> RatioSeries:
+    # 유사기업 평균 적용은 evaluate_full 첫 단계(apply_peers)에서 채운다
+    if series is None:
+        raise ValueError("매출원가율·판관비율이 비어 있습니다 (유사기업 평균 적용 전 입력)")
+    return series
 
 
 def _scenario(
