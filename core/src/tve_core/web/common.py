@@ -149,6 +149,7 @@ AUDIT_LABELS = {
     "reference.institution": "기관 기준표 등록",
     "report.add_sentence": "보고서 문장 추가",
     "report.approve_section": "보고서 섹션 승인",
+    "report.assign": "보고서 섹션 담당 지정",
     "report.edit": "보고서 문장 수정",
     "report.issue": "보고서 발행",
     "report.remove_sentence": "보고서 문장 삭제",

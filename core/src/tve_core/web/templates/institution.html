@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>평가기관 정보</h1>
-<section class="card" style="max-width:640px">
+<section class="card w-640">
   <form method="post" action="/admin/institution">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label>기관명<input type="text" name="name" value="{{ institution.name }}" required></label></p>
@@ -15,27 +15,27 @@
     <p id="report-no"><label>보고서 번호 형식<input type="text" name="report_no_format" maxlength="64" value="{{ institution.report_no_format }}"></label>
       <span class="muted">예: {{ report_no_example }} · 비우면 기본 형식. 발행할 때 매깁니다 (이미 발행한 번호는 바뀌지 않습니다).</span></p>
     <details><summary class="muted">쓸 수 있는 자리표시자</summary>
-      <table class="compact">{% for k, v in report_no_tokens.items() %}<tr><td><code>{{ '{' ~ k ~ '}' }}</code></td><td class="muted" style="white-space:normal">{{ v }}</td></tr>{% endfor %}</table>
+      <table class="compact">{% for k, v in report_no_tokens.items() %}<tr><td><code>{{ '{' ~ k ~ '}' }}</code></td><td class="muted wrap">{{ v }}</td></tr>{% endfor %}</table>
       <p class="muted">같은 번호가 나오지 않도록 <code>{SEQ}</code>나 <code>{ID}</code>를 꼭 넣습니다. 예: <code>기평-{YYYY}-{SEQ:4}</code>, <code>{PURPOSE}{YY}-{SEQ:3}-{REV:2}</code></p>
     </details>
     <p class="muted">현물출자 평가는 기술이전법 제35조 기술평가기관·기술진흥원이 평가해야 공인된 감정인의 감정으로 봅니다 (제23조①). 벤처기업 출자는 벤처기업법 시행령 제4조 기관도 됩니다. 자격이 없으면 현물출자 보고서는 QA 오류로 승인·발행되지 않습니다.</p>
     <button>저장</button>
   </form>
 </section>
-<section class="card" style="max-width:640px">
+<section class="card w-640">
   <h2>보고서 양식 (DOCX)</h2>
   {% if template.filename %}
   <p>현재 양식: <strong>{{ template.filename }}</strong> <span class="muted">({{ template.uploaded_by }}, {{ template.uploaded_at[:10] }})</span></p>
   <form class="inline" method="post" action="/admin/institution/template/clear"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 양식으로 되돌리기</button></form>
   {% else %}<p class="muted">기본 양식을 씁니다.</p>{% endif %}
-  <form method="post" action="/admin/institution/template" enctype="multipart/form-data" style="margin-top:10px">
+  <form class="mt-10" method="post" action="/admin/institution/template" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><input type="file" name="file" accept=".docx" required></p>
     <button>양식 등록</button>
   </form>
   <p class="muted">기관 보고서 견본 DOCX의 스타일(글꼴·제목·표), 머리말·꼬리말, 용지 설정을 그대로 쓰고 본문만 채웁니다. 견본의 본문 내용은 쓰지 않습니다.</p>
 </section>
-<section class="card" style="max-width:860px" id="defaults">
+<section class="card w-860" id="defaults">
   <h2>평가 기본사항 기본 문구</h2>
   <p class="muted">새로 만드는 평가가 이 문구로 시작합니다 (평가자가 프로젝트에서 고칠 수 있습니다). 이미 만든 평가는 바뀌지 않습니다. 칸을 비우면 아래 회색 글씨의 내장 문구를 씁니다.</p>
   <form method="post" action="/admin/institution/defaults">
@@ -48,7 +48,7 @@
     <button>기본 문구 저장</button>
   </form>
 </section>
-<section class="card" style="max-width:860px" id="checklist">
+<section class="card w-860" id="checklist">
   <h2>품질관리 점검표</h2>
   <p>현재 점검표: <strong>{{ checklist.title }}</strong> · 항목 {{ checklist.items | length }}개</p>
   <p class="muted">검토자가 검토를 통과시킬 때 채우는 점검표입니다. 실무가이드 p.42에 따라 기관 자체 점검표로 바꿀 수 있습니다. 지난 검토 기록은 당시 점검표로 남습니다.</p>
@@ -56,12 +56,12 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label>점검표 이름<input type="text" name="name" maxlength="100" required value="{{ checklist_form.name }}"></label></p>
     <p><label>판 (예: 2026-1)<input type="text" name="version" maxlength="40" value="{{ checklist_form.version }}"></label></p>
-    <p><label>점검 항목<textarea name="text" rows="18" required style="font-family:monospace">{{ checklist_form.text }}</textarea></label></p>
+    <p><label>점검 항목<textarea class="mono" name="text" rows="18" required>{{ checklist_form.text }}</textarea></label></p>
     <p class="muted">'# 구분' 줄 아래에 'ID: 점검 내용'을 한 줄에 하나씩 적습니다. ID는 영문·숫자·_·-로 16자 이하입니다. 줄 끝에 [자동:이름]을 붙이면 그 항목 옆에 자동 점검 참고를 보여 줍니다. 이름: {{ hint_names | join(', ') }}.</p>
     <button>점검표 등록</button>
   </form>
   {% if checklist != default_checklist %}
-  <form class="inline" method="post" action="/admin/institution/checklist/clear" style="margin-top:10px"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 점검표(실무가이드 &lt;표 8&gt;)로 되돌리기</button></form>
+  <form class="inline mt-10" method="post" action="/admin/institution/checklist/clear"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 점검표(실무가이드 &lt;표 8&gt;)로 되돌리기</button></form>
   {% endif %}
 </section>
 {% endblock %}

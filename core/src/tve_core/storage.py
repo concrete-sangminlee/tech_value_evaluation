@@ -154,6 +154,9 @@ class ProjectRow(Base):
     benchmark: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True
     )  # 과거 발행 보고서의 핵심 수치 (재평가 대조, 보고서에는 나오지 않음)
+    section_owners: Mapped[dict[str, str] | None] = mapped_column(
+        JSON, nullable=True
+    )  # 보고서 섹션 id → 담당 평가자 (L1). 없으면 참여 평가자 누구나 고친다
 
 
 class DocumentRow(Base):

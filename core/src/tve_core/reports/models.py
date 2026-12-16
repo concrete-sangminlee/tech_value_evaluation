@@ -32,6 +32,7 @@ class Sentence(BaseModel):
         default=None,
         description="처음 출처 (평가자가 고치면 origin이 evaluator로 바뀌므로 따로 남긴다)",
     )
+    by: str | None = Field(default=None, description="마지막으로 쓰거나 고친 평가자 (L2)")
 
     @property
     def source(self) -> Origin:

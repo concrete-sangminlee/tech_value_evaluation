@@ -6,7 +6,7 @@ from __future__ import annotations
 import secrets
 from collections import defaultdict
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -16,7 +16,7 @@ from ..audit import AuditEvent
 from ..auth import AuthorizationError, Role, User, require
 from ..benchmark import Benchmark, Comparison, compare
 from ..evidence.models import Evidence
-from ..graph import NodeStatus
+from ..graph import NodeStatus, ValuationGraph
 from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
 from ..quality import DEFAULT_CHECKLIST
 from ..reportno import DEFAULT_FORMAT as DEFAULT_REPORT_NO
@@ -33,7 +33,7 @@ from ..timelog import (
     TimeEntry,
     TimeLog,
 )
-from ..worklist import WorkItem, last_return, steps
+from ..worklist import Step, WorkItem, last_return, steps
 from ._common import NotFoundError, StateError, _utc
 from .exports import ExportsLayer
 
@@ -329,18 +329,47 @@ class MetricsLayer(ExportsLayer):
                     note = ""
                     if step.key == "returned" and ret is not None:
                         note = str(ret.get("text") or "").splitlines()[0][:120]
-                    times = [st.updated_at for st in graph.state.values() if st.updated_at]
-                    items.append(
-                        WorkItem(
-                            project_id=row.id,
-                            project_name=row.name,
-                            purpose=row.purpose,
-                            step=step,
-                            since=max(times) if times else _utc(row.created_at),
-                            note=note,
+                    items.append(self._work_item(row, graph, step, note))
+                if member and user.has(Role.EVALUATOR):
+                    pending = self._my_sections(s, row, graph, user.username)
+                    if pending:
+                        step = Step(
+                            key="sections",
+                            label=f"담당 섹션 승인 ({len(pending)})",
+                            role="evaluator",
                         )
-                    )
+                        items.append(self._work_item(row, graph, step, ", ".join(pending)[:120]))
         return items
+
+    def _work_item(self, row: ProjectRow, graph: ValuationGraph, step: Step, note: str) -> WorkItem:
+        times = [st.updated_at for st in graph.state.values() if st.updated_at]
+        return WorkItem(
+            project_id=row.id,
+            project_name=row.name,
+            purpose=row.purpose,
+            step=step,
+            since=max(times) if times else _utc(row.created_at),
+            note=note,
+        )
+
+    def _my_sections(
+        self, s: Any, row: ProjectRow, graph: ValuationGraph, username: str
+    ) -> list[str]:
+        """맡았는데 아직 평가자 승인하지 않은 보고서 섹션 (L1). 검토 승인 뒤에는 없다."""
+        mine = {sid for sid, owner in (row.section_owners or {}).items() if owner == username}
+        if not mine or graph.locked or graph.status("review") == NodeStatus.CONFIRMED:
+            return []
+        rep = s.scalars(
+            select(ReportRow).where(ReportRow.project_id == row.id).order_by(ReportRow.id.desc())
+        ).first()
+        if rep is None:
+            return []
+        draft = ReportDraft.model_validate(rep.draft)
+        return [
+            sec.title
+            for sec in draft.sections
+            if sec.id in mine and sec.requires_evaluator and not sec.approved
+        ]
 
     def next_steps(self, user: User) -> dict[str, str]:
         """프로젝트 목록의 "다음 단계" 칸 (이 사용자가 볼 수 있는 프로젝트)."""

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ...auth import Role
 from ...service import StateError
 from ..common import Ui
 
@@ -50,15 +51,19 @@ def register(app: FastAPI, ui: Ui) -> None:
             service.report_meta(latest[1]),
             draft=rep[1],
         )
+        project = service.project(user, pid)
         return page(
             request,
             "report.html",
-            project=service.project(user, pid),
+            project=project,
             draft=rep[1],
             qa=rep[2],
             render=lambda t: render_text(resolver, t),
             numbers=evidence_numbers(rep[1]),
             evidence=list(service.evidence(user, pid).values()),
+            owners=service.section_owners(user, pid),
+            members=service.members(user, pid),
+            can_assign=user.username == project.created_by or user.has(Role.ADMIN),
         )
 
     @app.post("/projects/{pid}/report/sentences/{sid}")
@@ -83,6 +88,15 @@ def register(app: FastAPI, ui: Ui) -> None:
         form = await request.form()
         cited = [str(v) for v in form.getlist("evidence")]
         service.add_sentence(user_of(request), pid, sec, text, cited)
+        return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
+
+    @app.post("/projects/{pid}/report/sections/{sec}/owner")
+    async def assign_section(
+        request: Request, pid: str, sec: str, owner: str = Form("")
+    ) -> Response:
+        await check_csrf(request)
+        service.assign_section(user_of(request), pid, sec, owner.strip() or None)
+        flash(request, "섹션 담당을 바꿨습니다" if owner.strip() else "섹션 담당을 해제했습니다")
         return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
 
     @app.post("/projects/{pid}/report/sections/{sec}/approve")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import tve_core.service as service_pkg
@@ -59,3 +60,14 @@ def test_service_and_web_modules_stay_small() -> None:
     files = [*SERVICE_DIR.glob("*.py"), *WEB_DIR.glob("*.py"), *WEB_DIR.glob("routes/*.py")]
     sizes = {f.name: len(f.read_text(encoding="utf-8").splitlines()) for f in files}
     assert max(sizes.values()) <= 1000, sizes
+
+
+def test_templates_have_no_inline_styles() -> None:
+    """CSP가 style-src 'self'라 style 속성은 브라우저가 무시한다. 보조 클래스(style.css)를 쓴다."""
+    offenders = [
+        f"{t.name}:{i}"
+        for t in sorted((WEB_DIR / "templates").glob("*.html"))
+        for i, line in enumerate(t.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"\sstyle\s*=", line) or "<style" in line
+    ]
+    assert offenders == []
