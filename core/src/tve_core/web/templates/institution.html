@@ -22,6 +22,17 @@
     <button>저장</button>
   </form>
 </section>
+<section class="card w-640" id="approval">
+  <h2>결재 정책</h2>
+  <form method="post" action="/admin/institution/approval">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label>검토 승인에 필요한 검토자 수
+      <select class="iw-100" name="reviews_required">{% for n in range(1, max_reviewers + 1) %}<option value="{{ n }}" {% if approval_policy.reviews_required == n %}selected{% endif %}>{{ n }}명</option>{% endfor %}</select></label></p>
+    <p><label><input type="checkbox" name="line_required" value="1" {% if approval_policy.line_required %}checked{% endif %}> 검토 전에 결재선(검토자·승인자) 지정 필수</label></p>
+    <p class="muted">검토자를 2명 이상으로 하면 같은 보고서 내용에 그 인원의 검토 승인이 모여야 최종 승인으로 넘어갑니다 (보고서가 바뀌면 이전 검토 승인은 세지 않습니다). 결재선을 지정한 평가는 지정된 사람만 검토·승인·발행·반려합니다. 바꾼 정책은 진행 중인 평가에도 바로 적용됩니다.</p>
+    <button>저장</button>
+  </form>
+</section>
 <section class="card w-640">
   <h2>보고서 양식 (DOCX)</h2>
   {% if template.filename %}

@@ -220,12 +220,42 @@
      · <a href="/projects/{{ project.id }}/report">보고서 보기·편집</a> · <a href="/projects/{{ project.id }}/report.docx">DOCX</a>
      · <a href="/projects/{{ project.id }}/report.hwpx" title="구조 검증만 한 시험 기능입니다. 공식 제출본은 DOCX를 쓰세요">HWPX (시험용)</a></p>
   {% endif %}
+  <div id="approval-line">
+  {% set signed_names = approval.signoffs | map(attribute='by') | list %}
+  <h3 class="h-sub">결재선</h3>
+  <p>검토{% if approval.needed > 1 %} ({{ signed_names | length }}/{{ approval.needed }}명){% endif %}:
+    {% if approval.line.reviewers %}{% for r in approval.line.reviewers %}<span class="chip">{{ r }}{% if r in signed_names %} ✓ 승인{% endif %}</span> {% endfor %}
+    {% else %}<span class="muted">지정 안 함 (검토자 누구나)</span>{% for r in signed_names %} <span class="chip">{{ r }} ✓ 승인</span>{% endfor %}{% endif %}
+    · 최종 승인·발행: {% if approval.line.approver %}<span class="chip">{{ approval.line.approver }}</span>{% else %}<span class="muted">지정 안 함 (승인자 누구나)</span>{% endif %}
+    {% if approval.line.set_by %}<span class="muted">· {{ approval.line.set_by }} 지정 {{ approval.line.set_at.strftime('%Y-%m-%d') }}</span>{% endif %}</p>
+  {% if approval.policy.line_required and not approval.complete %}<p class="issue-warning">기관 결재 정책상 검토 전에 결재선(검토자·승인자)을 지정해야 합니다.</p>{% endif %}
+  {% if approval.can_edit %}
+  <details{% if approval.policy.line_required and not approval.complete %} open{% endif %}><summary>결재선 지정 (책임 평가자·관리자)</summary>
+  <form method="post" action="/projects/{{ project.id }}/approval-line">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p>검토자{% if approval.needed > 1 %} ({{ approval.needed }}명 이상){% endif %}:
+      {% for u, name in approval.reviewer_options %}<label class="pick di"><input type="checkbox" name="reviewers" value="{{ u }}" {% if u in approval.line.reviewers %}checked{% endif %}> {{ name }} ({{ u }})</label> {% else %}<span class="muted">검토자 역할 사용자가 없습니다</span>{% endfor %}</p>
+    <p><label>최종 승인·발행 <select class="iw-170" name="approver"><option value="">지정 안 함</option>{% for u, name in approval.approver_options %}<option value="{{ u }}" {% if u == approval.line.approver %}selected{% endif %}>{{ name }} ({{ u }})</option>{% endfor %}</select></label>
+    <button class="secondary">결재선 저장</button></p>
+    <p class="muted">지정하면 그 사람만 검토·승인·발행·반려합니다. 작성·수정에 참여한 사람과 같은 사람을 검토·승인에 함께 넣을 수는 없습니다 (직무 분리). 모두 비우고 저장하면 지정을 풉니다.</p>
+  </form>
+  </details>
+  {% endif %}
+  </div>
   {% for c in review_comments %}
   <p class="issue-warning">{{ c.at[:16].replace('T', ' ') }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
   {% endfor %}
   {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>보고서 초안 만들기</button></form>{% endif %}
   {% set verdict_label = {'ok': '적합', 'fix': '보완', 'na': '해당 없음'} %}
-  {% if report and user.has('reviewer') and not locked %}
+  {% if report and approval.may_review and approval.signed and not locked %}
+  <form method="post" action="/projects/{{ project.id }}/return">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p class="muted">이 보고서 내용에 검토 승인했습니다. 다른 검토자의 승인을 기다립니다. 생각이 바뀌면 반려할 수 있습니다 (모든 검토 승인이 풀립니다).</p>
+    <label>반려 사유 <input type="text" name="comment" required maxlength="2000"></label>
+    <button class="secondary">평가자에게 반려</button>
+  </form>
+  {% endif %}
+  {% if report and approval.may_review and not approval.signed and not locked %}
   <form method="post" action="/projects/{{ project.id }}/gates/review" id="quality">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <h3 class="h-sub">내부 품질관리 점검표 (검토자)</h3>
@@ -253,8 +283,8 @@
     <ul>{% for item in quality.checklist.items %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
   </details>
   {% endif %}
-  {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
-  {% if user.has('approver') and not user.has('reviewer') and not locked and report %}
+  {% if approval.may_approve %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
+  {% if approval.may_approve and not approval.may_review and not locked and report %}
   <form method="post" action="/projects/{{ project.id }}/return">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>반려 사유 (평가자에게 전달) <input type="text" name="comment" required maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label>
@@ -268,7 +298,7 @@
     <button class="secondary">개정판 만들기</button>
   </form>
   {% endif %}
-  {% if user.has('approver') %}<form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>{% endif %}
+  {% if approval.may_approve %}<form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>{% endif %}
 </section>
 
 <section class="card" id="time">

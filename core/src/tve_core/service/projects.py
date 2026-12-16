@@ -353,6 +353,12 @@ class ProjectsLayer(OrganizationLayer):
             if add:
                 if Role.EVALUATOR.value not in target.roles:
                     raise ValueError("평가자 역할이 있는 사용자만 참여자로 넣을 수 있습니다")
+                line = row.approval_line or {}
+                if username in (*line.get("reviewers", []), line.get("approver")):
+                    raise ValueError(
+                        "결재선에 지정된 사람은 참여자로 넣을 수 없습니다 (직무 분리). "
+                        "결재선에서 먼저 빼세요"
+                    )
                 if username not in members:
                     members.append(username)
             else:

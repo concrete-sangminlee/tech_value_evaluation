@@ -11,6 +11,7 @@ from sqlalchemy import select
 from tve_engine import ValuationInput
 from tve_engine.reference import ReferenceStore, ReferenceTable
 
+from ..approval import ApprovalPolicy
 from ..auth import Role, User, require
 from ..documents import Document
 from ..documents.safety import check_size, check_zip
@@ -201,6 +202,23 @@ class OrganizationLayer(AccountsLayer):
             else:
                 row.value, row.updated_by, row.updated_at = value, user.username, now()
         self.audit.append(user.actor, "institution.update", None, profile.model_dump(mode="json"))
+
+    def approval_policy(self) -> ApprovalPolicy:
+        """기관 결재 정책 (M2). 등록하지 않았으면 검토자 1명, 결재선 지정 선택."""
+        with self.db.session() as s:
+            row = s.get(SettingRow, "approval_policy")
+            return ApprovalPolicy.model_validate(row.value if row and row.value else {})
+
+    def set_approval_policy(self, user: User, policy: ApprovalPolicy) -> None:
+        require(user, Role.ADMIN)
+        value = policy.model_dump(mode="json")
+        with self.db.session() as s, s.begin():
+            row = s.get(SettingRow, "approval_policy")
+            if row is None:
+                s.add(SettingRow(key="approval_policy", value=value, updated_by=user.username))
+            else:
+                row.value, row.updated_by, row.updated_at = value, user.username, now()
+        self.audit.append(user.actor, "approval.policy", None, value)
 
     def engagement_defaults(self) -> EngagementDefaults:
         """기관의 평가 기본사항 기본 문구 (G1). 등록하지 않았으면 모두 빈 칸(내장 문구)."""

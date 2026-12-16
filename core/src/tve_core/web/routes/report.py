@@ -112,9 +112,25 @@ def register(app: FastAPI, ui: Ui) -> None:
             raise HTTPException(404)
         form = await request.form()
         checklist = _checklist(form) if gate == "review" else None
-        service.pass_gate(user_of(request), pid, gate, checklist)  # type: ignore[arg-type]
-        flash(request, "검토를 승인했습니다" if gate == "review" else "최종 승인했습니다")
+        signed, needed = service.pass_gate(user_of(request), pid, gate, checklist)  # type: ignore[arg-type]
+        if gate == "approval":
+            flash(request, "최종 승인했습니다")
+        elif signed < needed:
+            flash(request, f"검토 승인 {signed}/{needed}: 다른 검토자의 승인이 더 필요합니다")
+        else:
+            flash(request, "검토를 승인했습니다")
         return back(pid, "#gates")
+
+    @app.post("/projects/{pid}/approval-line")
+    async def approval_line(request: Request, pid: str) -> Response:
+        await check_csrf(request)
+        form = await request.form()
+        reviewers = [str(r) for r in form.getlist("reviewers")]
+        line = service.set_approval_line(
+            user_of(request), pid, reviewers, str(form.get("approver") or "")
+        )
+        flash(request, "결재선을 저장했습니다" if line.designated else "결재선 지정을 풀었습니다")
+        return back(pid, "#approval-line")
 
     def _checklist(form: Any) -> dict[str, dict[str, str]] | None:
         """점검표 칸(q.항목, n.항목)을 모은다. 점검표가 없는 요청이면 None."""
