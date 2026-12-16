@@ -99,6 +99,28 @@ def register(app: FastAPI, ui: Ui) -> None:
         flash(request, "섹션 담당을 바꿨습니다" if owner.strip() else "섹션 담당을 해제했습니다")
         return RedirectResponse(f"/projects/{pid}/report#{sec}", status_code=303)
 
+    @app.post("/projects/{pid}/report/owners")
+    async def assign_owners(request: Request, pid: str) -> Response:
+        """섹션 담당을 한 번에 정한다 (보고서 화면 "섹션 담당" 표). 바뀐 섹션만 기록한다."""
+        await check_csrf(request)
+        form = await request.form()
+        user = user_of(request)
+        current = service.section_owners(user, pid)
+        changed = 0
+        for key in form:
+            if not str(key).startswith("owner."):
+                continue
+            sec = str(key).removeprefix("owner.")
+            owner = str(form.get(key) or "").strip() or None
+            if current.get(sec) != owner:
+                service.assign_section(user, pid, sec, owner)
+                changed += 1
+        if changed:
+            flash(request, f"섹션 담당을 저장했습니다 ({changed}곳 바뀜)")
+        else:
+            flash(request, "바뀐 담당이 없습니다")
+        return RedirectResponse(f"/projects/{pid}/report#owners", status_code=303)
+
     @app.post("/projects/{pid}/report/sections/{sec}/approve")
     async def approve_section(request: Request, pid: str, sec: str) -> Response:
         await check_csrf(request)
