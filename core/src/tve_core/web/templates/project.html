@@ -185,7 +185,8 @@
   {% if valuation %}
   <table>
     {% set unit = valuation.meta.currency_unit.value %}
-    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% endif %}</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.concluded_value) }} {{ unit }}</strong></td></tr>
+    {% set other_methods = [valuation.royalty, valuation.rnpv, valuation.cost, valuation.market] | select | list %}
+    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% elif other_methods %} (결론 방식 미정: 기술요소법 값){% endif %}</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.concluded_value) }} {{ unit }}</strong></td></tr>
     <tr><th>기술요소법</th><td class="num">{{ '{:,.1f}'.format(valuation.tech_value) }} {{ unit }}</td></tr>
     {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ '{:,.1f}'.format(valuation.royalty.value) }} {{ unit }}</td></tr>{% endif %}
     {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ '{:,.1f}'.format(valuation.rnpv.value) }} {{ unit }}</td></tr>{% endif %}
@@ -195,6 +196,7 @@
     <tr><th>할인율</th><td class="num">{{ '{:.2%}'.format(valuation.discount_rate.rate) }}</td></tr>
     <tr><th>경제적 수명</th><td class="num">{{ '{:.2f}'.format(valuation.economic_life.years) }}년</td></tr>
   </table>
+  {% if other_methods and not valuation.conclusion %}<p class="muted">여러 방법을 적용했으면 입력 화면의 "평가 결론 (복수 방법)"에서 최종 평가액을 정하는 방식(가중평균·방법 채택·평가자 결정)을 고르세요.</p>{% endif %}
   {% for w in valuation.warnings %}<p class="issue-warning">{{ w }}</p>{% endfor %}
   <p><a href="/projects/{{ project.id }}/model.xlsx">엑셀 모델 내려받기</a></p>
   {% endif %}
