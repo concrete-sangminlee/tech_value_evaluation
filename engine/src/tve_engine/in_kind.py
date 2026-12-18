@@ -14,10 +14,23 @@ from .models import (
     InKindCheck,
     InKindInput,
     InKindResult,
+    OneWaySensitivity,
     ValuationInput,
     ValuationResult,
     VerificationStatus,
 )
+
+
+def _sensitivity_candidates(s: OneWaySensitivity, prefix: str) -> list[tuple[float, str]]:
+    return [
+        (
+            p.tech_value,
+            f"{prefix} {s.label} "
+            + (f"×{p.shift:g}" if s.shift_kind == "multiplier" else f"{p.shift:+g}"),
+        )
+        for p in s.points
+        if p.tech_value is not None
+    ]
 
 
 def _conservative(result: ValuationResult) -> tuple[float, str]:
@@ -29,19 +42,16 @@ def _conservative(result: ValuationResult) -> tuple[float, str]:
         candidates.append((result.rnpv.value, "rNPV"))
     if result.cost is not None:
         candidates.append((result.cost.value, "원가접근법"))
+    if result.market is not None:
+        candidates.append((result.market.value, "시장접근법"))
     if result.conclusion is not None:
         candidates += [(o.value, o.method) for o in result.conclusion.outcomes]
     if result.sensitivity is not None:
         for s in result.sensitivity.one_way:
-            candidates += [
-                (
-                    p.tech_value,
-                    f"민감도 {s.label} "
-                    + (f"×{p.shift:g}" if s.shift_kind == "multiplier" else f"{p.shift:+g}"),
-                )
-                for p in s.points
-                if p.tech_value is not None
-            ]
+            candidates += _sensitivity_candidates(s, "민감도")
+    if result.royalty is not None:
+        for s in result.royalty.sensitivity:
+            candidates += _sensitivity_candidates(s, "민감도 로열티공제법")
     candidates += [(sc.tech_value, f"시나리오 '{sc.name}'") for sc in result.scenarios]
     value, basis = min(candidates, key=lambda c: c[0])
     return value, basis

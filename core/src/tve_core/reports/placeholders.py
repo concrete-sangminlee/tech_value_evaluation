@@ -10,7 +10,7 @@
 {{p:operating.cogs_ratio}}  평가 입력 값 (ValuationInput 경로)
 {{m:valuation_date}}        메타 (name, valuation_date, purpose_label, validity, currency_unit,
                             기관: institution_name, institution_designation, qualifications,
-                            in_kind_basis)
+                            in_kind_basis, in_kind_basis_text(문장용, 비면 미등록 안내))
 {{clause:usage_restriction}} 사양의 필수 문구 (안의 자리표시자도 해석)
 """
 
