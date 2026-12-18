@@ -175,7 +175,7 @@ def sensitivity_one_way(inp: ValuationInput, result: ValuationResult) -> TableBl
     missing = any(r[-1] == UNAVAILABLE for r in rows)
     return TableBlock(
         id="sensitivity_one_way",
-        title=f"민감도 분석 (1차원, 단위: {inp.meta.currency_unit.value})",
+        title=f"민감도 분석 — 기술요소법 (1차원, 단위: {inp.meta.currency_unit.value})",
         columns=["가정", "변화", "기술가치"],
         rows=rows,
         note=_notes(
@@ -203,7 +203,9 @@ def sensitivity_two_way(inp: ValuationInput, result: ValuationResult) -> TableBl
     missing = any(UNAVAILABLE in r for r in rows)
     return TableBlock(
         id="sensitivity_two_way",
-        title=f"민감도 분석 (할인율 × 기술기여도, 단위: {inp.meta.currency_unit.value})",
+        title=(
+            f"민감도 분석 — 기술요소법 (할인율 × 기술기여도, 단위: {inp.meta.currency_unit.value})"
+        ),
         columns=["할인율 / 기여도 배수", *[f"×{m:g}" for m in two.column_shifts]],
         rows=rows,
         note=UNAVAILABLE_NOTE if missing else None,
@@ -314,7 +316,7 @@ def royalty_sensitivity_table(inp: ValuationInput, result: ValuationResult) -> T
             )
     return TableBlock(
         id="royalty_sensitivity",
-        title="로열티공제법 민감도",
+        title=f"민감도 분석 — 로열티공제법 (단위: {inp.meta.currency_unit.value})",
         columns=["변수", "변화", "적용 값", "기술가치"],
         rows=rows,
         source="engine",

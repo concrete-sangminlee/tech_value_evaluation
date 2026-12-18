@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import Any
 
 from tve_engine import ValuationInput, evaluate
+from tve_engine.io import read_document
 
 from .conftest import make_input
+
+EXAMPLES = Path(__file__).parents[1] / "examples"
 
 
 def _with(in_kind: dict[str, Any], **extra: Any) -> Any:
@@ -59,3 +63,39 @@ def test_requires_sensitivity_and_scenarios() -> None:
     assert {"IK_NO_SENSITIVITY", "IK_NO_SCENARIO", "IK_HOLDING_COMPANY"} <= codes
     assert [c.code for c in r.errors] == ["IK_NO_SENSITIVITY"]
     assert r.price_per_share == 1 / 1000
+
+
+def test_conservative_includes_market_without_conclusion() -> None:
+    """시장접근법 결과도 보수적 하한 후보다 (결론 방식이 없어도)."""
+    market = {
+        "rationale": "유사 거래",
+        "comparables": [
+            {"name": "A", "price": 10, "source": "NTB"},
+            {"name": "B", "price": 12, "source": "NTB"},
+        ],
+    }
+    r = _with({"contribution_amount": 1}, market=market)
+    assert r.conclusion is None and r.market is not None and r.in_kind is not None
+    assert r.in_kind.conservative_value == r.market.value
+    assert r.in_kind.conservative_basis == "시장접근법"
+
+
+def test_conservative_includes_royalty_sensitivity() -> None:
+    example = read_document(EXAMPLES / "tech_transfer_example.yaml")["royalty"]
+    royalty = {
+        **example,
+        "base_rate": {
+            "method": "industry_stats",
+            "industry": {"industry_code": "C20", "q1": 0.002, "median": 0.0035, "q3": 0.005},
+            "point": "median",
+            "rationale": "업종 통계",
+        },
+    }
+    r = _with({"contribution_amount": 1}, royalty=royalty)
+    assert r.royalty is not None and r.royalty.sensitivity and r.in_kind is not None
+    lowest = min(
+        p.tech_value for s in r.royalty.sensitivity for p in s.points if p.tech_value is not None
+    )
+    assert lowest < r.tech_value  # 로열티율을 낮게 두어 로열티공제법 민감도가 가장 낮다
+    assert r.in_kind.conservative_value == lowest
+    assert r.in_kind.conservative_basis.startswith("민감도 로열티공제법 ")

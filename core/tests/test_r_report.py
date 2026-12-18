@@ -55,6 +55,7 @@ def _report(doc: dict[str, Any], purpose: str = "tech_transfer") -> tuple[Any, d
     spec = ReportSpec.builtin(purpose)
     draft = build_report(spec, inp, result)
     meta = {"institution_name": "기관", "in_kind_qualification": "자격", "in_kind_basis": "근거"}
+    meta["in_kind_basis_text"] = "근거"
     resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta=meta)
     wanted = ("overview", "cost", "market_approach", "sensitivity")
     texts = {

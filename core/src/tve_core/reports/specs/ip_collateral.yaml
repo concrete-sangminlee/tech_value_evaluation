@@ -63,15 +63,15 @@ sections:
     instructions: 사업화 계획과 실적, 추정 매출·비용의 근거와 위험 요인을 설명한다.
 
   - id: valuation
-    title: 가치 산정
+    title: 가치 산정 — 기술요소법
     kind: tables
     template:
       - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였다."
-      - text: "추정 현금흐름에 기술기여도를 곱한 기술 현금흐름을 현재가치로 할인한 결과, 기술가치는 {{v:tech_value}}이다."
+      - text: "추정 현금흐름에 기술기여도를 곱한 기술 현금흐름을 현재가치로 할인한 결과, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
     tables: [life, discount, contribution, cashflow]
 
   - id: royalty
-    title: 가치 산정 — 로열티공제법 (교차 검증)
+    title: 가치 산정 — 로열티공제법
     kind: tables
     requires_result: [royalty]
     template:
@@ -123,8 +123,8 @@ sections:
     title: 민감도 분석
     kind: tables
     template:
-      - text: "주요 가정의 변화에 따른 기술가치의 변동은 다음 표와 같다."
-    tables: [sensitivity_one_way, sensitivity_two_way, scenarios]
+      - text: "주요 가정의 변화에 따른 평가방법별 기술가치의 변동은 다음 표와 같다."
+    tables: [sensitivity_one_way, sensitivity_two_way, "royalty_sensitivity?", scenarios]
 
   - id: limitations
     title: 제반 가정 및 제한조건

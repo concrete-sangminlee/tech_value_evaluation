@@ -84,7 +84,7 @@ sections:
     title: 가치 산정 — 기술요소법
     kind: tables
     template:
-      - text: "같은 추정 매출과 할인율로 기술요소법을 적용한 결과 기술가치는 {{v:tech_value}}이다 (기술기여도 {{v:contribution}})."
+      - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였으며, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
     tables: [contribution, cashflow]
 
   - id: cost

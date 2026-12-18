@@ -13,7 +13,7 @@ clauses:
     본 보고서는 「{{m:name}}」의 현물출자 가액 산정을 위한 감정 목적으로 작성되었으며, 다른 목적으로
     사용하거나 제3자에게 제공할 수 없다.
   legal_basis: >-
-    본 평가는 {{m:institution_name}}({{m:in_kind_qualification}})에서 수행하였으며, {{m:in_kind_basis}}에 따라
+    본 평가는 {{m:institution_name}}({{m:in_kind_qualification}})에서 수행하였으며, {{m:in_kind_basis_text}}에 따라
     공인된 감정인의 감정으로 본다.
   conservatism: >-
     현물출자 가액이 과대평가되지 않도록 복수의 평가 결과, 민감도 분석, 보수적 시나리오 중 가장 낮은
@@ -68,7 +68,7 @@ sections:
     instructions: 출자 대상 회사의 사업화 계획, 추정 매출의 근거와 위험 요인을 설명한다.
 
   - id: valuation
-    title: 가치 산정
+    title: 가치 산정 — 기술요소법
     kind: tables
     template:
       - text: "경제적 수명은 {{v:economic_life}}, 할인율은 {{v:discount_rate}}, 기술기여도는 {{v:contribution}}를 적용하였으며, 기술요소법에 의한 기술가치는 {{v:tech_value}}이다."
@@ -130,7 +130,7 @@ sections:
       - text: "{{clause:conservatism}}"
         clause: conservatism
       - text: "보수적 하한은 {{v:conservative_value}}({{v:conservative_basis}})이다."
-    tables: [sensitivity_one_way, scenarios, in_kind_checks]
+    tables: [sensitivity_one_way, "royalty_sensitivity?", scenarios, in_kind_checks]
 
   - id: limitations
     title: 제반 가정 및 제한조건

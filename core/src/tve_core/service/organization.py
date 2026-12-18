@@ -316,7 +316,10 @@ class OrganizationLayer(AccountsLayer):
             "institution_designation": inst.designation or "",
             "qualifications": ", ".join(q.label for q in inst.active(on)) or "(등록된 자격 없음)",
             "in_kind_basis": self.in_kind_basis(inp) or "",
-            "in_kind_qualification": q.label if q is not None else "(해당 자격 없음)",
+            # 문장용: 자격이 없으면 빈칸 대신 무엇이 빠졌는지 적는다 (QA가 발행을 막는다)
+            "in_kind_basis_text": self.in_kind_basis(inp)
+            or "[근거 법령 미등록: 관리자 화면에서 현물출자 평가 자격을 등록하세요]",
+            "in_kind_qualification": q.label if q is not None else "자격 미등록",
         }
 
     def _scan(self, user: User, pid: str, filename: str, data: bytes) -> None:

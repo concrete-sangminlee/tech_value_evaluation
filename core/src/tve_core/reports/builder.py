@@ -196,7 +196,7 @@ def engagement_table(
         ["가치 기준", e.value_basis or blank],
         ["적용한 평가방법", methods_text(result)],
         ["평가방법 선택 사유", e.method_rationale or blank],
-        ["유효기간", f"평가기준일로부터 {spec.validity}"],
+        ["유효기간", validity_text(spec.validity)],
         ["적용 법규·기준", e.standards or blank],
     ]
     return TableBlock(
@@ -206,6 +206,12 @@ def engagement_table(
         rows=rows,
         source="input",
     )
+
+
+def validity_text(validity: str) -> str:
+    """사양의 유효기간 값을 평가 확인 표 문구로. "1년" → "평가기준일로부터 1년",
+    "평가기준일 현재"처럼 기준일을 이미 말하는 값은 그대로."""
+    return validity if validity.startswith("평가기준일") else f"평가기준일로부터 {validity}"
 
 
 def assessor_table(assessors: Sequence[Assessor], institution: str) -> TableBlock:
