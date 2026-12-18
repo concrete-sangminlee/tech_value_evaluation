@@ -17,7 +17,15 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from .models import ConclusionResult, Methodology, MethodOutcome, ValuationInput, ValuationResult
+from .models import (
+    ConclusionResult,
+    Methodology,
+    MethodOutcome,
+    OneWaySensitivity,
+    SensitivityResult,
+    ValuationInput,
+    ValuationResult,
+)
 from .rnpv import LAUNCH
 from .valuation import Evaluation, Resolved
 
@@ -1015,8 +1023,8 @@ def _write_summary(
             "",
             None,
         ),
-        ("기술가치 (엑셀 재계산)", f"={totals['tech_value']}", unit, FMT_MONEY),
-        ("기술가치 (엔진 계산값)", result.tech_value, unit, FMT_MONEY),
+        ("기술가치 — 기술요소법 (엑셀 재계산)", f"={totals['tech_value']}", unit, FMT_MONEY),
+        ("기술가치 — 기술요소법 (엔진 계산값)", result.tech_value, unit, FMT_MONEY),
         ("차이 (재계산 − 엔진)", f"=B{recalculated_row}-B{engine_row}", unit, "0.000000"),
         ("사업가치 (참고)", f"={totals['business_value']}", unit, FMT_MONEY),
         ("기술기여도", f"={refs['contribution']}", "비율", FMT_FACTOR),
@@ -1058,6 +1066,16 @@ def _write_summary(
         for o in c.outcomes:
             if o.weight is not None:
                 rows.append((f"가중치 — {o.method}", o.weight, "비율", FMT_RATIO))
+    elif len(totals.keys() & METHOD_TOTALS.values()) > 1:
+        # 보고서 개요와 같이: 결론 방식이 없으면 기술요소법 값이 최종 평가액이다
+        rows.append(
+            (
+                "최종 평가액 (결론 방식 미정: 기술요소법 값)",
+                f"={totals['tech_value']}",
+                unit,
+                FMT_MONEY,
+            )
+        )
     for i, (label, value, u, fmt) in enumerate(rows, start=first):
         ws.cell(i, 1, label)
         cell = ws.cell(i, 2, value)
@@ -1098,37 +1116,52 @@ def _conclusion_formula(c: ConclusionResult, totals: dict[str, str]) -> object:
     return "=" + ("+".join(parts) or "0")
 
 
+def _write_one_way(ws: Worksheet, r: int, table: OneWaySensitivity) -> int:
+    ws.cell(
+        r, 1, f"{table.label} ({'변화폭' if table.shift_kind == 'delta' else '배수'})"
+    ).font = HEADER_FONT
+    r += 1
+    ws.cell(r, 1, "변화")
+    ws.cell(r, 2, "파라미터 값")
+    ws.cell(r, 3, "기술가치")
+    r += 1
+    shift_fmt = {
+        "multiplier": '"×"0.00',
+        "economic_life": '+0.0"년";-0.0"년";0"년"',
+    }.get(table.shift_kind if table.shift_kind == "multiplier" else table.parameter, "+0.00%")
+    value_fmt = {
+        "economic_life": FMT_YEARS,
+        "revenue": FMT_MONEY,
+    }.get(table.parameter, FMT_RATIO)
+    for point in table.points:
+        ws.cell(r, 1, point.shift).number_format = shift_fmt
+        ws.cell(r, 2, point.parameter_value).number_format = value_fmt
+        v = ws.cell(r, 3, point.tech_value if point.tech_value is not None else "계산 불가")
+        v.number_format = FMT_MONEY
+        r += 1
+    return r + 1
+
+
 def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
-    ws.cell(1, 1, "민감도 분석 (엔진 계산값)").font = TITLE_FONT
-    if result.sensitivity is None:
-        ws.cell(3, 1, "민감도 분석을 요청하지 않았습니다 (입력의 sensitivity 항목)")
-        return
+    """방법별 민감도 (엔진 계산값). 기술요소법 다음에 로열티공제법 민감도를 둔다."""
+    ws.cell(1, 1, "민감도 분석 — 기술요소법 (엔진 계산값)").font = TITLE_FONT
     r = 3
-    for table in result.sensitivity.one_way:
-        ws.cell(
-            r, 1, f"{table.label} ({'변화폭' if table.shift_kind == 'delta' else '배수'})"
-        ).font = HEADER_FONT
-        r += 1
-        ws.cell(r, 1, "변화")
-        ws.cell(r, 2, "파라미터 값")
-        ws.cell(r, 3, "기술가치")
-        r += 1
-        shift_fmt = {
-            "multiplier": '"×"0.00',
-            "economic_life": '+0.0"년";-0.0"년";0"년"',
-        }.get(table.shift_kind if table.shift_kind == "multiplier" else table.parameter, "+0.00%")
-        value_fmt = {
-            "economic_life": FMT_YEARS,
-            "revenue": FMT_MONEY,
-        }.get(table.parameter, FMT_RATIO)
-        for point in table.points:
-            ws.cell(r, 1, point.shift).number_format = shift_fmt
-            ws.cell(r, 2, point.parameter_value).number_format = value_fmt
-            v = ws.cell(r, 3, point.tech_value if point.tech_value is not None else "계산 불가")
-            v.number_format = FMT_MONEY
-            r += 1
-        r += 1
-    two = result.sensitivity.two_way
+    if result.sensitivity is None:
+        ws.cell(r, 1, "민감도 분석을 요청하지 않았습니다 (입력의 sensitivity 항목)")
+        r += 2
+    else:
+        for table in result.sensitivity.one_way:
+            r = _write_one_way(ws, r, table)
+        r = _write_two_way(ws, r, result.sensitivity)
+    if result.royalty is not None and result.royalty.sensitivity:
+        ws.cell(r, 1, "민감도 분석 — 로열티공제법 (엔진 계산값)").font = TITLE_FONT
+        r += 2
+        for table in result.royalty.sensitivity:
+            r = _write_one_way(ws, r, table)
+
+
+def _write_two_way(ws: Worksheet, r: int, sensitivity: SensitivityResult) -> int:
+    two = sensitivity.two_way
     if two:
         ws.cell(r, 1, "할인율 변화(행) × 기술기여도 배수(열)").font = HEADER_FONT
         r += 1
@@ -1141,6 +1174,8 @@ def _write_sensitivity(ws: Worksheet, result: ValuationResult) -> None:
             for j, value in enumerate(two.values[i]):
                 cell = ws.cell(r + 1 + i, 2 + j, value if value is not None else "계산 불가")
                 cell.number_format = FMT_MONEY
+        r += len(two.row_shifts) + 2
+    return r
 
 
 def _write_in_kind(

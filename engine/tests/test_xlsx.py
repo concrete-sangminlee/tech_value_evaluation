@@ -444,3 +444,107 @@ def test_xlsx_rnpv_stage_years_drive_probabilities(tmp_path: Path) -> None:
         p = xl.evaluate(f"{RNPV}!{_addr(col, by_label['신약 승인확률'])}")
         assert _close(p, row.approval_probability), (row.period.year, p)
         assert xl.evaluate(f"{RNPV}!{_addr(col, by_label['개발 단계'])}") == row.stage
+
+
+def _all_methods(example: str, conclusion: str) -> ValuationInput:
+    from tve_engine.io import read_document
+
+    examples = ENGINE_DIR / "examples"
+    data = read_document(examples / example)
+    data.pop("conclusion", None)
+    data["royalty"] = read_document(examples / "tech_transfer_example.yaml")["royalty"]
+    data["cost"] = {
+        "method": "historical",
+        "rationale": "참고",
+        "items": [{"name": "개발비", "amount": 250, "source": "결산"}],
+        "opportunity_cost": {"rate": 0.05, "years": 2, "rationale": "자본비용"},
+        "obsolescence_order": "sequential",
+        "functional_obsolescence": {"rate": 0.1, "rationale": "대체기술"},
+        "economic_obsolescence": {"elapsed_years": 2, "useful_life_years": 10, "rationale": "경과"},
+    }
+    data["market"] = {
+        "rationale": "유사 거래",
+        "adjustment": "add",
+        "comparables": [
+            {
+                "name": "A",
+                "price": 400,
+                "source": "NTB",
+                "adjustments": [{"factor": "기술성", "ratio": 1.1, "rationale": "성능"}],
+            },
+            {"name": "B", "price": 450, "source": "NTB"},
+        ],
+    }
+    methods = ["기술요소법", "로열티공제법", "원가접근법", "시장접근법"]
+    if conclusion == "weighted":
+        data["conclusion"] = {
+            "method": "weighted",
+            "weights": dict.fromkeys(methods, 1),
+            "rationale": "동일 비중",
+        }
+    elif conclusion == "selected":
+        data["conclusion"] = {
+            "method": "selected",
+            "selected": "시장접근법",
+            "rationale": "사례 충분",
+        }
+    return ValuationInput.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "example", ["ip_collateral_example.yaml", "tech_transfer_example.yaml", "in_kind_example.yaml"]
+)
+@pytest.mark.parametrize("conclusion", ["weighted", "selected", "none"])
+def test_xlsx_all_methods_recalculate(example: str, conclusion: str, tmp_path: Path) -> None:
+    """네 방법을 모두 켠 평가: 방법별 값·최종 평가액·현물출자 평가액이 재계산되고,
+    민감도 시트에 로열티공제법 민감도가 함께 실린다 (Phase T)."""
+    from tve_engine.xlsx import IN_KIND, SENSITIVITY, SUMMARY
+
+    evaluation = evaluate_full(_all_methods(example, conclusion))
+    r = evaluation.result
+    path = export_xlsx(evaluation, tmp_path / "all.xlsx")
+    wb = load_workbook(path)
+    xl = ExcelCompiler(filename=str(path))
+    summary = wb[SUMMARY]
+    row = {summary.cell(i, 1).value: i for i in range(1, summary.max_row + 1)}
+
+    def value(label: str) -> float:
+        return float(xl.evaluate(f"{SUMMARY}!B{row[label]}"))
+
+    assert r.royalty is not None and r.cost is not None and r.market is not None
+    expected = {
+        "기술가치 — 기술요소법 (엑셀 재계산)": r.tech_value,
+        "기술가치 — 로열티공제법 (엑셀 재계산)": r.royalty.value,
+        "기술가치 — 원가접근법 (엑셀 재계산)": r.cost.value,
+        "기술가치 — 시장접근법 (엑셀 재계산)": r.market.value,
+    }
+    for label, engine_value in expected.items():
+        assert _close(value(label), engine_value), label
+    final = (
+        "최종 평가액 (복수 방법 결론, 엑셀 재계산)"
+        if r.conclusion is not None
+        else "최종 평가액 (결론 방식 미정: 기술요소법 값)"
+    )
+    assert _close(value(final), r.concluded_value)
+    if r.in_kind is not None:
+        assert _close(xl.evaluate(f"{IN_KIND}!B4"), r.concluded_value)
+
+    sens = [str(c.value) for row_ in wb[SENSITIVITY].iter_rows() for c in row_ if c.value]
+    assert "민감도 분석 — 기술요소법 (엔진 계산값)" in sens
+    assert "민감도 분석 — 로열티공제법 (엔진 계산값)" in sens
+    royalty_points = [p.tech_value for s in r.royalty.sensitivity for p in s.points]
+    numbers = {
+        round(float(c.value), 9)
+        for row_ in wb[SENSITIVITY].iter_rows()
+        for c in row_
+        if isinstance(c.value, int | float)
+    }
+    assert all(round(v, 9) in numbers for v in royalty_points if v is not None)
+
+
+def test_xlsx_single_method_has_no_undecided_conclusion_row(tmp_path: Path) -> None:
+    from tve_engine.xlsx import SUMMARY
+
+    path = export_xlsx(evaluate_full(load_input(EXAMPLE)), tmp_path / "one.xlsx")
+    labels = [c.value for c in load_workbook(path)[SUMMARY]["A"] if c.value]
+    assert not any(str(x).startswith("최종 평가액 (결론 방식 미정") for x in labels)
