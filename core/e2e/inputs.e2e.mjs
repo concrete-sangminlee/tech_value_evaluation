@@ -90,6 +90,36 @@ await save('analysis', async (f) => {
   await f.locator('input[name="sc.0.rate"]').fill('25');
 });
 
+// 저장에 실패해도 방금 넣은 값은 화면에 남고, 다른 섹션의 저장하지 않은 값은 묻고 버린다 (Phase V)
+{
+  const form = page.locator('section#analysis form');
+  const button = form.locator('button').last();
+  await form.locator('input[name="sc.1.rate"]').fill('31.5');
+  await form.locator('input[name="sc.1.description"]').fill('이름을 빠뜨린 시나리오');
+  await button.click();
+  await page.waitForSelector('text=저장하지 못했습니다');
+  assert.equal(await form.locator('input[name="sc.1.rate"]').inputValue(), '31.5');
+  assert.equal(await form.locator('input[name="sc.1.description"]').inputValue(), '이름을 빠뜨린 시나리오');
+  assert.equal(await form.locator('input[name="sc.0.name"]').inputValue(), '보수');
+  assert.ok(await form.locator('input[name="sensitivity"]').isChecked());
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/e2e-restore.png`, fullPage: false });
+
+  await form.locator('input[name="sc.1.name"]').fill('비관');
+  const base = page.locator('input[name="revenue.base_year_revenue"]');
+  await base.fill('999');
+  const asked = [];
+  page.once('dialog', async (d) => { asked.push(d.message()); await d.dismiss(); });
+  await button.click();
+  assert.match(asked[0], /저장하지 않은 섹션/);
+  assert.equal(await base.inputValue(), '999'); // 취소하면 화면에 그대로 남는다
+  page.once('dialog', async (d) => { asked.push(d.message()); await d.accept(); });
+  await button.click();
+  await page.waitForSelector('.flash:has-text("저장했습니다")');
+  assert.equal(asked.length, 2);
+  assert.equal(await base.inputValue(), '800');
+  assert.equal(await page.locator('input[name="sc.1.rate"]').inputValue(), '31.5');
+}
+
 // 미리 계산이 보여야 한다
 const preview = await page.locator('nav.side').textContent();
 assert.ok(preview.includes('기술가치(기술요소법)'), '미리 계산 없음: 입력 미완성');

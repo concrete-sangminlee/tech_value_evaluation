@@ -17,7 +17,7 @@ from tve_core.service import ProjectService
 from .html_util import visible
 from .test_inputs import _new_project, _post, client  # noqa: F401
 from .test_s_report_lint import EXAMPLE, EXAMPLES, FORBIDDEN, _texts
-from .test_workbench import PASSWORD, service  # noqa: F401
+from .test_workbench import PASSWORD, _csrf, service  # noqa: F401
 
 GOLDEN = Path(__file__).parents[2] / "engine" / "tests" / "golden"
 STAGES = [
@@ -121,7 +121,9 @@ def test_external_method_form_and_screen(
 
     # 금액이나 이름이 빠진 줄은 0원·무시로 처리하지 않고 알린다 (저장된 값은 그대로)
     for broken in ({"ext.0.value": ""}, {"ext.0.method": ""}):
-        _post(client, pid, "conclusion", {**form, **broken})
+        token = _csrf(client, f"/projects/{pid}/inputs")
+        data = {"csrf": token, **form, **broken}
+        assert client.post(f"/projects/{pid}/inputs/conclusion", data=data).status_code == 422
         assert service.input_draft(kim, pid)[0]["conclusion"]["external"] == saved
 
 

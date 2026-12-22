@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
@@ -17,8 +19,9 @@ def register(app: FastAPI, ui: Ui) -> None:
     service = ui.service
     user_of = ui.user_of
 
-    @app.get("/projects/{pid}/inputs", response_class=HTMLResponse)
-    async def inputs_page(request: Request, pid: str) -> Response:
+    def render(
+        request: Request, pid: str, *, restore: dict[str, Any] | None = None
+    ) -> HTMLResponse:
         user = user_of(request)
         project = service.project(user, pid)
         draft, errors = service.input_draft(user, pid)
@@ -38,7 +41,12 @@ def register(app: FastAPI, ui: Ui) -> None:
             ],
             locked=next(n for n in project.graph if n["id"] == "issued")["status"] == "done",
             f=forms,
+            restore=restore,
         )
+
+    @app.get("/projects/{pid}/inputs", response_class=HTMLResponse)
+    async def inputs_page(request: Request, pid: str) -> Response:
+        return render(request, pid)
 
     @app.post("/projects/{pid}/inputs/{section_id}")
     async def save_inputs(request: Request, pid: str, section_id: str) -> Response:
@@ -59,8 +67,12 @@ def register(app: FastAPI, ui: Ui) -> None:
                 lambda key: [str(v) for v in form.getlist(key)],
             )
         except forms.FormError as exc:
-            flash(request, str(exc), "error")
-            return RedirectResponse(f"/projects/{pid}/inputs#{section_id}", status_code=303)
+            # 저장하지 않고 방금 넣은 값을 그대로 다시 보인다 (static/inputs.js가 채운다)
+            fields = [[k, str(v)] for k, v in form.multi_items() if k != "csrf"]
+            restore = {"section": section_id, "message": str(exc), "fields": fields}
+            response = render(request, pid, restore=restore)
+            response.status_code = 422
+            return response
         # 평가자가 고르지 않은 계산 방식은 기관 기본값으로 채운다 (Q4)
         draft = service.calc_defaults().fill(draft)
         errors = service.save_input_section(user, pid, draft, notes, section_id)
