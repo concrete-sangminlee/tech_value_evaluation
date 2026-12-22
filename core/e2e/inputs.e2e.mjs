@@ -110,7 +110,7 @@ await save('analysis', async (f) => {
   const asked = [];
   page.once('dialog', async (d) => { asked.push(d.message()); await d.dismiss(); });
   await button.click();
-  assert.match(asked[0], /저장하지 않은 섹션/);
+  assert.match(asked[0], /저장하지 않은 내용/);
   assert.equal(await base.inputValue(), '999'); // 취소하면 화면에 그대로 남는다
   page.once('dialog', async (d) => { asked.push(d.message()); await d.accept(); });
   await button.click();

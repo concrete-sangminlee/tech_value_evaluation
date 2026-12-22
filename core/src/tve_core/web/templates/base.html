@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}기술가치평가 워크벤치{% endblock %}</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/forms.js" defer></script>
 </head>
-<body>
+<body{% if user %} data-user="{{ user.username }}"{% endif %}>
 <header>
   <span class="brand"><a class="plain-link" href="/">기술가치평가 워크벤치</a></span>
   {% if user %}
@@ -21,6 +22,7 @@
 </header>
 <main>
   {% for m in messages %}<div class="flash {{ m.kind }}">{{ m.message }}</div>{% endfor %}
+  {% if failed %}<div class="flash error" id="failed" data-action="{{ failed.action }}" data-url="{{ failed.url }}" data-message="{{ failed.message }}" data-fields='{{ failed.fields | tojson }}'>{{ failed.message }}</div>{% endif %}
   {% block content %}{% endblock %}
 </main>
 </body>

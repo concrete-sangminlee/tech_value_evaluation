@@ -91,8 +91,8 @@ def test_institution_form_rejects_bad_format(service: ProjectService) -> None:  
         token = _csrf(client, "/admin/institution")
         form = {"csrf": token, "name": "가상평가원", "report_no_format": "기평-{YYYY}"}
         r = client.post("/admin/institution", data=form)
-        assert r.status_code == 303
-        page = client.get(r.headers["location"]).text
+        assert r.status_code == 400
+        page = r.text
         assert "{SEQ}" in page and "일련번호" in page  # 사람이 읽는 오류 문구
         assert service.institution().report_no_format == reportno.DEFAULT_FORMAT
 

@@ -18,6 +18,11 @@ def register(app: FastAPI, ui: Ui) -> None:
     service = ui.service
     user_of = ui.user_of
 
+    @app.get("/api/session")
+    async def api_session(request: Request) -> Any:
+        """저장 직전에 로그인이 살아 있는지 확인한다 (static/forms.js). 끊겼으면 401."""
+        return {"user": user_of(request).username, "csrf": ui.csrf_token(request)}
+
     @app.get("/api/projects")
     async def api_projects(request: Request) -> Any:
         return [p.model_dump(mode="json") for p in service.list_projects(user_of(request))]

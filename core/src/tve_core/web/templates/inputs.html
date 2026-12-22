@@ -43,10 +43,9 @@
 <section class="card" id="{{ s.id }}">
   <h2>{{ s.title }}</h2>
   {% if s.intro %}<p class="muted">{{ s.intro }}{% if s.id in ('market', 'peers') %} <a href="/projects/{{ project.id }}/similar#candidates">유사 평가에서 쓴 후보 보기 ↗</a>{% endif %}</p>{% endif %}
-  {% if restore and restore.section == s.id %}<p class="issue-error">저장하지 못했습니다. {{ restore.message }}</p>{% endif %}
   {% if errs %}<ul class="issue-error">{% for e in errs[:8] %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/inputs/{{ s.id }}" data-title="{{ s.title }}"{% if restore and restore.section == s.id %} data-restore='{{ restore.fields | tojson }}'{% endif %}>
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+  <form method="post" action="/projects/{{ project.id }}/inputs/{{ s.id }}" data-title="{{ s.title }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(states[s.id]) }}" autocomplete="off">
     <div class="fields">
     {% for fld in s.fields %}{% set attrs = f.show_attrs(fld, draft) %}
       {% set val = f.display_value(fld, draft if fld.path in f.OPTIONAL_BLOCKS else vdraft) %}

@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...auth import Role
 from ...service import StateError
-from ..common import Ui
+from ..common import Ui, check_seen
 
 
 def register(app: FastAPI, ui: Ui) -> None:
@@ -66,12 +66,18 @@ def register(app: FastAPI, ui: Ui) -> None:
             can_assign=user.username == project.created_by or user.has(Role.ADMIN),
         )
 
+    ui.shows_form(r"^/projects/([^/]+)/report/", "/projects/{0}/report", report_page)
+
     @app.post("/projects/{pid}/report/sentences/{sid}")
     async def edit_sentence(request: Request, pid: str, sid: str, text: str = Form()) -> Response:
         await check_csrf(request)
         form = await request.form()
         # 근거 선택 칸이 있는 화면에서만 근거를 바꾼다 (없으면 그대로 둔다)
         cited = [str(v) for v in form.getlist("evidence")] if "evidence_shown" in form else None
+        rep = service.latest_report(user_of(request), pid)
+        shown = next((x for _, x in rep[1].sentences() if x.id == sid), None) if rep else None
+        if shown is not None:
+            check_seen(form, [shown.text, shown.evidence_ids])
         service.edit_sentence(user_of(request), pid, sid, text, cited)
         return RedirectResponse(f"/projects/{pid}/report#{sid}", status_code=303)
 
@@ -106,6 +112,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         form = await request.form()
         user = user_of(request)
         current = service.section_owners(user, pid)
+        check_seen(form, current)
         changed = 0
         for key in form:
             if not str(key).startswith("owner."):
@@ -148,6 +155,8 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         form = await request.form()
         reviewers = [str(r) for r in form.getlist("reviewers")]
+        now = service.approval_line(user_of(request), pid)
+        check_seen(form, [now.reviewers, now.approver])
         line = service.set_approval_line(
             user_of(request), pid, reviewers, str(form.get("approver") or "")
         )

@@ -101,7 +101,7 @@ jobs:
         run: npm install && npx playwright install --with-deps chromium
       - name: Run E2E
         working-directory: core/e2e
-        run: node inputs.e2e.mjs && node workflow.e2e.mjs
+        run: node inputs.e2e.mjs && node forms.e2e.mjs && node workflow.e2e.mjs
       - name: Server log on failure
         if: failure()
         run: tail -100 /tmp/tve-e2e/server.log

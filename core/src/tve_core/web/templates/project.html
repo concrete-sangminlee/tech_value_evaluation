@@ -72,7 +72,7 @@
   <h2>기밀어 사전</h2>
   <p class="muted">외부 조회(특허·통계·웹)에 이 단어가 들어가면 차단합니다. 문서에서 자동 추출한 뒤 보완하세요.</p>
   <form method="post" action="/projects/{{ project.id }}/terms">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(terms) }}" autocomplete="off">
     <textarea name="terms" rows="6">{{ terms | join('\n') }}</textarea>
     <button {% if locked %}disabled{% endif %}>저장</button>
   </form>
@@ -106,13 +106,13 @@
   {% set ro = locked or not user.has('evaluator') %}
   <details{% if missing %} open{% endif %}><summary>{{ '내용 보기·고치기' if not missing else '작성하기' }}{% if not missing %} <span class="muted">필수 기재사항을 모두 적었습니다 (의뢰자: {{ engagement.client }})</span>{% endif %}</summary>
   <form method="post" action="/projects/{{ project.id }}/engagement">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(engagement.model_dump()) }}" autocomplete="off">
     <p><label>의뢰자 (필수)<input type="text" name="client" maxlength="2000" value="{{ engagement.client }}" {% if ro %}disabled{% endif %} placeholder="예: 주식회사 가상기술"></label></p>
     <p><label>의뢰자의 요구사항<textarea name="client_request" rows="2" maxlength="2000" {% if ro %}disabled{% endif %} placeholder="예: 협약은행 IP 담보대출 심사용 기술가치 산정">{{ engagement.client_request }}</textarea></label></p>
     <p><label>평가대상과 평가범위 (필수)<textarea name="scope" rows="2" maxlength="2000" {% if ro %}disabled{% endif %} placeholder="예: 특허 제10-0000000호 및 관련 노하우, 적용 제품 ○○">{{ engagement.scope }}</textarea></label></p>
     <p><label>가치 기준 (필수)<textarea name="value_basis" rows="2" maxlength="2000" {% if ro %}disabled{% endif %}>{{ engagement.value_basis }}</textarea></label></p>
     <p><label>평가방법 선택 사유 (필수)<textarea name="method_rationale" rows="2" maxlength="2000" {% if ro %}disabled{% endif %} placeholder="예: 비교 가능한 거래사례가 부족하여 수익접근법을 주된 방법으로 하고 로열티공제법으로 교차 검증함">{{ engagement.method_rationale }}</textarea></label></p>
-    <p><label>적용 법규·기준<input type="text" name="standards" maxlength="2000" value="{{ engagement.standards }}" {% if ro %}disabled{% endif %}></label></p>
+    <p><label>적용 법규·기준<textarea name="standards" rows="2" maxlength="2000" {% if ro %}disabled{% endif %}>{{ engagement.standards }}</textarea></label></p>
     <p><label>제반 가정 및 제한조건 (필수, 한 줄에 하나)<textarea name="limitations" rows="5" {% if ro %}disabled{% endif %}>{{ engagement.limitations | join('\n') }}</textarea></label></p>
     {% if not ro %}<button>저장</button>{% endif %}
   </form>
@@ -169,7 +169,7 @@
      <span class="muted">섹션별 폼, 점수표, 기술구성표, 미리 계산</span></p>
   <details><summary>고급: YAML로 직접 편집</summary>
   <form method="post" action="/projects/{{ project.id }}/input">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(input_yaml) }}" autocomplete="off">
     <textarea class="code" name="input_yaml">{{ input_yaml }}</textarea>
     <button {% if locked %}disabled{% endif %}>저장</button>
   </form>
@@ -232,7 +232,7 @@
   {% if user.username in members and user.has('evaluator') %}
   <details><summary>{{ '수치 고치기' if comparison.rows else '과거 보고서 수치 적기' }}</summary>
   <form method="post" action="/projects/{{ project.id }}/benchmark">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(benchmark.model_dump() if benchmark else none) }}" autocomplete="off">
     <div class="grid">
       <label>보고서 번호 <input type="text" name="report_no" maxlength="200" value="{{ benchmark.report_no if benchmark else '' }}"></label>
       <label>발행일 <input type="date" name="issued_on" value="{{ benchmark.issued_on or '' if benchmark else '' }}"></label>
@@ -268,7 +268,7 @@
   {% if approval.can_edit %}
   <details{% if approval.policy.line_required and not approval.complete %} open{% endif %}><summary>결재선 지정 (책임 평가자·관리자)</summary>
   <form method="post" action="/projects/{{ project.id }}/approval-line">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen([approval.line.reviewers, approval.line.approver]) }}" autocomplete="off">
     <p>검토자{% if approval.needed > 1 %} ({{ approval.needed }}명 이상){% endif %}:
       {% for u, name in approval.reviewer_options %}<label class="pick di"><input type="checkbox" name="reviewers" value="{{ u }}" {% if u in approval.line.reviewers %}checked{% endif %}> {{ name }} ({{ u }})</label> {% else %}<span class="muted">검토자 역할 사용자가 없습니다</span>{% endfor %}</p>
     <p><label>최종 승인·발행 <select class="iw-170" name="approver"><option value="">지정 안 함</option>{% for u, name in approval.approver_options %}<option value="{{ u }}" {% if u == approval.line.approver %}selected{% endif %}>{{ name }} ({{ u }})</option>{% endfor %}</select></label>

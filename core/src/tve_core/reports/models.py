@@ -118,8 +118,11 @@ M = TypeVar("M", bound=BaseModel)
 
 
 def strip_control(text: str) -> str:
-    """XML 문서(DOCX·HWPX)에 넣을 수 없는 제어 문자를 지운다 (탭·줄바꿈은 유지)."""
-    return _CONTROL.sub("", text)
+    """XML 문서(DOCX·HWPX)에 넣을 수 없는 제어 문자를 지운다 (탭·줄바꿈은 유지).
+
+    브라우저는 줄바꿈을 CRLF로 보낸다. 같은 글이 바뀐 글로 보이지 않게 LF로 맞춘다.
+    """
+    return _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def _clean(value: Any) -> Any:

@@ -56,6 +56,9 @@ class ApprovalView(BaseModel):
     approver_options: list[tuple[str, str]]
 
 
+MAX_RETURN_COMMENT = 2000  # 점검표 보완 의견은 따로 붙는다 (자르지 않는다)
+
+
 class ReportsLayer(ValuationLayer):
     def _spec(self, purpose: str) -> ReportSpec:
         return ReportSpec.builtin(REPORT_SPECS.get(purpose, "ip_collateral"))
@@ -259,13 +262,29 @@ class ReportsLayer(ValuationLayer):
         """문장을 고친다. evidence_ids를 주면 근거도 그 목록으로 바꾼다 (None이면 그대로)."""
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
-        rid, draft, _ = self._require_report(user, pid, write=True)
-        known = self.evidence(user, pid) if evidence_ids is not None else {}
+        rid, draft, qa = self._require_report(user, pid, write=True)
+        stored = self.evidence(user, pid) if evidence_ids is not None else {}
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
                 self._check_section(user, pid, section.id, section.title)
+                now_cited = sentence.evidence_ids
+                # 자료를 지워 목록에 없는 근거도 이 문장이 이미 인용했다면 그대로 둘 수 있다
+                kept = {e: draft.evidence[e] for e in now_cited if e in draft.evidence}
+                known = {**kept, **stored}
+                cited = now_cited
+                if evidence_ids is not None:
+                    # 고르지 않은 것만 빼고 순서는 유지한다 (순서만 바뀌면 수정이 아니다)
+                    chosen = [e for e in evidence_ids if e in known]
+                    cited = [e for e in now_cited if e in chosen]
+                    cited += [e for e in dict.fromkeys(chosen) if e not in cited]
+                if (
+                    sentence.origin == "evaluator"
+                    and text == sentence.text
+                    and cited == now_cited
+                    and not sentence.clause
+                ):
+                    return qa  # 바뀐 것이 없으면 섹션 승인을 풀지 않는다
                 if evidence_ids is not None and not sentence.clause:
-                    cited = [e for e in evidence_ids if e in known]
                     for e in cited:
                         draft.evidence[e] = known[e]
                     if cited != sentence.evidence_ids:
@@ -677,6 +696,8 @@ class ReportsLayer(ValuationLayer):
         if not (user.has(Role.REVIEWER) or user.has(Role.APPROVER)):
             raise AuthorizationError("검토자·승인자만 반려할 수 있습니다")
         text = strip_control(comment).strip()
+        if len(text) > MAX_RETURN_COMMENT:
+            raise ValueError(f"반려 사유는 {MAX_RETURN_COMMENT}자 이하로 적으세요")
         review: QualityReview | None = None
         if checklist is not None:
             current = self.quality_checklist()
@@ -723,7 +744,7 @@ class ReportsLayer(ValuationLayer):
                     "by": user.username,
                     "role": role,
                     "kind": "return",
-                    "text": text[:4000],
+                    "text": text,
                 },
             ]
         self.audit.append(

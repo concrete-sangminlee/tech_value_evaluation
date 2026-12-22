@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import forms
-from ..common import Ui
-from ..form_spec import SECTION_BY_ID
+from ..common import Ui, check_seen
+from ..form_spec import SECTION_BY_ID, Section
 
 
 def register(app: FastAPI, ui: Ui) -> None:
@@ -19,20 +20,26 @@ def register(app: FastAPI, ui: Ui) -> None:
     service = ui.service
     user_of = ui.user_of
 
-    def render(
-        request: Request, pid: str, *, restore: dict[str, Any] | None = None
-    ) -> HTMLResponse:
+    def shown_state(section: Section, draft: dict[str, Any], notes: dict[str, Any]) -> Any:
+        # 저장할 때 다른 섹션의 빈 계산 방식도 기관 기본값으로 채워지므로, 채운 값끼리 비교한다
+        return forms.section_state(section, service.calc_defaults().fill(deepcopy(draft)), notes)
+
+    @app.get("/projects/{pid}/inputs", response_class=HTMLResponse)
+    async def inputs_page(request: Request, pid: str) -> Response:
         user = user_of(request)
         project = service.project(user, pid)
         draft, errors = service.input_draft(user, pid)
+        notes = service.input_notes(user, pid)
+        sections = forms.sections_for(project.purpose)
         return page(
             request,
             "inputs.html",
             project=project,
             draft=draft,
+            states={s.id: shown_state(s, draft, notes) for s in sections},
             errors=errors,
-            notes=service.input_notes(user, pid),
-            sections=forms.sections_for(project.purpose),
+            notes=notes,
+            sections=sections,
             preview=service.preview(user, pid),
             tax_options=[
                 (t["id"], f"{t['title']} (v{t['version']})")
@@ -41,12 +48,9 @@ def register(app: FastAPI, ui: Ui) -> None:
             ],
             locked=next(n for n in project.graph if n["id"] == "issued")["status"] == "done",
             f=forms,
-            restore=restore,
         )
 
-    @app.get("/projects/{pid}/inputs", response_class=HTMLResponse)
-    async def inputs_page(request: Request, pid: str) -> Response:
-        return render(request, pid)
+    ui.shows_form(r"^/projects/([^/]+)/inputs/[^/]+$", "/projects/{0}/inputs", inputs_page)
 
     @app.post("/projects/{pid}/inputs/{section_id}")
     async def save_inputs(request: Request, pid: str, section_id: str) -> Response:
@@ -58,21 +62,11 @@ def register(app: FastAPI, ui: Ui) -> None:
         form = await request.form()
         values = {k: str(v) for k, v in form.items()}
         draft, _ = service.input_draft(user, pid)
-        try:
-            draft, notes = forms.apply_section(
-                section,
-                draft,
-                service.input_notes(user, pid),
-                values,
-                lambda key: [str(v) for v in form.getlist(key)],
-            )
-        except forms.FormError as exc:
-            # 저장하지 않고 방금 넣은 값을 그대로 다시 보인다 (static/inputs.js가 채운다)
-            fields = [[k, str(v)] for k, v in form.multi_items() if k != "csrf"]
-            restore = {"section": section_id, "message": str(exc), "fields": fields}
-            response = render(request, pid, restore=restore)
-            response.status_code = 422
-            return response
+        notes = service.input_notes(user, pid)
+        check_seen(form, shown_state(section, draft, notes))
+        draft, notes = forms.apply_section(
+            section, draft, notes, values, lambda key: [str(v) for v in form.getlist(key)]
+        )
         # 평가자가 고르지 않은 계산 방식은 기관 기본값으로 채운다 (Q4)
         draft = service.calc_defaults().fill(draft)
         errors = service.save_input_section(user, pid, draft, notes, section_id)

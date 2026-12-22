@@ -17,7 +17,7 @@ from ...institution import InstitutionProfile, Qualification
 from ...quality import DEFAULT_CHECKLIST, HINTS
 from ...reportno import TOKEN_HELP as REPORT_NO_TOKENS
 from ...reportno import example as report_no_example
-from ..common import Ui
+from ..common import Ui, check_seen
 
 
 def register(app: FastAPI, ui: Ui) -> None:
@@ -71,6 +71,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             users=service.list_users(user),
             sessions=service.active_sessions(user),
         )
+
+    ui.shows_form(r"^/admin/users(?:/|$)", "/admin/users", users_page)
 
     @app.post("/admin/users/{username}/roles")
     async def admin_set_roles(request: Request, username: str) -> Response:
@@ -140,30 +142,19 @@ def register(app: FastAPI, ui: Ui) -> None:
         flash(request, f"기관 기준표 {table_id}를 등록했습니다")
         return RedirectResponse("/admin/references", status_code=303)
 
-    def institution_view(
-        request: Request,
-        *,
-        error: str = "",
-        defaults_form: dict[str, Any] | None = None,
-        checklist_form: dict[str, str] | None = None,
-    ) -> HTMLResponse:
-        """기관 정보 화면. 저장에 실패하면 적은 내용을 다시 보여 준다 (긴 점검표를 잃지 않게)."""
+    @app.get("/admin/institution", response_class=HTMLResponse)
+    async def institution_page(request: Request) -> Response:
         user = user_of(request)
         if not user.has(Role.ADMIN):
             raise AuthorizationError("관리자만 볼 수 있습니다")
-        if error:
-            flash(request, error, "error")
-        checklist = service.quality_checklist()
-        response = page(
+        return page(
             request,
             "institution.html",
             institution=service.institution(),
-            defaults=defaults_form or service.engagement_defaults().model_dump(),
+            defaults=service.engagement_defaults(),
             builtin=Engagement.for_purpose("ip_collateral"),
             builtin_in_kind=Engagement.for_purpose("in_kind_contribution").standards,
-            checklist=checklist,
-            checklist_form=checklist_form
-            or {"name": checklist.name, "version": checklist.version, "text": checklist.to_text()},
+            checklist=service.quality_checklist(),
             default_checklist=DEFAULT_CHECKLIST,
             hint_names=list(HINTS.values()),
             all_qualifications=list(Qualification),
@@ -175,13 +166,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             calc_choices=CALC_CHOICES,
             max_reviewers=MAX_REVIEWERS,
         )
-        if error:
-            response.status_code = 400
-        return response
 
-    @app.get("/admin/institution", response_class=HTMLResponse)
-    async def institution_page(request: Request) -> Response:
-        return institution_view(request)
+    ui.shows_form(r"^/admin/institution(?:/|$)", "/admin/institution", institution_page)
 
     @app.post("/admin/institution/template")
     async def upload_template(request: Request, file: UploadFile) -> Response:
@@ -210,6 +196,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             # 번호 형식 등 검사 오류를 사람이 읽는 문장으로 (pydantic 머리말을 뗀다)
             msg = str(exc.errors()[0].get("msg", "입력을 확인하세요"))
             raise ValueError(msg.removeprefix("Value error, ")) from exc
+        check_seen(form, service.institution().model_dump())
         service.set_institution(user_of(request), profile)
         flash(request, "기관 정보를 저장했습니다")
         return RedirectResponse("/admin/institution", status_code=303)
@@ -247,10 +234,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             k: str(form.get(k) or "") for k in ("value_basis", "standards", "standards_in_kind")
         }
         data["limitations"] = str(form.get("limitations") or "").splitlines()
-        try:
-            service.set_engagement_defaults(user_of(request), data)
-        except ValueError as exc:
-            return institution_view(request, error=str(exc), defaults_form=data)
+        check_seen(form, service.engagement_defaults().model_dump())
+        service.set_engagement_defaults(user_of(request), data)
         flash(request, "평가 기본사항 기본 문구를 저장했습니다. 새로 만드는 평가부터 적용됩니다")
         return RedirectResponse("/admin/institution#defaults", status_code=303)
 
@@ -259,10 +244,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         form = await request.form()
         data = {k: str(form.get(k) or "") for k, *_ in CALC_CHOICES if form.get(k)}
-        try:
-            service.set_calc_defaults(user_of(request), data)
-        except ValueError as exc:
-            return institution_view(request, error=str(exc))
+        service.set_calc_defaults(user_of(request), data)
         flash(request, "계산 방식 기본값을 저장했습니다. 이후 입력에서 고르지 않은 칸에 적용됩니다")
         return RedirectResponse("/admin/institution#calc", status_code=303)
 
@@ -271,12 +253,10 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         form = await request.form()
         fields = {k: str(form.get(k) or "") for k in ("name", "version", "text")}
-        try:
-            checklist = service.set_quality_checklist(
-                user_of(request), fields["text"], fields["name"], fields["version"]
-            )
-        except ValueError as exc:
-            return institution_view(request, error=str(exc), checklist_form=fields)
+        check_seen(form, service.quality_checklist().model_dump())
+        checklist = service.set_quality_checklist(
+            user_of(request), fields["text"], fields["name"], fields["version"]
+        )
         flash(request, f"점검표를 등록했습니다: {checklist.title}, 항목 {len(checklist.items)}개")
         return RedirectResponse("/admin/institution#checklist", status_code=303)
 
