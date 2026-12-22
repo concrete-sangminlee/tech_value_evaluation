@@ -127,7 +127,9 @@ def conclusion_warnings(result: ConclusionResult, spread_warning: float = 0.5) -
     warnings = []
     if len(result.outcomes) < 2:
         warnings.append("평가방법이 1개입니다. 복수 평가방법 권고(운영지침 제48조)를 확인하세요")
-    if result.value > 0 and (result.high - result.low) / result.value > spread_warning:
+    if result.value < 0:
+        warnings.append("최종 평가액이 음수입니다. 채택한 방법과 가정을 확인하세요")
+    if result.high - result.low > spread_warning * max(result.value, 0):
         warnings.append(
             f"방법 간 차이가 큽니다 (최소 {result.low:,.1f}, 최대 {result.high:,.1f}). "
             "차이 원인을 보고서에 설명하세요"

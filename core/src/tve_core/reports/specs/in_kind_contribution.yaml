@@ -92,7 +92,7 @@ sections:
     tables: [rnpv_probability, rnpv_cashflow]
 
   - id: cost
-    title: 가치 산정 — 원가접근법 (보조)
+    title: 가치 산정 — 원가접근법
     kind: tables
     requires_result: [cost]
     template:

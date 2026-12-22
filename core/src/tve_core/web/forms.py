@@ -618,10 +618,18 @@ def _external(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     for i in range(MAX_ROWS):
         name = form.get(f"ext.{i}.method", "").strip()
         value = form.get(f"ext.{i}.value", "").strip()
-        if not name:
-            continue
-        rows.append({"method": name, "value": _number(value or "0", name)})
         w = form.get(f"ext.{i}.weight", "").strip()
+        rationale = form.get(f"ext.{i}.rationale", "").strip()
+        if not name:
+            if value or w or rationale:
+                raise FormError(f"외부 방법 {i + 1}: 방법 이름을 넣으세요")
+            continue
+        if not value:  # 빈칸을 0원으로 보면 결론과 하한이 조용히 바뀐다
+            raise FormError(f"외부 방법 '{name}': 결과 금액을 넣으세요")
+        row: dict[str, Any] = {"method": name, "value": _number(value, name)}
+        if rationale:
+            row["rationale"] = rationale
+        rows.append(row)
         if w:
             weights[name] = _number(w, f"{name} 가중치")
     set_path(draft, "conclusion.external", rows)

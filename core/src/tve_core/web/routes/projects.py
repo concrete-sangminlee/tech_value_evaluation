@@ -14,6 +14,7 @@ from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import form_value
 from ...benchmark import parse_form as parse_benchmark
 from ...pilot import KST
+from ...reports.placeholders import external_outcomes
 from ...service import PURPOSES
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
@@ -86,6 +87,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             input_yaml=yaml.safe_dump(draft, allow_unicode=True, sort_keys=False),
             input_errors=errors,
             valuation=latest[2] if latest else None,
+            external_outcomes=external_outcomes(latest[2]) if latest else [],
             review_comments=service.review_comments(user, pid),
             report=report[1] if report else None,
             qa=report[2] if report else None,

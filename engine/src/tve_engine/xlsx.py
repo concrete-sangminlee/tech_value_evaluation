@@ -140,11 +140,12 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws_mkt = wb.create_sheet(MARKET, len(wb.sheetnames) - 2)
         totals["market_value"] = _write_market(ws_mkt, inp, result)
         sheets.append(ws_mkt)
+    # 외부 방법 값 칸을 현물출자 시트의 수식도 참조하므로 요약을 먼저 쓴다
+    _write_summary(summary, inp, result, refs, totals)
     if result.in_kind is not None:
         ws_ik = wb.create_sheet(IN_KIND, len(wb.sheetnames) - 2)
         _write_in_kind(ws_ik, inp, result, totals)
         sheets.append(ws_ik)
-    _write_summary(summary, inp, result, refs, totals)
     _write_sensitivity(ws_sens, result)
     _write_notes(ws_notes, result)
 
@@ -1053,6 +1054,10 @@ def _write_summary(
         )
     if result.conclusion is not None:
         c = result.conclusion
+        for o in c.outcomes:
+            if o.method not in METHOD_TOTALS:  # 결론 수식이 이 칸을 참조한다
+                totals[_external_key(o.method)] = f"'{SUMMARY}'!$B${first + len(rows)}"
+                rows.append((f"기술가치 — {o.method} (외부 입력값)", o.value, unit, FMT_MONEY))
         rows.append(
             (
                 "최종 평가액 (복수 방법 결론, 엑셀 재계산)",
@@ -1100,11 +1105,16 @@ METHOD_TOTALS = {
 }
 
 
+def _external_key(method: str) -> str:
+    return f"external:{method}"
+
+
 def _conclusion_formula(c: ConclusionResult, totals: dict[str, str]) -> object:
-    """결론값: 엔진 방법은 각 시트의 재계산 셀을, 외부 방법은 값을 쓴다 (평가자 결정은 값)."""
+    """결론값: 엔진 방법은 각 시트의 재계산 셀을, 외부 방법은 요약 시트의 입력값 칸을 쓴다
+    (칸이 없으면 값, 평가자 결정은 값)."""
 
     def term(o: MethodOutcome) -> str:
-        key = METHOD_TOTALS.get(o.method)
+        key = METHOD_TOTALS.get(o.method, _external_key(o.method))
         return totals[key] if key in totals else repr(o.value)
 
     if c.method == "manual":

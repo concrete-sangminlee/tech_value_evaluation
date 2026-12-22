@@ -29,7 +29,7 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
     rec.assume("market.formula" if inp.adjustment == "multiply" else "market.additive")
     rec.assume(f"market.{inp.aggregation}")
     if not (inp.rationale or "").strip():
-        rec.warn("시장접근법을 쓰는 이유와 거래사례 선정 기준(market.rationale)을 적으세요")
+        rec.warn("시장접근법을 쓰는 이유와 거래사례 선정 기준을 적으세요")
     cases: list[MarketComparableResult] = []
     for i, c in enumerate(inp.comparables):
         factor = adjustment_factor(c, inp.adjustment)
@@ -111,10 +111,10 @@ def adjustment_factor(c: MarketComparable, mode: str) -> float:
 def _case_warnings(c: MarketComparable, factor: float, valuation_year: int, rec: Recorder) -> None:
     if not c.adopted:
         if not (c.note or "").strip():
-            rec.warn(f"거래사례 '{c.name}'을 채택하지 않은 사유(note)를 적으세요")
+            rec.warn(f"거래사례 '{c.name}'을 채택하지 않은 사유를 적으세요")
         return
     if not (c.source or "").strip():
-        rec.warn(f"거래사례 '{c.name}'의 거래정보 출처(source)를 적으세요")
+        rec.warn(f"거래사례 '{c.name}'의 거래정보 출처를 적으세요")
     if not c.adjustments:
         rec.warn(
             f"거래사례 '{c.name}'을 조정 없이 썼습니다. 대상기술과 차이가 없다는 분석 근거를 "
@@ -130,6 +130,6 @@ def _case_warnings(c: MarketComparable, factor: float, valuation_year: int, rec:
             "특성을 조정하기 어렵다면 다른 평가방법이 적절합니다 (2021 실무가이드 p.26)"
         )
     if c.time_factor != 1 and not (c.time_basis or "").strip():
-        rec.warn(f"거래사례 '{c.name}'의 시점수정 근거(time_basis)를 적으세요")
+        rec.warn(f"거래사례 '{c.name}'의 시점수정 근거를 적으세요")
     if c.year is not None and c.time_factor == 1 and valuation_year - c.year >= 2:
         rec.warn(f"거래사례 '{c.name}'은 {c.year}년 거래인데 시점수정을 하지 않았습니다 (배수 1)")

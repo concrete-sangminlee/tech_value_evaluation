@@ -85,11 +85,11 @@ def test_base_rate_methods() -> None:
         }
     )
     assert math.isclose(r.royalty.base_rate, 0.04) and r.royalty.base_method == "comparable"
-    assert not any("skipped_steps_reason" in w for w in r.warnings)
+    assert not any("유사 거래사례를 쓰지 않은 사유" in w for w in r.warnings)
 
     r = _run({"royalty.base_rate": {"method": "rule_of_thumb", "operating_margin": 0.12}})
     assert math.isclose(r.royalty.base_rate, 0.03)
-    assert any("skipped_steps_reason" in w for w in r.warnings)
+    assert any("유사 거래사례를 쓰지 않은 사유" in w for w in r.warnings)
     assert any(a.id == "royalty.rule_of_thumb" for a in r.assumptions)
 
     r = _run({"royalty.base_rate.point": "q3"})

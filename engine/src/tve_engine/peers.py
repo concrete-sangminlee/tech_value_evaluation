@@ -67,7 +67,7 @@ def apply_peers(inp: ValuationInput, rec: Recorder) -> tuple[ValuationInput, Pee
             f"유사기업이 {n}개사입니다. 가이드는 3~5개 유사기업의 재무정보 활용을 권합니다 (p.80)"
         )
     if not (peers.rationale or "").strip():
-        rec.warn("유사기업 선정 기준과 활용 사유(operating.peers.rationale)를 적으세요")
+        rec.warn("유사기업 선정 기준과 활용 사유를 적으세요")
     missing = [c.name for c in peers.companies if not (c.source or "").strip()]
     if missing:
         rec.warn(f"유사기업 재무정보 출처가 없습니다: {', '.join(missing)}")

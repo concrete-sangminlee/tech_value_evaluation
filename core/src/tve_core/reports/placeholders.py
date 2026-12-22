@@ -81,6 +81,16 @@ def ai_notice(draft: ReportDraft | None) -> str:
     return AI_USED if used else AI_NOT_USED
 
 
+ENGINE_METHODS = ("기술요소법", "로열티공제법", "rNPV", "원가접근법", "시장접근법")
+
+
+def external_outcomes(r: ValuationResult) -> list[tuple[str, float]]:
+    """결론에 함께 검토한 엔진 밖 방법의 (이름, 결과)."""
+    if r.conclusion is None:
+        return []
+    return [(o.method, o.value) for o in r.conclusion.outcomes if o.method not in ENGINE_METHODS]
+
+
 def methods_text(r: ValuationResult) -> str:
     """적용한 평가 방법 나열 (보고서 개요)."""
     names = ["수익접근법(기술요소법)"]
@@ -89,9 +99,10 @@ def methods_text(r: ValuationResult) -> str:
     if r.rnpv is not None:
         names.append("위험조정 순현재가치법(rNPV)")
     if r.cost is not None:
-        names.append("원가접근법(보조)")
+        names.append("원가접근법")
     if r.market is not None:
         names.append("시장접근법(거래사례비교법)")
+    names += [name for name, _ in external_outcomes(r)]
     if len(names) == 1:
         return names[0]
     return ", ".join(names[:-1]) + " 및 " + names[-1]
@@ -308,12 +319,15 @@ def _royalty_value_text(r: Any, unit: Any) -> str:
 
 def _rnpv_text(r: Any, unit: Any) -> str:
     rnpv = r.rnpv
-    cash = (
-        f"경상로열티율 {fmt_percent(rnpv.royalty_rate)}의 로열티 수입과 Front 수입에서 "
-        "기술개발비용과 법인세를 뺀 현금흐름"
-        if rnpv.variant == "royalty"
-        else "기술요소법의 기술 현금흐름"
-    )
+    if rnpv.variant == "royalty":
+        # 입력하지 않은 항목(Front 수입, 기술개발비용)은 적지 않는다
+        income = f"경상로열티율 {fmt_percent(rnpv.royalty_rate)}의 로열티 수입"
+        if any(y.front for y in rnpv.table):
+            income += "과 Front 수입"
+        costs = any(y.development_cost for y in rnpv.table)
+        cash = f"{income}에서 {'기술개발비용과 ' if costs else ''}법인세를 뺀 현금흐름"
+    else:
+        cash = "기술요소법의 기술 현금흐름"
     return (
         f"임상·허가 단계별 성공확률로 연도별 신약 승인확률을 구하고(출시까지 누적 성공확률 "
         f"{fmt_percent(rnpv.cumulative_probability)}), {cash}을 할인율 "

@@ -110,6 +110,13 @@ def check_report(
     if abs(draft.tech_value - result.tech_value) > 1e-6:
         add(Severity.ERROR, "STALE_VALUE", "보고서의 기술가치와 현재 엔진 결과가 다릅니다")
 
+    if result.concluded_value <= 0:
+        add(
+            Severity.WARNING,
+            "NON_POSITIVE_VALUE",
+            "최종 평가액이 0 이하입니다. 발행하기 전에 결론 방식과 가정을 확인하세요",
+        )
+
     # 2. 필수 섹션·문구
     present = {s.id: s for s in draft.sections}
     for sec in spec.sections:

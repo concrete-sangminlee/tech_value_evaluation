@@ -34,7 +34,7 @@ def resolve_base_rate(inp: BaseRoyaltyInput, rec: Recorder) -> float:
     if inp.method != "comparable":
         rec.assume("royalty.base_rate_order")
         if not inp.skipped_steps_reason:
-            rec.warn("유사 거래사례를 쓰지 않은 사유(skipped_steps_reason)를 기록하세요")
+            rec.warn("유사 거래사례를 쓰지 않은 사유를 기록하세요")
     if inp.method == "comparable":
         adopted = [c for c in inp.comparables if c.adopted]
         for i, c in enumerate(adopted):
@@ -77,7 +77,7 @@ def resolve_base_rate(inp: BaseRoyaltyInput, rec: Recorder) -> float:
             source=stats.source,
         )
         if inp.point != "median" and not inp.rationale:
-            rec.warn("업종별 통계의 Q1·Q3를 대표값으로 쓸 때는 사유(rationale)가 필요합니다")
+            rec.warn("업종별 통계의 Q1·Q3를 대표값으로 쓸 때는 사유가 필요합니다")
         rate = {"q1": stats.q1, "median": stats.median, "q3": stats.q3}[inp.point]
         label = {"q1": "Q1", "median": "중앙값", "q3": "Q3"}[inp.point]
         return rec.step(

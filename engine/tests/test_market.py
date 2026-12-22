@@ -55,7 +55,7 @@ def test_market_mean_and_warnings() -> None:
     assert result.market is not None
     assert result.market.value == pytest.approx((415.8 + 400 + 990) / 3)
     joined = "\n".join(result.warnings)
-    assert "market.rationale" in joined
+    assert "거래사례 선정 기준을 적으세요" in joined
     assert "거래사례 'A'의 조정 근거가 없습니다: 기술성" in joined
     assert "거래사례 'B'은 2020년 거래인데 시점수정을 하지 않았습니다" in joined
     assert "거래사례 'C'의 시점수정 근거" in joined

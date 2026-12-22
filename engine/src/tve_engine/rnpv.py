@@ -167,6 +167,11 @@ def evaluate_rnpv(
         "금액",
         formula=formula,
     )
+    if value < 0:
+        rec.warn(
+            "rNPV에 의한 기술가치가 음수입니다. 단계별 성공확률과 현금흐름(개발비용 등) 가정을 "
+            "확인하세요"
+        )
     return RnpvResult(
         variant=inp.variant,
         value=value,
