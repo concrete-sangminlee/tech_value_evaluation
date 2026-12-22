@@ -857,6 +857,4 @@ SECTIONS: tuple[Section, ...] = (
 )
 SECTION_BY_ID = {s.id: s for s in SECTIONS}
 MAX_SERIES = 20
-MAX_ROWS = 8
-MAX_PEER_ROWS = 15  # 유사기업 5개사 × 3개년
 MARKET_FACTORS = ("기술성", "권리성", "시장성", "사업성")

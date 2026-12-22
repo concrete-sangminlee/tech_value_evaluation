@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -16,8 +17,6 @@ from markupsafe import Markup, escape
 
 from .form_spec import (
     MARKET_FACTORS,
-    MAX_PEER_ROWS,
-    MAX_ROWS,
     MAX_SERIES,
     SECTIONS,
     Field,
@@ -163,9 +162,16 @@ def _fmt(value: Any, percent: bool) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
-        v = value * 100 if percent else value
-        return f"{v:.10g}"
+        # 자릿수를 줄이지 않는다: 화면 값이 그대로 다시 저장되므로 반올림하면 입력이 바뀐다
+        v = Decimal(repr(value))
+        text = format(v * 100 if percent else v, "f")
+        return text.rstrip("0").rstrip(".") if "." in text else text
     return str(value)
+
+
+def num(value: Any, percent: bool = False) -> str:
+    """입력표 칸에 보일 숫자. 저장된 값과 정확히 같은 값으로 되돌아온다."""
+    return _fmt(value, percent)
 
 
 def display_value(f: Field, draft: Mapping[str, Any]) -> Any:
@@ -381,55 +387,70 @@ def _apply_sheet(
         set_path(draft, "economic_life.factor_weights", [] if weights == default else weights)
 
 
+def _rows(form: Mapping[str, str], prefix: str) -> list[int]:
+    """폼에 실제로 있는 줄 번호. 줄 수를 미리 정하면 넘친 줄이 저장할 때 사라진다."""
+    pattern = re.compile(rf"{re.escape(prefix)}\.(\d{{1,4}})\.")
+    return sorted({int(m[1]) for k in form if (m := pattern.match(k))})
+
+
+def _cells(form: Mapping[str, str], prefix: str, *names: str) -> dict[str, str]:
+    return {n: str(form.get(f"{prefix}.{n}", "")).strip() for n in names}
+
+
+def _required(raw: str, label: str, *, percent: bool = False) -> float:
+    """꼭 필요한 숫자. 빈칸을 0으로 보면 평가액이 조용히 바뀌므로 알린다."""
+    if not raw:
+        raise FormError(f"{label}: 값을 넣으세요 (줄을 지우려면 그 줄의 칸을 모두 비우세요)")
+    return _clean(_number(raw, label, percent=percent))
+
+
 def _composition(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     table = []
-    for c in range(MAX_ROWS):
-        name = form.get(f"comp.{c}.name", "").strip()
-        weight = form.get(f"comp.{c}.weight", "").strip()
-        if not name and not weight:
-            continue
+    for c in _rows(form, "comp"):
+        head = _cells(form, f"comp.{c}", "name", "weight")
+        label = head["name"] or f"구성기술 {c + 1}"
         elements = []
-        for e in range(MAX_ROWS):
-            ename = form.get(f"comp.{c}.el.{e}.name", "").strip()
-            eweight = form.get(f"comp.{c}.el.{e}.weight", "").strip()
-            if not ename and not eweight:
+        for e in _rows(form, f"comp.{c}.el"):
+            el = _cells(form, f"comp.{c}.el.{e}", "name", "weight")
+            target = form.get(f"comp.{c}.el.{e}.target") == "on"
+            if not (any(el.values()) or target):
                 continue
-            elements.append(
-                {
-                    "name": ename or f"요소기술 {e + 1}",
-                    "weight": _number(eweight or "0", ename, percent=True),
-                    "target": form.get(f"comp.{c}.el.{e}.target") == "on",
-                }
-            )
-        table.append(
-            {
-                "name": name or f"구성기술 {c + 1}",
-                "weight": _number(weight or "0", name, percent=True),
-                "elements": elements,
-            }
-        )
+            ename = el["name"] or f"요소기술 {e + 1}"
+            weight = _required(el["weight"], f"{label} {ename} 비중", percent=True)
+            elements.append({"name": ename, "weight": weight, "target": target})
+        if not (any(head.values()) or elements):
+            continue
+        weight = _required(head["weight"], f"{label} 비중", percent=True)
+        table.append({"name": label, "weight": weight, "elements": elements})
     set_path(draft, "contribution.tech_share_table", table)
     if table:  # 표가 있으면 엔진이 기술의 비중을 계산한다
         set_path(draft, "contribution.tech_share", None)
 
 
+def _by_name(rows: Any) -> dict[str, dict[str, Any]]:
+    return {str(r.get("name")): r for r in rows or [] if isinstance(r, dict)}
+
+
 def _comparables(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     if not isinstance(draft.get("royalty"), dict):
         return
+    before = _by_name(get_path(draft, "royalty.base_rate.comparables"))
     rows = []
-    for i in range(MAX_ROWS):
-        name = form.get(f"cmp.{i}.name", "").strip()
-        rate = form.get(f"cmp.{i}.rate", "").strip()
-        if not name and not rate:
+    for i in _rows(form, "cmp"):
+        cell = _cells(form, f"cmp.{i}", "name", "rate", "source")
+        if not any(cell.values()):
             continue
-        rows.append(
-            {
-                "name": name or f"거래사례 {i + 1}",
-                "rate": _number(rate or "0", name, percent=True),
-                "adopted": form.get(f"cmp.{i}.adopted") == "on",
-                "source": form.get(f"cmp.{i}.source", "").strip() or None,
-            }
-        )
+        label = cell["name"] or f"거래사례 {i + 1}"
+        row: dict[str, Any] = {
+            "name": label,
+            "rate": _required(cell["rate"], f"{label} 로열티율", percent=True),
+            "adopted": form.get(f"cmp.{i}.adopted") == "on",
+            "source": cell["source"] or None,
+        }
+        old = before.get(form.get(f"cmp.{i}.orig", label)) or {}
+        if old.get("note"):  # 화면에 없는 메모는 그대로 둔다
+            row["note"] = old["note"]
+        rows.append(row)
     set_path(draft, "royalty.base_rate.comparables", rows)
 
 
@@ -442,45 +463,48 @@ def _rnpv_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     if not isinstance(r, dict):
         return
     stages = []
-    for i in range(MAX_ROWS):
-        name = form.get(f"stg.{i}.name", "").strip()
-        years = form.get(f"stg.{i}.years", "").strip()
-        rate = form.get(f"stg.{i}.rate", "").strip()
-        if not (name or years or rate):
+    for i in _rows(form, "stg"):
+        cell = _cells(form, f"stg.{i}", "name", "years", "rate", "source")
+        if not any(cell.values()):
             continue
-        label = name or f"{i + 1}단계"
-        n = _number(years or "0", f"{label} 기간")
+        label = cell["name"] or f"{i + 1}단계"
+        n = _required(cell["years"], f"{label} 기간")
         if n != int(n) or n < 1:
             raise FormError(f"{label} 기간: 1 이상의 정수(년)로 입력하세요")
         stages.append(
             {
                 "name": label,
                 "years": int(n),
-                "success_rate": _number(rate or "0", f"{label} 성공확률", percent=True),
-                "source": form.get(f"stg.{i}.source", "").strip() or None,
+                "success_rate": _required(cell["rate"], f"{label} 성공확률", percent=True),
+                "source": cell["source"] or None,
             }
         )
     r["stages"] = stages
+    if r.get("variant", "general") == "general":
+        return  # 일반 rNPV에서는 현금 항목 표가 숨겨져 있다 (_post_process가 지운다)
     cash: dict[str, list[dict[str, Any]]] = {v: [] for v in CASH_KINDS.values()}
-    for i in range(MAX_ROWS):
+    for i in _rows(form, "rcf"):
+        cell = _cells(form, f"rcf.{i}", "period", "amount", "label")
         kind = form.get(f"rcf.{i}.kind", "").strip()
-        period = form.get(f"rcf.{i}.period", "").strip()
-        amount = form.get(f"rcf.{i}.amount", "").strip()
-        if not (period or amount):
+        if not any(cell.values()):
             continue
         if kind not in CASH_KINDS:
             raise FormError(f"현금 항목 {i + 1}: 종류(Front 수입·기술개발비용)를 고르세요")
-        p = _number(period or "0", f"현금 항목 {i + 1} 기간")
+        p = _required(cell["period"], f"현금 항목 {i + 1} 기간")
         if p != int(p) or p < 1:
             raise FormError(f"현금 항목 {i + 1} 기간: 1 이상의 정수(몇 번째 해)로 입력하세요")
+        amount = _required(cell["amount"], f"현금 항목 {i + 1} 금액")
         cash[CASH_KINDS[kind]].append(
-            {
-                "period": int(p),
-                "amount": _clean(_number(amount or "0", f"현금 항목 {i + 1} 금액")),
-                "label": form.get(f"rcf.{i}.label", "").strip() or None,
-            }
+            {"period": int(p), "amount": amount, "label": cell["label"] or None}
         )
     r.update(cash)
+
+
+def _year(raw: str, label: str) -> int:
+    y = _number(raw, label)
+    if y != int(y):
+        raise FormError(f"{label}: 정수로 입력하세요")
+    return int(y)
 
 
 def _cost_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
@@ -489,81 +513,99 @@ def _cost_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     if not isinstance(c, dict):
         return
     items = []
-    for i in range(MAX_ROWS):
-        name = form.get(f"cst.{i}.name", "").strip()
-        amount = form.get(f"cst.{i}.amount", "").strip()
-        if not (name or amount):
+    for i in _rows(form, "cst"):
+        cell = _cells(form, f"cst.{i}", "name", "amount", "share", "restatement", "year", "source")
+        if not any(cell.values()):
             continue
-        label = name or f"항목 {i + 1}"
+        label = cell["name"] or f"항목 {i + 1}"
         item: dict[str, Any] = {
             "name": label,
-            "amount": _clean(_number(amount or "0", f"{label} 금액")),
+            "amount": _required(cell["amount"], f"{label} 금액"),
         }
-        share = form.get(f"cst.{i}.share", "").strip()
-        if share:
-            item["target_share"] = _number(share, f"{label} 대상기술 비중", percent=True)
-        factor = form.get(f"cst.{i}.restatement", "").strip()
-        if factor:
-            item["restatement"] = _clean(_number(factor, f"{label} 환산 배수"))
-        year = form.get(f"cst.{i}.year", "").strip()
-        if year:
-            y = _number(year, f"{label} 투입 연도")
-            if y != int(y):
-                raise FormError(f"{label} 투입 연도: 정수로 입력하세요")
-            item["year"] = int(y)
-        source = form.get(f"cst.{i}.source", "").strip()
-        if source:
-            item["source"] = source
+        if cell["share"]:
+            item["target_share"] = _number(cell["share"], f"{label} 대상기술 비중", percent=True)
+        if cell["restatement"]:
+            item["restatement"] = _clean(_number(cell["restatement"], f"{label} 환산 배수"))
+        if cell["year"]:
+            item["year"] = _year(cell["year"], f"{label} 투입 연도")
+        if cell["source"]:
+            item["source"] = cell["source"]
         items.append(item)
     c["items"] = items
 
 
+def market_basis(row: Mapping[str, Any] | None) -> str:
+    """거래사례의 근거 칸에 보일 값: 화면에 있는 요소의 근거, 시점수정 근거, 메모 중 처음 것."""
+    if not row:
+        return ""
+    reasons = [
+        a.get("rationale")
+        for a in row.get("adjustments") or []
+        if isinstance(a, Mapping) and a.get("factor") in MARKET_FACTORS
+    ]
+    return next((str(x) for x in (*reasons, row.get("time_basis"), row.get("note")) if x), "")
+
+
+def market_other_bases(row: Mapping[str, Any] | None) -> bool:
+    """근거 칸에 보이지 않는 다른 근거가 있는지 (엔진 입력으로 요소마다 따로 적은 경우)."""
+    if not row:
+        return False
+    reasons = [a.get("rationale") for a in row.get("adjustments") or [] if isinstance(a, Mapping)]
+    return len({x for x in (*reasons, row.get("time_basis"), row.get("note")) if x}) > 1
+
+
 def _market_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
-    """거래사례 표. 화면에 없는 비교 요소(엔진 입력으로 넣은 것)는 그대로 둔다."""
+    """거래사례 표. 화면에 없는 값(다른 비교 요소, 요소별 근거, 메모)은 그대로 둔다."""
     m = draft.get("market")
     if not isinstance(m, dict):
         return
-    before = {c.get("name"): c for c in m.get("comparables") or [] if isinstance(c, dict)}
+    before = _by_name(m.get("comparables"))
+    factors = [f"f{j}" for j in range(len(MARKET_FACTORS))]
     rows = []
-    for i in range(MAX_ROWS):
-        name = form.get(f"mkt.{i}.name", "").strip()
-        price = form.get(f"mkt.{i}.price", "").strip()
-        if not (name or price):
+    for i in _rows(form, "mkt"):
+        cell = _cells(form, f"mkt.{i}", "name", "price", "year", "time", "source", "basis")
+        ratios = _cells(form, f"mkt.{i}", *factors)
+        if not (any(cell.values()) or any(ratios.values())):
             continue
-        label = name or f"거래사례 {i + 1}"
-        basis = form.get(f"mkt.{i}.basis", "").strip() or None
+        label = cell["name"] or f"거래사례 {i + 1}"
+        old = before.get(form.get(f"mkt.{i}.orig", label)) or {}
+        shown, basis = market_basis(old), cell["basis"]
+
+        def reason(saved: Any, shown: str = shown, basis: str = basis) -> str | None:
+            """화면의 근거 칸이 보여 준 근거만 새 값으로 바꾸고, 따로 적힌 근거는 둔다."""
+            if saved and (saved != shown or basis == shown):
+                return str(saved)
+            return basis or None
+
         adopted = form.get(f"mkt.{i}.adopted") == "on"
         row: dict[str, Any] = {
             "name": label,
-            "price": _clean(_number(price or "0", f"{label} 거래금액")),
+            "price": _required(cell["price"], f"{label} 거래금액"),
             "adopted": adopted,
-            "source": form.get(f"mkt.{i}.source", "").strip() or None,
+            "source": cell["source"] or None,
         }
-        year = form.get(f"mkt.{i}.year", "").strip()
-        if year:
-            y = _number(year, f"{label} 거래연도")
-            if y != int(y):
-                raise FormError(f"{label} 거래연도: 정수로 입력하세요")
-            row["year"] = int(y)
-        time = form.get(f"mkt.{i}.time", "").strip()
-        if time:
-            row["time_factor"] = _clean(_number(time, f"{label} 시점수정 배수"))
+        if cell["year"]:
+            row["year"] = _year(cell["year"], f"{label} 거래연도")
+        if cell["time"]:
+            row["time_factor"] = _clean(_number(cell["time"], f"{label} 시점수정 배수"))
             if row["time_factor"] != 1:
-                row["time_basis"] = basis
-        old = before.get(form.get(f"mkt.{i}.orig", label)) or {}
-        adjustments = [
-            a
-            for a in old.get("adjustments") or []
-            if isinstance(a, dict) and a.get("factor") not in MARKET_FACTORS
-        ]
-        for j, factor in enumerate(MARKET_FACTORS):
-            raw = form.get(f"mkt.{i}.f{j}", "").strip()
-            if raw:
-                ratio = _clean(_number(raw, f"{label} {factor} 조정 비율"))
-                adjustments.append({"factor": factor, "ratio": ratio, "rationale": basis})
-        row["adjustments"] = adjustments
+                row["time_basis"] = reason(old.get("time_basis"))
+        saved = [a for a in old.get("adjustments") or [] if isinstance(a, dict)]
+        by_factor = {str(a.get("factor")): a for a in saved}  # 저장된 순서를 지킨다
+        for key, factor in zip(factors, MARKET_FACTORS, strict=True):
+            if not ratios[key]:
+                by_factor.pop(factor, None)
+                continue
+            by_factor[factor] = {
+                "factor": factor,
+                "ratio": _clean(_number(ratios[key], f"{label} {factor} 조정 비율")),
+                "rationale": reason((by_factor.get(factor) or {}).get("rationale")),
+            }
+        row["adjustments"] = list(by_factor.values())
         if not adopted:
-            row["note"] = basis
+            row["note"] = reason(old.get("note"))
+        elif old.get("adopted", True) and old.get("note"):
+            row["note"] = reason(old["note"])
         rows.append(row)
     m["comparables"] = rows
 
@@ -571,28 +613,29 @@ def _market_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
 def _peer_rows(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     """유사기업 표 (기업·연도별 한 줄). 비어 있으면 유사기업 자료를 지운다."""
     companies: dict[str, dict[str, Any]] = {}
-    for i in range(MAX_PEER_ROWS):
-        name = form.get(f"peer.{i}.name", "").strip()
-        year = form.get(f"peer.{i}.year", "").strip()
-        cogs = form.get(f"peer.{i}.cogs", "").strip()
-        sga = form.get(f"peer.{i}.sga", "").strip()
-        if not (name or year or cogs or sga):
+    before = _by_name(get_path(draft, "operating.peers.companies"))
+    for i in _rows(form, "peer"):
+        cell = _cells(form, f"peer.{i}", "name", "year", "cogs", "sga", "source")
+        if not any(cell.values()):
             continue
+        name, year, cogs, sga = cell["name"], cell["year"], cell["cogs"], cell["sga"]
         if not name or not year:
             raise FormError(f"유사기업 {i + 1}번째 줄: 기업명과 연도를 함께 넣으세요")
-        y = _number(year, f"{name} 연도")
-        if y != int(y):
-            raise FormError(f"{name} 연도: 정수로 입력하세요")
-        entry: dict[str, Any] = {"year": int(y)}
+        y = _year(year, f"{name} 연도")
+        if not (cogs or sga):
+            raise FormError(f"{name} {y}: 매출원가율이나 판관비율을 넣으세요")
+        entry: dict[str, Any] = {"year": y}
         if cogs:
-            entry["cogs_ratio"] = _number(cogs, f"{name} {int(y)} 매출원가율", percent=True)
+            entry["cogs_ratio"] = _number(cogs, f"{name} {y} 매출원가율", percent=True)
         if sga:
-            entry["sga_ratio"] = _number(sga, f"{name} {int(y)} 판관비율", percent=True)
+            entry["sga_ratio"] = _number(sga, f"{name} {y} 판관비율", percent=True)
         company = companies.setdefault(name, {"name": name, "years": [], "source": None})
         company["years"].append(entry)
-        source = form.get(f"peer.{i}.source", "").strip()
-        if source:
-            company["source"] = source
+        if cell["source"]:
+            company["source"] = cell["source"]
+        old = before.get(form.get(f"peer.{i}.orig", name)) or {}
+        if old.get("note"):  # 화면에 없는 메모는 그대로 둔다
+            company["note"] = old["note"]
     if not companies:
         op = draft.get("operating")
         if isinstance(op, dict):
@@ -615,7 +658,7 @@ def _external(draft: dict[str, Any], form: Mapping[str, str]) -> None:
         raw = form.get(f"w.{name}", "").strip()
         if raw:
             weights[name] = _number(raw, f"{name} 가중치")
-    for i in range(MAX_ROWS):
+    for i in _rows(form, "ext"):
         name = form.get(f"ext.{i}.method", "").strip()
         value = form.get(f"ext.{i}.value", "").strip()
         w = form.get(f"ext.{i}.weight", "").strip()
@@ -667,9 +710,12 @@ def scenario_quick_fields(overrides: Mapping[str, Any]) -> dict[str, Any]:
 def _scenarios(draft: dict[str, Any], form: Mapping[str, str]) -> None:
     existing = {s.get("name"): s for s in draft.get("scenarios") or [] if isinstance(s, dict)}
     rows = []
-    for i in range(4):
-        name = form.get(f"sc.{i}.name", "").strip()
+    for i in _rows(form, "sc"):
+        cell = _cells(form, f"sc.{i}", "name", "description", "rate", "life", "industry")
+        name = cell["name"]
         if not name:
+            if any(cell.values()):
+                raise FormError(f"시나리오 {i + 1}: 이름을 넣으세요")
             continue
         before = existing.get(form.get(f"sc.{i}.orig", name)) or {}
         overrides: dict[str, Any] = copy.deepcopy(before.get("overrides") or {})

@@ -252,22 +252,20 @@ def test_form_errors_are_reported(client: TestClient, service: ProjectService) -
     r = client.post(
         f"/projects/{pid}/inputs/contribution", data={"csrf": token, "sheet.strength.0": "3"}
     )
-    assert r.status_code == 303
-    page = client.get(f"/projects/{pid}/inputs").text
-    assert "점수가 빠진 항목" in page
+    assert r.status_code == 422 and "점수가 빠진 항목" in r.text
     # 숫자가 아닌 값
     token = _csrf(client, f"/projects/{pid}/inputs")
-    client.post(
+    r = client.post(
         f"/projects/{pid}/inputs/tax", data={"csrf": token, "tax.method": "flat", "tax.rate": "abc"}
     )
-    assert "숫자가 아닙니다" in client.get(f"/projects/{pid}/inputs").text
+    assert "숫자가 아닙니다" in r.text
     # 중간에 빈 칸
     token = _csrf(client, f"/projects/{pid}/inputs")
-    client.post(
+    r = client.post(
         f"/projects/{pid}/inputs/revenue",
         data={"csrf": token, "revenue.method": "explicit", "revenue.values": ["1", "", "3"]},
     )
-    assert "빈 칸" in client.get(f"/projects/{pid}/inputs").text
+    assert "빈 칸" in r.text
     # 알 수 없는 섹션
     token = _csrf(client, f"/projects/{pid}/inputs")
     assert client.post(f"/projects/{pid}/inputs/nope", data={"csrf": token}).status_code == 404
