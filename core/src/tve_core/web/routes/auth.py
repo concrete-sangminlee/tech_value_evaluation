@@ -141,6 +141,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             qualification=service.qualification(user.username),
         )
 
+    ui.shows_form(r"^/account/qualification$", "/account", account_page)
+
     @app.post("/account/qualification")
     async def account_qualification(request: Request) -> Response:
         await check_csrf(request)

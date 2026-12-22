@@ -39,9 +39,9 @@ def test_report_toc_and_bulk_owners(service: ProjectService) -> None:  # noqa: F
     # 그대로 다시 보내면 아무것도 기록하지 않는다
     client.post(f"/projects/{pid}/report/owners", data={"csrf": token, f"owner.{first}": "choi"})
     assert len([e for e in service.audit.events if e.action == "report.assign"]) == 1
-    # 참여자가 아닌 사람을 고르면 거절된다 (화면으로 돌아가 오류를 알린다)
+    # 참여자가 아닌 사람을 고르면 거절된다 (고른 값을 다시 보이며 오류를 알린다)
     r = client.post(f"/projects/{pid}/report/owners", data={"csrf": token, f"owner.{first}": "lee"})
-    assert r.status_code == 303 and service.section_owners(u["kim"], pid) == {first: "choi"}
+    assert r.status_code == 400 and service.section_owners(u["kim"], pid) == {first: "choi"}
 
 
 def test_non_owner_sees_no_edit_forms(service: ProjectService) -> None:  # noqa: F811

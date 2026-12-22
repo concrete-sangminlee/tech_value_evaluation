@@ -177,7 +177,7 @@ def test_blank_cell_is_reported_not_saved_as_zero(
     assert r.status_code == 422 and message in html.unescape(r.text)
     assert service.input_draft(kim, pid)[0] == before
     # 방금 보낸 값이 화면에 그대로 실려 돌아온다
-    found = re.search(r"data-restore='([^']*)'", r.text)
+    found = re.search(r"data-fields='([^']*)'", r.text)
     assert found
     sent = json.loads(found[1])
     assert [cell, ""] in sent and not [k for k, _ in sent if k == "csrf"]

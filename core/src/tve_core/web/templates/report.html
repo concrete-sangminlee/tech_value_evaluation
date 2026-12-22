@@ -5,11 +5,15 @@
 {% set status_label = {'draft': '초안', 'reviewed': '검토됨', 'issued': '발행됨'} %}
 {% set severity_label = {'error': '오류', 'warning': '경고', 'info': '참고'} %}
 {% set origin_label = {'ai': 'AI 작성', 'finding': '분석 결과', 'evaluator': '평가자 작성', 'template': '정형 문구'} %}
-{% macro picker(selected) %}{% if evidence %}
+{% set listed = evidence | map(attribute='id') | list %}
+{% macro picker(selected) %}{% set gone = selected | reject('in', listed) | select('in', draft.evidence) | list %}{% if evidence or gone %}
 <fieldset class="picker"><legend>근거 (자료함·AI 분석에서 등록한 근거)</legend>
   <input type="hidden" name="evidence_shown" value="1">
   {% for e in evidence %}<label class="pick"><input type="checkbox" name="evidence" value="{{ e.id }}" {% if e.id in selected %}checked{% endif %}>
     <strong>{{ e.title or e.url or e.database or e.source_type.value }}</strong>{% if e.anchor %} · {{ e.anchor.locator }}{% endif %} · 신뢰도 {{ e.reliability.value }}
+    <span class="muted">{{ (e.quote or e.note or '')[:120] }}</span></label>{% endfor %}
+  {% for id in gone %}{% set e = draft.evidence[id] %}<label class="pick"><input type="checkbox" name="evidence" value="{{ id }}" checked>
+    <strong>{{ e.title or e.url or e.database or e.source_type.value }}</strong> · 자료함에서 지운 근거
     <span class="muted">{{ (e.quote or e.note or '')[:120] }}</span></label>{% endfor %}
 </fieldset>
 {% else %}<p class="muted">등록된 근거가 없습니다. 자료함에서 자료를 열어 구절을 근거로 등록하세요.</p>{% endif %}{% endmacro %}
@@ -65,7 +69,7 @@
     {% if editable and not x.clause and x.origin != 'template' %}
     <details><summary>수정</summary>
       <form method="post" action="/projects/{{ project.id }}/report/sentences/{{ x.id }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen([x.text, x.evidence_ids]) }}" autocomplete="off">
         <textarea name="text" rows="2">{{ x.text }}</textarea>
         {{ picker(x.evidence_ids) }}
         <button class="secondary">저장 (평가자 문장으로 전환)</button>
@@ -108,7 +112,7 @@
   <details><summary>담당 정하기 <span class="muted">지금 {{ owners | length }}개 섹션에 담당이 있습니다</span></summary>
   <p class="muted">담당을 정한 섹션은 담당자와 책임 평가자(작성자)만 고치고 승인합니다. 담당자의 할 일에 "담당 섹션 승인"이 나옵니다. 담당은 참여 평가자 중에서 고릅니다.</p>
   <form method="post" action="/projects/{{ project.id }}/report/owners">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(owners) }}" autocomplete="off">
     <table>
       <tr><th>섹션</th><th>담당 평가자</th></tr>
       {% for s in draft.sections %}

@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fastapi import Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ..auth import User
-from ..service import ProjectService
+from ..service import ProjectService, StateError
 from ..sso import OidcClient
 
 HERE = Path(__file__).parent
@@ -31,6 +34,50 @@ class LoginRequired(Exception):
 
 class AccountActionRequired(Exception):
     """비밀번호 변경·2단계 인증 등록을 먼저 해야 한다."""
+
+
+class EditConflict(StateError):
+    """화면을 연 뒤 다른 사람(또는 다른 탭)이 같은 내용을 바꿔 저장했다."""
+
+
+def seen_token(value: Any) -> str:
+    """화면에 보여 준 저장 값의 지문. 폼의 ``seen`` 칸에 실어 저장할 때 다시 비교한다."""
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def check_seen(form: Mapping[str, Any], current: Any) -> None:
+    """화면을 연 뒤 저장 값이 바뀌었으면 덮어쓰지 않고 알린다 (``seen`` 칸이 없으면 넘어간다)."""
+    seen = form.get("seen")
+    if seen and seen != seen_token(current):
+        raise EditConflict(
+            "이 화면을 연 뒤 저장된 내용이 바뀌었습니다 (다른 평가자나 다른 탭). 덮어쓰지 "
+            "않았습니다. 저장된 내용을 새 탭에서 확인한 뒤, 이대로 바꾸려면 다시 저장하세요"
+        )
+
+
+# 저장에 실패해도 화면으로 돌려보내지 않는 칸 (비밀번호·인증 코드·폼 관리용)
+NEVER_RETURNED = frozenset(
+    {"csrf", "seen", "password", "temporary", "current", "new", "confirm", "code"}
+)
+
+
+async def sent_fields(request: Request) -> list[list[str]]:
+    """실패한 요청이 보낸 [이름, 값] 목록 (파일과 비밀 칸은 뺀다)."""
+    kind = request.headers.get("content-type", "")
+    if not kind.startswith(("application/x-www-form-urlencoded", "multipart/form-data")):
+        return []
+    form = await request.form()
+    return [[k, v] for k, v in form.multi_items() if isinstance(v, str) and k not in NEVER_RETURNED]
+
+
+@dataclass(frozen=True)
+class FormView:
+    """저장에 실패했을 때 다시 보일 화면: 저장 주소 형식, 화면 주소, 화면을 그리는 함수."""
+
+    pattern: re.Pattern[str]
+    url: str
+    render: Callable[..., Awaitable[Response]]
 
 
 ACCOUNT_PATHS = ("/account", "/logout", "/static/", "/healthz")
@@ -191,3 +238,10 @@ class Ui:
     page: Callable[..., HTMLResponse]
     service: ProjectService
     user_of: Callable[[Request], User]
+    form_views: list[FormView] = field(default_factory=list)
+
+    def shows_form(
+        self, pattern: str, url: str, render: Callable[..., Awaitable[Response]]
+    ) -> None:
+        """``pattern`` 주소로 보낸 저장이 실패하면 ``render`` 화면에 보낸 값을 다시 채운다."""
+        self.form_views.append(FormView(re.compile(pattern), url, render))

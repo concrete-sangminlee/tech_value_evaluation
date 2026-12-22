@@ -38,7 +38,10 @@ from .common import (
     Ui,
     _escape,
     log,
+    seen_token,
+    sent_fields,
 )
+from .forms import FormError
 from .routes import admin, api, auth, documents, inputs, pilot, projects, report
 
 
@@ -118,6 +121,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         FINDING_TOPICS=FINDING_TOPICS,
         AGENT_LABELS=AGENT_LABELS,
         PURPOSES=PURPOSES,
+        seen=seen_token,
     )
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
@@ -172,7 +176,13 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             name,
-            {"user": user, "csrf": csrf_token(request), "messages": messages, **context},
+            {
+                "user": user,
+                "csrf": csrf_token(request),
+                "messages": messages,
+                "failed": getattr(request.state, "failed", None),
+                **context,
+            },
         )
 
     def back(pid: str, anchor: str = "") -> RedirectResponse:
@@ -225,11 +235,40 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
             status_code=status,
         )
 
+    async def _show_again(request: Request, message: str, status: int) -> Response | None:
+        """저장에 실패한 화면을 보낸 값과 함께 다시 그린다 (static/forms.js가 채운다).
+
+        값은 이 응답에만 싣고 세션이나 서버에 남기지 않는다. 그릴 수 없으면 None.
+        """
+        fields = await sent_fields(request)
+        path = request.url.path
+        found = next(((v, m) for v in ui.form_views if (m := v.pattern.match(path))), None)
+        if not fields or found is None:
+            return None
+        view, match = found
+        request.state.failed = {
+            "action": path,
+            "url": view.url.format(*match.groups()),
+            "message": message,
+            "fields": fields,
+        }
+        try:
+            response = await view.render(request, *match.groups())
+        except (ValueError, NotFoundError, StateError, AuthorizationError):
+            return None  # 볼 수 없는 화면이면 전처럼 이전 화면으로 돌려보낸다
+        except (LoginRequired, AccountActionRequired):
+            return None
+        response.status_code = status
+        return response
+
     async def _handled(request: Request, exc: Exception, status: int) -> Response:
         if wants_json(request) or request.method == "GET":
             if wants_json(request):
                 return JSONResponse({"error": str(exc)}, status_code=status)
             return error_page(status, str(exc))
+        again = await _show_again(request, str(exc), status)
+        if again is not None:
+            return again
         flash(request, str(exc), "error")
         return RedirectResponse(_back(request), status_code=303)
 
@@ -257,6 +296,9 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         if wants_json(request):
             return JSONResponse({"error": message}, status_code=422)
         if request.method != "GET":
+            again = await _show_again(request, message, 422)
+            if again is not None:
+                return again
             flash(request, message, "error")
             return RedirectResponse(_back(request), status_code=303)
         return error_page(422, message)
@@ -274,6 +316,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
         (GraphOrderError, 409),
         (GraphLockedError, 409),
         (ValueError, 400),
+        (FormError, 422),
     ]:
         app.add_exception_handler(exc_type, handler_for(status))
 

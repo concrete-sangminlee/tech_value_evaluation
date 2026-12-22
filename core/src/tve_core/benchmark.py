@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -213,16 +214,8 @@ def parse_form(fields: dict[str, str]) -> dict[str, float]:
         if not raw:
             continue
         try:
-            value = float(raw.removesuffix("%"))
-        except ValueError:
+            value = Decimal(raw.removesuffix("%"))
+        except ArithmeticError:
             raise ValueError(f"{item.label}: 숫자를 적으세요 ({raw})") from None
-        out[item.key] = value / 100 if item.kind == "rate" else value
+        out[item.key] = float(value / 100 if item.kind == "rate" else value)
     return out
-
-
-def form_value(item: Item, value: float | None) -> str:
-    """저장 값을 화면 입력 칸 값으로 (비율은 %)."""
-    if value is None:
-        return ""
-    shown = value * 100 if item.kind == "rate" else value
-    return f"{shown:.6g}"

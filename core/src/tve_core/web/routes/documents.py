@@ -35,6 +35,12 @@ def register(app: FastAPI, ui: Ui) -> None:
             },
         )
 
+    ui.shows_form(
+        r"^/projects/([^/]+)/documents/([^/]+)/evidence$",
+        "/projects/{0}/documents/{1}",
+        document_page,
+    )
+
     @app.post("/projects/{pid}/documents/{doc_id}/evidence")
     async def add_document_evidence(request: Request, pid: str, doc_id: str) -> Response:
         await check_csrf(request)

@@ -235,6 +235,44 @@ def _number(raw: str, label: str, *, percent: bool = False) -> float:
     return float(value / 100 if percent else value)
 
 
+def section_state(
+    section: Section, draft: Mapping[str, Any], notes: Mapping[str, Any]
+) -> dict[str, Any]:
+    """섹션이 보여 주는 저장 값. 화면을 연 뒤 다른 사람이 바꿨는지 비교하는 데 쓴다."""
+    paths = [f.path for f in section.fields]
+    paths += [path for sheet in section.sheets for path, _, _ in sheet.paths]
+    paths += [SPECIAL_PATHS[s] for s in section.special]
+    state = {p: get_path(draft, p) for p in paths}
+    return {"input": state, "notes": {s.id: notes.get(s.id) for s in section.sheets}}
+
+
+def _strings(node: Any) -> list[str]:
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, Mapping):
+        return [s for v in node.values() for s in _strings(v)]
+    return [s for v in node for s in _strings(v)] if isinstance(node, list) else []
+
+
+def _one_line(text: str) -> str:
+    return text.replace("\r", "").replace("\n", "").strip()
+
+
+def _keep_line_breaks(stored: Any, draft: dict[str, Any]) -> dict[str, Any]:
+    """한 줄 칸은 브라우저가 줄바꿈을 지우고 보낸다. 글자가 그대로면 저장된 글을 유지한다."""
+    originals = {_one_line(s): s for s in _strings(stored) if "\n" in s}
+
+    def fix(node: Any) -> Any:
+        if isinstance(node, str):
+            return originals.get(_one_line(node), node)
+        if isinstance(node, dict):
+            return {k: fix(v) for k, v in node.items()}
+        return [fix(v) for v in node] if isinstance(node, list) else node
+
+    fixed: dict[str, Any] = fix(draft) if originals else draft
+    return fixed
+
+
 def apply_section(
     section: Section,
     draft: dict[str, Any],
@@ -243,6 +281,7 @@ def apply_section(
     getlist: Callable[[str], list[str]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """섹션 폼 값을 입력 초안·근거 메모에 반영한 새 사본을 돌려준다. 형식 오류는 FormError."""
+    stored = draft
     shown = copy.deepcopy(draft)  # 화면을 그릴 때의 상태: 보이지 않던 칸은 건드리지 않는다
     draft = copy.deepcopy(draft)
     notes = copy.deepcopy(notes)
@@ -267,7 +306,7 @@ def apply_section(
     for special in section.special:
         SPECIALS[special](draft, form)
     _post_process(section, draft)
-    return draft, notes
+    return _keep_line_breaks(stored, draft), notes
 
 
 # 목적이 기술이전이 아닌 평가에서 로열티공제법을 켤 때의 초안 (IP 담보: 모델 Ⅱ)
@@ -760,6 +799,19 @@ SPECIALS: dict[str, Callable[[dict[str, Any], Mapping[str, str]], None]] = {
     "comparables": _comparables,
     "external": _external,
     "scenarios": _scenarios,
+}
+
+
+# 표마다 읽고 쓰는 저장 경로 (section_state)
+SPECIAL_PATHS = {
+    "rnpv_rows": "rnpv",
+    "cost_rows": "cost",
+    "market_rows": "market",
+    "peer_rows": "operating.peers",
+    "composition": "contribution.tech_share_table",
+    "comparables": "royalty.base_rate.comparables",
+    "external": "conclusion",
+    "scenarios": "scenarios",
 }
 
 

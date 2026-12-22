@@ -365,7 +365,7 @@ def test_pilot_screens(service: ProjectService) -> None:  # noqa: F811
     r = client.post(
         f"/projects/{pid}/time", data={"csrf": token, "day": today, "kind": "x", "hours": "1"}
     )
-    assert r.status_code == 303 and "작업 종류" in client.get(f"/projects/{pid}").text
+    assert r.status_code == 400 and "작업 종류" in r.text
     assert "이 문장 지우기" in client.get(f"/projects/{pid}/report").text
     r = client.post(f"/projects/{pid}/report/sentences/ai0/remove", data={"csrf": token})
     assert r.status_code == 303

@@ -8,8 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tve_core.auth import AuthorizationError
-from tve_core.benchmark import CASH_FLOW_HINT, Benchmark, form_value, parse_form
-from tve_core.benchmark import ITEM_BY_KEY as ITEMS
+from tve_core.benchmark import CASH_FLOW_HINT, Benchmark, parse_form
 from tve_core.pilot import to_csv
 from tve_core.quality import all_ok
 from tve_core.service import ProjectService
@@ -36,7 +35,6 @@ def _exact(svc: ProjectService, user: object, pid: str) -> dict[str, float]:
 def test_parse_form_and_validation() -> None:
     values = parse_form({"tech_value": "1,234.5", "discount_rate": "12.5%", "economic_life": ""})
     assert values == {"tech_value": 1234.5, "discount_rate": 0.125}
-    assert form_value(ITEMS["discount_rate"], 0.125) == "12.5"
     with pytest.raises(ValueError, match="할인율: 숫자"):
         parse_form({"discount_rate": "약 12"})
     with pytest.raises(ValueError, match="0~100%"):
@@ -159,8 +157,8 @@ def test_benchmark_and_worklist_screens(service: ProjectService) -> None:  # noq
     page = client.get(f"/projects/{pid}").text
     assert "적은 항목이 모두 허용 오차 안에" in page and "2025-001" in page
     bad = {**form, "discount_rate": "abc"}
-    client.post(f"/projects/{pid}/benchmark", data=bad)
-    assert "할인율: 숫자" in client.get(f"/projects/{pid}").text
+    r = client.post(f"/projects/{pid}/benchmark", data=bad)
+    assert r.status_code == 400 and "할인율: 숫자" in r.text
     assert client.post(f"/projects/{pid}/benchmark/clear", data={"csrf": token}).status_code == 303
 
     _login(client, "lee")

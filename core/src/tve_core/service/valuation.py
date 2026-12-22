@@ -100,8 +100,9 @@ class ValuationLayer(JobsLayer):
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
             data = jsonable(data)
-            row.input_draft = data
-            self._unconfirm(s, row, user, "입력 수정")
+            if data != row.input_draft:
+                row.input_draft = data
+                self._unconfirm(s, row, user, "입력 수정")
         _, errors = validation_errors(data)
         self.audit.append(user.actor, "input.update", pid, {"valid": not errors})
         return errors

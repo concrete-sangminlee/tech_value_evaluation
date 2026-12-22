@@ -3,7 +3,7 @@
 <h1>평가기관 정보</h1>
 <section class="card w-640">
   <form method="post" action="/admin/institution">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(institution.model_dump()) }}" autocomplete="off">
     <p><label>기관명<input type="text" name="name" value="{{ institution.name }}" required></label></p>
     <p><label>기술평가기관장 성명 (보고서 서명란)<input type="text" name="head" maxlength="128" value="{{ institution.head }}"></label></p>
     <p>평가 자격 (해당하는 것 모두):</p>
@@ -50,7 +50,7 @@
   <h2>평가 기본사항 기본 문구</h2>
   <p class="muted">새로 만드는 평가가 이 문구로 시작합니다 (평가자가 프로젝트에서 고칠 수 있습니다). 이미 만든 평가는 바뀌지 않습니다. 칸을 비우면 아래 회색 글씨의 내장 문구를 씁니다.</p>
   <form method="post" action="/admin/institution/defaults">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(defaults.model_dump()) }}" autocomplete="off">
     <p><label>가치 기준<textarea name="value_basis" rows="2" maxlength="2000" placeholder="{{ builtin.value_basis }}">{{ defaults.value_basis }}</textarea></label></p>
     <p><label>적용 법규·기준 (일반)<textarea name="standards" rows="2" maxlength="2000" placeholder="{{ builtin.standards }}">{{ defaults.standards }}</textarea></label></p>
     <p><label>적용 법규·기준 (현물출자)<textarea name="standards_in_kind" rows="2" maxlength="2000" placeholder="{{ builtin_in_kind }}">{{ defaults.standards_in_kind }}</textarea></label></p>
@@ -78,10 +78,10 @@
   <p>현재 점검표: <strong>{{ checklist.title }}</strong> · 항목 {{ checklist.items | length }}개</p>
   <p class="muted">검토자가 검토를 통과시킬 때 채우는 점검표입니다. 실무가이드 p.42에 따라 기관 자체 점검표로 바꿀 수 있습니다. 지난 검토 기록은 당시 점검표로 남습니다.</p>
   <form method="post" action="/admin/institution/checklist">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <p><label>점검표 이름<input type="text" name="name" maxlength="100" required value="{{ checklist_form.name }}"></label></p>
-    <p><label>판 (예: 2026-1)<input type="text" name="version" maxlength="40" value="{{ checklist_form.version }}"></label></p>
-    <p><label>점검 항목<textarea class="mono" name="text" rows="18" required>{{ checklist_form.text }}</textarea></label></p>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(checklist.model_dump()) }}" autocomplete="off">
+    <p><label>점검표 이름<input type="text" name="name" maxlength="100" required value="{{ checklist.name }}"></label></p>
+    <p><label>판 (예: 2026-1)<input type="text" name="version" maxlength="40" value="{{ checklist.version }}"></label></p>
+    <p><label>점검 항목<textarea class="mono" name="text" rows="18" required>{{ checklist.to_text() }}</textarea></label></p>
     <p class="muted">'# 구분' 줄 아래에 'ID: 점검 내용'을 한 줄에 하나씩 적습니다. ID는 영문·숫자·_·-로 16자 이하입니다. 줄 끝에 [자동:이름]을 붙이면 그 항목 옆에 자동 점검 참고를 보여 줍니다. 이름: {{ hint_names | join(', ') }}.</p>
     <button>점검표 등록</button>
   </form>

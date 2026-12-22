@@ -432,7 +432,7 @@ def test_security_headers_health_lockout_and_delete(service: ProjectService) -> 
     resp = client.post(
         f"/projects/{pid}/delete", data={"csrf": _csrf(client, "/"), "reason": "의뢰기업 삭제 요청"}
     )
-    assert resp.status_code == 303 and service.list_projects(admin)  # 확인 입력 없음 → 거부
+    assert resp.status_code == 400 and service.list_projects(admin)  # 확인 입력 없음 → 거부
     resp = client.post(
         f"/projects/{pid}/delete",
         data={"csrf": _csrf(client, "/"), "reason": "의뢰기업 삭제 요청", "confirm": pid},

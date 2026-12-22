@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 from pathlib import Path
 
 import docx
@@ -114,6 +116,12 @@ def test_revision_after_issue(svc: ProjectService) -> None:
         f"/projects/{pid}/revision",
         data={"csrf": _csrf(client, f"/projects/{pid}"), "reason": "재평가"},
     )
-    # 같은 판에서 두 번째 개정판은 만들 수 없다: 원래 화면으로 돌아가 이유를 보여 준다
-    assert r.status_code == 303 and r.headers["location"] == f"/projects/{pid}"
+    # 같은 판에서 두 번째 개정판은 만들 수 없다: 원래 화면에 이유와 적은 사유를 보여 준다
+    assert (
+        r.status_code == 409
+        and "재평가"
+        in json.loads(
+            re.search(r"data-fields='([^']*)'", r.text)[1]  # type: ignore[index]
+        )[0]
+    )
     assert len([p for p in svc.list_projects(kim) if p.revision_of == pid]) == 1

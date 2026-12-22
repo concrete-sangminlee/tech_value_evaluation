@@ -11,7 +11,6 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...auth import Role
 from ...benchmark import ITEMS as BENCHMARK_ITEMS
-from ...benchmark import form_value
 from ...benchmark import parse_form as parse_benchmark
 from ...pilot import KST
 from ...reports.placeholders import external_outcomes
@@ -19,8 +18,13 @@ from ...service import PURPOSES
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
 from ...worklist import HINTS as TODO_HINTS
-from ..common import EMPTY_FORM, Ui
+from .. import forms
+from ..common import EMPTY_FORM, Ui, check_seen
 from ..quality_view import quality_hints
+
+
+def _yaml(draft: dict[str, Any]) -> str:
+    return yaml.safe_dump(draft, allow_unicode=True, sort_keys=False)
 
 
 def register(app: FastAPI, ui: Ui) -> None:
@@ -84,7 +88,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             proposals=service.proposals(user, pid),
             findings=service.findings(user, pid),
             evidence=service.evidence(user, pid),
-            input_yaml=yaml.safe_dump(draft, allow_unicode=True, sort_keys=False),
+            input_yaml=_yaml(draft),
             input_errors=errors,
             valuation=latest[2] if latest else None,
             external_outcomes=external_outcomes(latest[2]) if latest else [],
@@ -101,7 +105,11 @@ def register(app: FastAPI, ui: Ui) -> None:
             benchmark=bench,
             comparison=service.benchmark_comparison(user, pid),
             benchmark_items=BENCHMARK_ITEMS,
-            benchmark_form={i.key: form_value(i, bench.values.get(i.key)) for i in BENCHMARK_ITEMS}
+            benchmark_form={
+                i.key: forms.num(bench.values[i.key], i.kind == "rate")
+                for i in BENCHMARK_ITEMS
+                if i.key in bench.values
+            }
             if bench
             else {},
             time_kinds=TIME_KINDS,
@@ -121,6 +129,13 @@ def register(app: FastAPI, ui: Ui) -> None:
                 similar,
             ),
         )
+
+    ui.shows_form(r"^/projects$", "/", home)
+    ui.shows_form(
+        r"^/projects/([^/]+)/(?!inputs/|report/|documents/[^/]+/evidence$)",
+        "/projects/{0}",
+        project_page,
+    )
 
     @app.post("/projects/{pid}/time")
     async def add_time(request: Request, pid: str) -> Response:
@@ -170,6 +185,8 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         form = await request.form()
         fields = {k: str(v) for k, v in form.items() if isinstance(v, str)}
+        bench = service.benchmark(user_of(request), pid)
+        check_seen(form, bench.model_dump() if bench else None)
         issued = fields.get("issued_on", "").strip()
         try:
             issued_on = date.fromisoformat(issued) if issued else None
@@ -200,6 +217,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         fields = ("client", "client_request", "scope", "value_basis", "method_rationale")
         data: dict[str, Any] = {k: str(form.get(k) or "") for k in (*fields, "standards")}
         data["limitations"] = str(form.get("limitations") or "").splitlines()
+        check_seen(form, service.engagement(user_of(request), pid).model_dump())
         service.save_engagement(user_of(request), pid, data)
         flash(request, "평가 기본사항을 저장했습니다")
         return back(pid, "#engagement")
@@ -219,6 +237,7 @@ def register(app: FastAPI, ui: Ui) -> None:
     @app.post("/projects/{pid}/terms")
     async def terms(request: Request, pid: str, terms: str = EMPTY_FORM) -> Response:
         await check_csrf(request)
+        check_seen(await request.form(), service.terms(user_of(request), pid))
         service.set_terms(
             user_of(request), pid, [t.strip() for t in terms.splitlines() if t.strip()]
         )
@@ -256,6 +275,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             raise ValueError(f"YAML 형식 오류: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError("입력은 YAML 매핑이어야 합니다")
+        check_seen(await request.form(), _yaml(service.input_draft(user_of(request), pid)[0]))
         errors = service.set_input(user_of(request), pid, data)
         flash(
             request,

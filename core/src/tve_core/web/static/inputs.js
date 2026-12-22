@@ -37,57 +37,6 @@
     });
   }
 
-  // 저장에 실패하면 서버가 방금 보낸 값을 data-restore([이름, 값] 목록)에 실어 돌려준다.
-  function restore(form) {
-    var sent = {};
-    JSON.parse(form.getAttribute("data-restore")).forEach(function (pair) {
-      (sent[pair[0]] = sent[pair[0]] || []).push(pair[1]);
-    });
-    var seen = {};
-    Array.prototype.forEach.call(form.elements, function (el) {
-      if (!el.name || el.name === "csrf") return;
-      var values = Object.prototype.hasOwnProperty.call(sent, el.name) ? sent[el.name] : [];
-      if (el.type === "checkbox") el.checked = values.length > 0;
-      else if (el.type === "radio") el.checked = values.indexOf(el.value) >= 0;
-      else {
-        var n = seen[el.name] || 0;
-        seen[el.name] = n + 1;
-        if (n < values.length) el.value = values[n];
-      }
-    });
-  }
-
-  // 섹션마다 따로 저장하므로, 다른 섹션에 저장하지 않은 값이 있으면 사라지기 전에 묻는다.
-  var changed = [];
-  var leaving = false;
-  function markChanged(form) {
-    if (changed.indexOf(form) < 0) changed.push(form);
-  }
-
-  document.querySelectorAll("form[data-title]").forEach(function (form) {
-    if (form.hasAttribute("data-restore")) {
-      restore(form);
-      markChanged(form);
-      form.closest("section").scrollIntoView();
-    }
-    form.addEventListener("input", function () { markChanged(form); });
-    form.addEventListener("change", function () { markChanged(form); });
-    form.addEventListener("submit", function (event) {
-      var others = changed.filter(function (f) { return f !== form; });
-      var names = others.map(function (f) { return f.getAttribute("data-title"); }).join(", ");
-      if (others.length && !window.confirm(
-        "저장하지 않은 섹션이 있습니다: " + names + "\n계속하면 그 섹션에 넣은 값은 사라집니다. 계속할까요?"
-      )) {
-        event.preventDefault();
-        return;
-      }
-      leaving = true;
-    });
-  });
-  window.addEventListener("beforeunload", function (event) {
-    if (changed.length && !leaving) event.preventDefault();
-  });
-
   document.querySelectorAll("form").forEach(function (form) {
     if (!form.querySelector("[data-show]")) return;
     form.addEventListener("change", function () { update(form); });
