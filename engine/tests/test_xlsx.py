@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openpyxl import load_workbook
@@ -548,3 +549,63 @@ def test_xlsx_single_method_has_no_undecided_conclusion_row(tmp_path: Path) -> N
     path = export_xlsx(evaluate_full(load_input(EXAMPLE)), tmp_path / "one.xlsx")
     labels = [c.value for c in load_workbook(path)[SUMMARY]["A"] if c.value]
     assert not any(str(x).startswith("최종 평가액 (결론 방식 미정") for x in labels)
+
+
+_STAGES = [
+    {"name": "임상2상", "years": 2, "success_rate": 0.3},
+    {"name": "NDA", "years": 1, "success_rate": 0.9},
+]
+
+
+def _phase_u_input(conclusion: dict[str, Any], **extra: Any) -> ValuationInput:
+    from tve_engine.io import read_document
+
+    data = read_document(ENGINE_DIR / "examples" / "in_kind_example.yaml")
+    model2 = read_document(ENGINE_DIR / "tests/golden/g7_royalty_model2_guide_example.yaml")
+    data["royalty"] = model2["input"]["royalty"]
+    data["rnpv"] = {"variant": "general", "stages": _STAGES, **extra}
+    data["conclusion"] = {"rationale": "검토", **conclusion}
+    return ValuationInput.model_validate(data)
+
+
+_EXTERNAL = [{"method": "경매사례법", "value": 200.0, "weight": 1, "rationale": "감정평가서"}]
+
+
+@pytest.mark.parametrize(
+    "conclusion",
+    [
+        {"method": "manual", "value": 180, "external": _EXTERNAL},
+        {"method": "selected", "selected": "경매사례법", "external": _EXTERNAL},
+        {"method": "weighted", "weights": {"rNPV": 1, "로열티공제법": 2}, "external": _EXTERNAL},
+    ],
+    ids=["manual", "external-selected", "weighted"],
+)
+def test_xlsx_model2_rnpv_external_recalculate(conclusion: dict[str, Any], tmp_path: Path) -> None:
+    """모델 Ⅱ·rNPV·외부 방법: 값이 재계산되고, 외부 방법 금액이 요약 시트에 보인다 (Phase U)."""
+    from tve_engine.xlsx import IN_KIND, SUMMARY
+
+    evaluation = evaluate_full(_phase_u_input(conclusion))
+    r = evaluation.result
+    path = export_xlsx(evaluation, tmp_path / "u.xlsx")
+    ws = load_workbook(path)[SUMMARY]
+    row = {ws.cell(i, 1).value: i for i in range(1, ws.max_row + 1)}
+    xl = ExcelCompiler(filename=str(path))
+
+    def value(label: str) -> float:
+        return float(xl.evaluate(f"{SUMMARY}!B{row[label]}"))
+
+    assert r.royalty is not None and r.rnpv is not None
+    assert _close(value("기술가치 — 로열티공제법 (엑셀 재계산)"), r.royalty.value)
+    assert _close(value("기술가치 — rNPV (엑셀 재계산)"), r.rnpv.value)
+    final = "최종 평가액 (복수 방법 결론, 엑셀 재계산)"
+    assert _close(value(final), r.concluded_value)
+    assert _close(xl.evaluate(f"{IN_KIND}!B4"), r.concluded_value)
+
+    external = row["기술가치 — 경매사례법 (외부 입력값)"]
+    assert ws.cell(external, 2).value == 200.0
+    if conclusion["method"] != "manual":  # 외부 금액을 고치면 결론과 현물출자 평가액이 따라 바뀐다
+        weight = next(o.weight for o in r.conclusion.outcomes if o.method == "경매사례법")  # type: ignore[union-attr]
+        xl.set_value(f"{SUMMARY}!B{external}", 300.0)
+        expected = r.concluded_value + 100 * (weight or 0)
+        assert _close(value(final), expected)
+        assert _close(xl.evaluate(f"{IN_KIND}!B4"), expected)

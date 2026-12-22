@@ -22,7 +22,7 @@
     {% if preview.royalty %}<tr><td>로열티공제법</td><td class="num">{{ '{:,.1f}'.format(preview.royalty.value) }}</td></tr>
     <tr><td>최종 로열티율</td><td class="num">{{ '{:.2%}'.format(preview.royalty.final_rate) }}</td></tr>{% endif %}
     {% if preview.rnpv %}<tr><td>rNPV</td><td class="num">{{ '{:,.1f}'.format(preview.rnpv.value) }}</td></tr>{% endif %}
-    {% if preview.cost %}<tr><td>원가접근법 (참고)</td><td class="num">{{ '{:,.1f}'.format(preview.cost.value) }}</td></tr>{% endif %}
+    {% if preview.cost %}<tr><td>원가접근법</td><td class="num">{{ '{:,.1f}'.format(preview.cost.value) }}</td></tr>{% endif %}
     {% if preview.market %}<tr><td>시장접근법</td><td class="num">{{ '{:,.1f}'.format(preview.market.value) }}</td></tr>{% endif %}
     {% if preview.conclusion %}<tr><td><strong>최종 평가액</strong></td><td class="num"><strong>{{ '{:,.1f}'.format(preview.conclusion.value) }}</strong></td></tr>{% endif %}
     <tr><td>경제적 수명</td><td class="num">{{ '{:.2f}'.format(preview.economic_life.years) }}년</td></tr>
@@ -230,14 +230,15 @@
     {% set c = draft.conclusion or {} %}{% set w = c.weights or {} %}{% set ext = c.external or [] %}
     <h3>방법별 가중치 (가중평균 방식일 때)와 엔진 밖 방법</h3>
     <table>
-      <tr><th>방법</th><th>결과 (엔진 밖 방법만)</th><th>가중치</th></tr>
+      <tr><th>방법</th><th>결과 (엔진 밖 방법만)</th><th>가중치</th><th>산정 근거 (엔진 밖 방법만)</th></tr>
       {% for name, block in f.ENGINE_METHODS if block is none or draft[block] is mapping %}
-      <tr><td>{{ name }}</td><td class="muted">엔진 계산</td><td><input class="w" type="text" name="w.{{ name }}" value="{{ '%g' % w[name] if name in w else '' }}" aria-label="{{ name }} 가중치"></td></tr>
+      <tr><td>{{ name }}</td><td class="muted">엔진 계산</td><td><input class="w" type="text" name="w.{{ name }}" value="{{ '%g' % w[name] if name in w else '' }}" aria-label="{{ name }} 가중치"></td><td></td></tr>
       {% endfor %}
       {% for i in range([ext|length, 3]|max) %}{% set r = ext[i] if i < ext|length else None %}
       <tr><td><input type="text" name="ext.{{ i }}.method" value="{{ r.method if r else '' }}" placeholder="예: 거래사례비교법" aria-label="외부 방법 {{ i + 1 }}"></td>
         <td><input class="w" type="text" name="ext.{{ i }}.value" value="{{ '%g' % r.value if r else '' }}" aria-label="외부 방법 {{ i + 1 }} 결과"></td>
-        <td><input class="w" type="text" name="ext.{{ i }}.weight" value="{{ '%g' % w[r.method] if r and r.method in w else '' }}" aria-label="외부 방법 {{ i + 1 }} 가중치"></td></tr>
+        <td><input class="w" type="text" name="ext.{{ i }}.weight" value="{{ '%g' % w[r.method] if r and r.method in w else '' }}" aria-label="외부 방법 {{ i + 1 }} 가중치"></td>
+        <td><input type="text" name="ext.{{ i }}.rationale" value="{{ r.rationale or '' if r else '' }}" placeholder="예: 외부 감정평가서 (2026-10)" aria-label="외부 방법 {{ i + 1 }} 산정 근거"></td></tr>
       {% endfor %}
     </table>
     {% endif %}

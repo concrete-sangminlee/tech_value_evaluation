@@ -191,8 +191,11 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         )
         for w in conclusion_warnings(conclusion):
             rec.warn(w)
+        for ext in inp.conclusion.external:
+            if not (ext.rationale or "").strip():
+                rec.warn(f"외부 방법 '{ext.method}'의 산정 근거를 적으세요")
     elif any(m is not None for m in (royalty, rnpv, cost, market)):
-        rec.warn("복수 평가방법을 썼다면 결론 방식(conclusion)을 정하세요")
+        rec.warn("복수 평가방법을 썼다면 결론 방식을 정하세요")
 
     _require_finite(
         {

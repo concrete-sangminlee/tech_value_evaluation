@@ -505,6 +505,10 @@ def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock
         [o.method, money(o.value), pct(o.weight) if o.weight is not None else ""]
         for o in c.outcomes
     ]
+    external = inp.conclusion.external if inp.conclusion is not None else []
+    basis = "".join(
+        f" / {m.method} 산정 근거: {why}" for m in external if (why := (m.rationale or "").strip())
+    )
     rows.append([f"최종 평가액 ({labels[c.method]})", money(c.value), ""])
     rows.append(["범위", f"{money(c.low)} ~ {money(c.high)}", ""])
     return TableBlock(
@@ -513,7 +517,7 @@ def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock
         columns=["평가방법", "기술가치", "가중치"],
         rows=rows,
         source="engine",
-        note=f"결론 근거: {c.rationale}",
+        note=f"결론 근거: {c.rationale}{basis}",
     )
 
 
