@@ -27,6 +27,10 @@ class TextPart(BaseModel):
     data_class: DataClass = DataClass.C3
 
 
+# 모델이 보낸 도구 인자를 JSON 객체로 읽지 못했을 때, 받은 원문을 담는 인자 이름
+INVALID_JSON = "_invalid_json"
+
+
 class ToolCall(BaseModel):
     type: Literal["tool_call"] = "tool_call"
     id: str

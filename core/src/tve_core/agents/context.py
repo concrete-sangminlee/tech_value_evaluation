@@ -41,6 +41,10 @@ class AgentContext:
     findings: list[Finding] = field(default_factory=list)
     evidence: dict[str, Evidence] = field(default_factory=dict)
     current_agent: str = "agent"
+    # 평가 조건 설명 (기준일·목적·금액 단위 등). 에이전트의 첫 메시지 맨 앞에 붙는다
+    project_facts: str = ""
+    # 프로젝트 금액 단위 (원·천원·백만원·억원). 금액 제안은 이 단위로 환산해 저장한다
+    currency_unit: str | None = None
     # 웹 문서 ID → (URL, 조회 시각, 신뢰도, 제목)
     web_pages: dict[str, tuple[str, datetime, Reliability, str]] = field(default_factory=dict)
     _ids: Any = field(default_factory=lambda: count(1))
@@ -56,6 +60,8 @@ class AgentContext:
         audit: AuditSink | None = None,
         transport: Any | None = None,
         connectors: dict[str, Any] | None = None,
+        project_facts: str = "",
+        currency_unit: str | None = None,
     ) -> AgentContext:
         docs = {d.id: d for d in documents}
         sink: AuditSink = audit or AuditLog()
@@ -75,6 +81,8 @@ class AgentContext:
             egress=egress,
             audit=sink,
             connectors=dict(connectors or {}),
+            project_facts=project_facts,
+            currency_unit=currency_unit,
         )
 
     def new_id(self, prefix: str) -> str:

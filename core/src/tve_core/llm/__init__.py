@@ -16,6 +16,7 @@ from .gateway import (
     GatewayConfig,
     PolicyViolationError,
     RoutingConfig,
+    audited_tokens,
 )
 from .types import (
     LlmRequest,
@@ -52,4 +53,5 @@ __all__ = [
     "ToolResult",
     "ToolSpec",
     "Usage",
+    "audited_tokens",
 ]

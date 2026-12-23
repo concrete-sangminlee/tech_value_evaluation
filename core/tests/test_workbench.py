@@ -59,6 +59,7 @@ def _fake_gateway() -> tuple[Gateway, FakeBackend]:
                             {
                                 "key": key,
                                 "value": s["value"],
+                                "unit": s.get("unit"),
                                 "rationale": s["formula"],
                                 "citations": s["citations"],
                                 "confidence": "high",

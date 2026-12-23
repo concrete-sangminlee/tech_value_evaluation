@@ -14,7 +14,7 @@ import hashlib
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-from ..audit import AuditLog, AuditSink, canonical_json
+from ..audit import AuditEvent, AuditLog, AuditSink, canonical_json
 from ..security import DataClass
 from .backends import Backend, BackendConfig, BackendUnavailableError, build_backend
 from .types import LlmRequest, LlmResponse, Tier
@@ -95,9 +95,35 @@ class CallRecord(BaseModel):
     latency_ms: int
 
 
+# 프로젝트 ID → 단계별로 이미 쓴 토큰
+UsedTokens = Callable[[str], Mapping[str, int]]
+
+
+def audited_tokens(query: Callable[[str], Iterable[AuditEvent]]) -> UsedTokens:
+    """감사 기록의 llm.call을 단계별로 더한다. ``query``는 프로젝트의 감사 기록을 돌려준다."""
+
+    def used(project_id: str) -> dict[str, int]:
+        steps: dict[str, int] = defaultdict(int)
+        for event in query(project_id):
+            if event.action == "llm.call":
+                steps[str(event.data.get("step") or "-")] += int(
+                    event.data.get("input_tokens") or 0
+                ) + int(event.data.get("output_tokens") or 0)
+        return steps
+
+    return used
+
+
 class BudgetTracker:
-    def __init__(self, config: BudgetConfig) -> None:
+    """프로젝트·단계별 토큰 예산.
+
+    이 프로세스가 쓴 양만 세면 재시작하거나 웹과 워커가 나뉠 때 한도를 넘긴다. ``used_tokens``가
+    있으면 확인할 때마다 저장된 사용량을 읽어, 이 프로세스가 센 값과 비교해 큰 쪽을 쓴다.
+    """
+
+    def __init__(self, config: BudgetConfig, used_tokens: UsedTokens | None = None) -> None:
         self.config = config
+        self.used_tokens = used_tokens
         self.project_used: dict[str, int] = defaultdict(int)
         self.step_used: dict[tuple[str, str], int] = defaultdict(int)
 
@@ -105,17 +131,23 @@ class BudgetTracker:
         project = request.project_id or "-"
         step = request.step or "-"
         limit = self.config.project_tokens
-        if limit is not None and self.project_used[project] + estimate > limit:
-            raise BudgetExceededError(
-                f"프로젝트 토큰 예산 초과: 사용 {self.project_used[project]:,} + 예상 {estimate:,}"
-                f" > 한도 {limit:,}"
-            )
         step_limit = self.config.step_tokens.get(step)
-        used = self.step_used[(project, step)]
+        stored: Mapping[str, int] = {}
+        limited = limit is not None or step_limit is not None
+        if self.used_tokens is not None and request.project_id and limited:
+            stored = self.used_tokens(request.project_id)
+        project_used = max(self.project_used[project], sum(stored.values()))
+        if limit is not None and project_used + estimate > limit:
+            raise BudgetExceededError(
+                f"프로젝트 토큰 예산 초과: 사용 {project_used:,} + 예상 {estimate:,}"
+                f" > 한도 {limit:,}. 더 쓰려면 관리자에게 LLM 설정의 한도를 올려 달라고 요청하세요"
+            )
+        used = max(self.step_used[(project, step)], stored.get(step, 0))
         if step_limit is not None and used + estimate > step_limit:
             raise BudgetExceededError(
                 f"'{step}' 단계 토큰 예산 초과: 사용 {used:,} + 예상 {estimate:,}"
-                f" > 한도 {step_limit:,}"
+                f" > 한도 {step_limit:,}. 더 쓰려면 관리자에게 LLM 설정의 한도를 올려 달라고 "
+                "요청하세요"
             )
 
     def add(self, request: LlmRequest, tokens: int) -> None:
@@ -142,6 +174,7 @@ class Gateway:
         *,
         backends: Mapping[str, Backend] | None = None,
         audit: AuditSink | None = None,
+        used_tokens: UsedTokens | None = None,
     ) -> None:
         self.config = config
         self.backends: dict[str, Backend] = dict(backends or {})
@@ -151,7 +184,7 @@ class Gateway:
         if unknown:
             raise ValueError(f"라우팅에 정의되지 않은 백엔드가 있습니다: {unknown}")
         self.audit: AuditSink = audit or AuditLog()
-        self.budgets = BudgetTracker(config.budgets)
+        self.budgets = BudgetTracker(config.budgets, used_tokens)
         self.calls: list[CallRecord] = []
 
     def candidates(self, request: LlmRequest) -> tuple[Tier, list[tuple[Backend, str]], list[str]]:

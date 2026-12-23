@@ -22,7 +22,9 @@ COMMON_RULES = """\
 5. 근거가 부족하면 억지로 제안하지 말고, 무엇이 부족한지 마지막 요약에 적는다.
 6. 의뢰기업 자료(사업계획서·기술설명서)는 자체 주장이므로 신뢰도가 낮다. 가능하면 공식 자료로
    교차 확인한다.
-7. 마지막 응답에서 제안한 항목, 기록한 분석, 부족한 자료를 한국어로 짧게 요약한다.
+7. 과제 앞에 [평가 조건]이 있으면 그 기준일·목적·금액 단위에 맞춘다. 금액을 제안할 때는 unit에
+   단위(원, 천원, 백만원, 억원)를 반드시 쓰고, 비율은 백분율이 아니라 소수로 쓴다 (60%는 0.6).
+8. 마지막 응답에서 제안한 항목, 기록한 분석, 부족한 자료를 한국어로 짧게 요약한다.
 """
 
 EXTRACTION_PROMPT = """\
@@ -47,8 +49,9 @@ PATENT_PROMPT = """\
   포트폴리오·침해 입증 용이성·권리행사 제한·분쟁 활성도·출원 활성도 8개 항목을 5점 척도로
   royalty.ip_validity.scores에 제안한다. 항목마다 근거 문장을 rationale에 쓰고, 근거가 약한
   항목이 있으면 confidence를 low로 한다.
-- 대표 IPC를 economic_life.tct.ipc로 제안한다. TCT 사분위수는 공식 기준표 값이 도구로
-  주어질 때만 제안한다.
+- 대표 IPC는 record_finding(topic="tech.overview")에 기록한다. TCT 사분위수(economic_life.tct의
+  q1·median·q3)는 공식 기준표 값이 도구로 주어질 때만 제안하고, 세 값을 모두 제안한 뒤에만
+  economic_life.tct.ipc를 함께 제안한다.
 - 서지 정보의 출원일·등록일로 평가기준일 기준 값을 계산해 서지 조회 결과를 근거로 제안한다:
   economic_life.legal_remaining_years(출원일+20년 만료일까지 남은 연수),
   economic_life.elapsed_since_registration(등록 후 경과연수).
@@ -60,7 +63,7 @@ MARKET_PROMPT = """\
 역할: 시장 리서치 에이전트.
 목표: 대상 기술이 쓰이는 제품의 시장 규모·성장률·경쟁 구도를 근거와 함께 정리한다.
 - 우선순위: 공공 통계(통계 도구) > 업로드된 시장 보고서 > 공공기관·협회 자료(웹) > 언론.
-- 시장 규모는 연도별 값으로 revenue.market_size에 제안하고, 단위를 rationale에 명시한다.
+- 시장 규모는 연도별 값으로 revenue.market_size에 제안하고, 단위를 unit에 쓴다.
   값을 보간·외삽했다면 계산 과정을 rationale에 쓰고 confidence를 low로 한다.
 - 점유율(revenue.market_share)은 근거가 있을 때만 제안한다. 근거가 사업계획서뿐이면 low로 한다.
 - 경쟁 구도는 record_finding(topic="market.competition"),

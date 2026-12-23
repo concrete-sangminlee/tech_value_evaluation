@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from itertools import count
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote_plus, urlparse
 
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,15 @@ class EgressDisabledError(PermissionError):
 
 class ConnectorError(RuntimeError):
     pass
+
+
+def _decoded(text: str) -> list[str]:
+    """원문과, 퍼센트 인코딩을 더 바뀌지 않을 때까지 푼 문자열들. 기밀어 검사에 쓴다."""
+    forms = [text]
+    while (decoded := unquote_plus(forms[-1])) != forms[-1]:
+        forms.append(decoded)
+    # 옛 국내 사이트는 한글을 EUC-KR(CP949)로 인코딩한다
+    return [*forms, unquote_plus(text, encoding="cp949", errors="replace")]
 
 
 class EgressPolicy(BaseModel):
@@ -132,12 +141,13 @@ class EgressProxy:
             raise EgressBlockedError(f"허용 목록에 없는 호스트입니다: {urlparse(url).hostname}")
 
         all_params = {k: str(v) for k, v in (params or {}).items() if v is not None}
-        path = urlparse(url).path
-        if secret_path:
-            path = path.replace(secret_path, "")
-        checked = [all_params[k] for k in query_params if k in all_params] + [path]
+        visible = urlparse(url.replace(secret_path, "") if secret_path else url)
+        checked = [all_params[k] for k in query_params if k in all_params]
+        # 호스트는 허용 목록에 있으므로 뺀다. 그 앞의 사용자 정보(user@)는 함께 나간다.
+        checked += [visible.path, visible.query, visible.fragment]
+        checked.append(visible.netloc.rpartition("@")[0])
         try:
-            self.terms.check(*checked)
+            self.terms.check(*(form for text in checked for form in _decoded(text)))
         except Exception:
             self.audit.append(
                 ACTOR, "egress.blocked_confidential", self.project_id, {"source": source}
@@ -157,7 +167,9 @@ class EgressProxy:
 
         try:
             with httpx.Client(transport=self.transport, timeout=self.policy.timeout_s) as http:
-                resp = http.get(url, params=all_params)
+                # params를 넘기면 주소에 있던 질의가 사라지므로 합쳐서 보낸다
+                target = httpx.URL(url)
+                resp = http.get(target.copy_merge_params(all_params) if all_params else target)
         except httpx.TransportError as exc:
             raise ConnectorError(f"{source}: 연결 실패 ({exc})") from exc
 

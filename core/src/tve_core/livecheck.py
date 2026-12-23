@@ -116,15 +116,24 @@ def check_llm(config: GatewayConfig, backends: dict[str, Any] | None = None) -> 
                     system="점검용 요청입니다. 지시대로만 답하세요.",
                     system_data_class=DataClass.C1,
                     messages=[Message.user("'확인'이라는 한 단어로만 답하세요.", DataClass.C1)],
-                    max_tokens=16,
+                    # 답하기 전에 생각하는 모델이 있어, 짧은 답이라도 넉넉히 준다
+                    max_tokens=1000,
                     step="live-check",
                 )
             )
             record = gateway.calls[-1]
             text = response.text().strip()[:40]
+            if not text or response.stop_reason == "refusal":
+                raise RuntimeError(
+                    f"모델 {record.model}에 연결했지만 답을 받지 못했습니다 "
+                    f"(종료 사유 {response.stop_reason}). 모델 설정을 확인하세요"
+                )
+            note = (
+                "" if response.stop_reason == "end_turn" else f", 종료 사유 {response.stop_reason}"
+            )
             return (
                 f"모델 {record.model}, 등급 {record.tier}, "
-                f"허용 등급 {bc.max_data_class.value}, 응답 '{text}'"
+                f"허용 등급 {bc.max_data_class.value}, 응답 '{text}'{note}"
             )
 
         results.append(_timed(f"LLM {bc.name} ({bc.kind})", call))

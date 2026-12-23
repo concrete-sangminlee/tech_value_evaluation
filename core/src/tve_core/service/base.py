@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..llm.gateway import Gateway, GatewayConfig
+from ..llm.gateway import Gateway, GatewayConfig, audited_tokens
 from ..scanning import ClamdScanner, Scanner
 from ..storage import BlobStore, Database, DbAuditLog
 from ._common import Settings
@@ -31,6 +31,8 @@ class ServiceBase:
             gateway = Gateway(GatewayConfig.load(settings.llm_config), audit=self.audit)
         if gateway is not None:
             gateway.audit = self.audit  # LLM 호출도 같은 감사 체인에 남긴다
+            # 토큰 한도는 재시작·프로세스와 관계없이 저장된 사용량으로 센다
+            gateway.budgets.used_tokens = audited_tokens(self.audit.query)
         self.gateway = gateway
         self.transport = transport
         self.scanner: Scanner | None = (

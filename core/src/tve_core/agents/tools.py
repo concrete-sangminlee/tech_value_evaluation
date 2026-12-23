@@ -10,7 +10,7 @@ import json
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from tve_engine.models import CurrencyUnit
 
 from ..evidence.models import CitationStatus, Evidence, SourceType
@@ -19,7 +19,16 @@ from ..financials import extract_financials, merge_extracts, suggest_operating_i
 from ..llm.types import ToolSpec
 from ..security import DataClass, highest
 from .context import AgentContext
-from .proposals import FINDING_TOPICS, PARAMETERS, Finding, Proposal, coerce_value
+from .proposals import (
+    FINDING_TOPICS,
+    MONEY_KEYS,
+    PARAMETERS,
+    Finding,
+    Proposal,
+    coerce_value,
+    to_currency_unit,
+    value_warnings,
+)
 
 
 class ToolOutput(BaseModel):
@@ -177,8 +186,9 @@ class ExtractFinancials(Tool):
         document_ids: list[str] = Field(
             default_factory=list, description="비우면 재무제표 유형 문서 전체"
         )
-        target_unit: str = Field(
-            default="백만원", description="평가 금액 단위: 원, 천원, 백만원, 억원"
+        target_unit: str | None = Field(
+            default=None,
+            description="매출 제안값의 단위: 원, 천원, 백만원, 억원. 비우면 이 평가의 금액 단위",
         )
         period: str | None = None
 
@@ -190,7 +200,7 @@ class ExtractFinancials(Tool):
         if not docs:
             return error("재무제표 문서가 없습니다")
         try:
-            unit = CurrencyUnit(args.target_unit)
+            unit = CurrencyUnit(args.target_unit or ctx.currency_unit or "백만원")
             fx = merge_extracts([extract_financials(d) for d in docs])
             s = suggest_operating_inputs(fx, target_unit=unit, period=args.period)
         except ValueError as exc:
@@ -208,6 +218,7 @@ class ExtractFinancials(Tool):
                 {
                     "key": "revenue.base_year_revenue",
                     "value": s.base_year_revenue.value,
+                    "unit": unit.value,
                     "formula": s.base_year_revenue.formula,
                     "citations": cite(s.base_year_revenue.inputs),
                 }
@@ -223,7 +234,8 @@ class ExtractFinancials(Tool):
             )
         return ok(
             {
-                "unit": fx.unit.value if fx.unit else None,
+                # 재무제표 원문의 단위. 제안값의 단위는 suggestions의 unit이다
+                "statement_unit": fx.unit.value if fx.unit else None,
                 "period": s.period,
                 "suggestions": suggestions,
                 "missing": s.missing,
@@ -290,6 +302,11 @@ def collect_evidence(
     return accepted, rejected
 
 
+def _has_tct_quartiles(ctx: AgentContext) -> bool:
+    active = {p.key for p in ctx.proposals if p.status in ("proposed", "accepted")}
+    return {f"economic_life.tct.{q}" for q in ("q1", "median", "q3")} <= active
+
+
 class ProposeParameter(Tool):
     name = "propose_parameter"
     description = (
@@ -300,18 +317,45 @@ class ProposeParameter(Tool):
 
     class Args(BaseModel):
         key: str
-        value: float | list[float] | str
-        unit: str | None = None
+        value: float | list[float] | str = Field(
+            description="비율·이자율은 백분율이 아니라 소수로 쓴다 (60%는 0.6)"
+        )
+        unit: str | None = Field(
+            default=None,
+            description="값의 단위. 금액이면 원, 천원, 백만원, 억원 중 하나를 반드시 쓴다",
+        )
         rationale: str = Field(min_length=5, description="값을 정한 이유와 계산 과정")
         confidence: str = Field(default="medium", pattern="^(low|medium|high)$")
         citations: list[Citation] = Field(default_factory=list)
         evidence_ids: list[str] = Field(default_factory=list)
 
+        @field_validator("value", mode="before")
+        @classmethod
+        def _no_boolean(cls, value: Any) -> Any:
+            # 숫자로 바뀌고 나면(true → 1.0) 구별할 수 없으므로 먼저 막는다
+            if any(isinstance(v, bool) for v in (value if isinstance(value, list) else [value])):
+                raise ValueError("참·거짓은 쓸 수 없습니다. 숫자나 문자열로 보내세요")
+            return value
+
     def run(self, args: Any, ctx: AgentContext) -> ToolOutput:
+        unit = args.unit
+        rationale = args.rationale
         try:
             value = coerce_value(args.key, args.value)
+            if args.key in MONEY_KEYS and ctx.currency_unit:
+                assert not isinstance(value, str)  # 금액 키는 숫자·숫자 목록뿐이다
+                converted = to_currency_unit(args.key, value, unit, ctx.currency_unit)
+                unit = ctx.currency_unit
+                if converted != value:
+                    rationale += f" (단위 환산: {value} {args.unit} → {converted} {unit})"
+                    value = converted
         except ValueError as exc:
             return error(str(exc))
+        if args.key == "economic_life.tct.ipc" and not _has_tct_quartiles(ctx):
+            return error(
+                "TCT 사분위수(q1·median·q3) 제안 없이 IPC만 제안하면 평가 입력이 불완전해집니다. "
+                'IPC는 record_finding(topic="tech.overview")에 기록하세요'
+            )
         evidence, rejected = collect_evidence(ctx, args.citations, args.evidence_ids)
         if not evidence:
             ctx.audit.append(
@@ -324,8 +368,8 @@ class ProposeParameter(Tool):
             id=ctx.new_id("prop"),
             key=args.key,
             value=value,
-            unit=args.unit,
-            rationale=args.rationale,
+            unit=unit,
+            rationale=rationale,
             evidence=evidence,
             agent=ctx.current_agent,
             confidence=args.confidence,
@@ -341,7 +385,12 @@ class ProposeParameter(Tool):
             {"proposal_id": proposal.id, "key": proposal.key, "evidence": [e.id for e in evidence]},
         )
         return ok(
-            {"proposal_id": proposal.id, "accepted_evidence": len(evidence), "rejected": rejected},
+            {
+                "proposal_id": proposal.id,
+                "accepted_evidence": len(evidence),
+                "rejected": rejected,
+                "warnings": value_warnings(args.key, value),
+            },
             DataClass.C2,
         )
 
