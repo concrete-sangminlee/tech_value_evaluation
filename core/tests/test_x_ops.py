@@ -374,8 +374,9 @@ def pg(tmp_path: Path) -> Iterator[tuple[Engine, dict[str, str]]]:
     with engine.connect() as c:
         server = int(c.execute(text("show server_version_num")).scalar_one()) // 10000
     match = re.search(r"(\d+)", tool)
-    if match is None or int(match.group(1)) < server:
-        pytest.skip(f"pg_dump가 서버({server})보다 낮음")
+    if match is None or int(match.group(1)) != server:
+        # 실제 복원은 DB 컨테이너의 도구를 써서 버전이 늘 같다 (CI도 그 도구를 쓴다)
+        pytest.skip(f"pg_dump와 서버({server})의 버전이 다름")
     yield engine, env
     _reset(engine)
     engine.dispose()
