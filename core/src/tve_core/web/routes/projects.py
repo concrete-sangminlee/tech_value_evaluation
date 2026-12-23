@@ -15,6 +15,7 @@ from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import parse_form as parse_benchmark
 from ...reports.placeholders import external_outcomes
 from ...service import PURPOSES
+from ...service._proposal_rules import MONEY_KEYS
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
 from ...worklist import HINTS as TODO_HINTS
@@ -85,6 +86,10 @@ def register(app: FastAPI, ui: Ui) -> None:
             project=project,
             documents=service.documents(user, pid),
             proposals=service.proposals(user, pid),
+            proposal_notes=service.proposal_notes(user, pid),
+            agent_reports=service.agent_reports(user, pid),
+            money_keys=MONEY_KEYS,
+            money_unit=(draft.get("meta") or {}).get("currency_unit"),
             findings=service.findings(user, pid),
             evidence=service.evidence(user, pid),
             input_yaml=_yaml(draft),
@@ -262,7 +267,8 @@ def register(app: FastAPI, ui: Ui) -> None:
         if decision not in ("accept", "reject"):
             raise HTTPException(404)
         p = service.decide(user_of(request), pid, prop, decision == "accept")
-        flash(request, f"{p.label}: {'수용' if decision == 'accept' else '거절'}")
+        done = "수용" if decision == "accept" else "거절"
+        flash(request, f"{p.label}: {done}" + (f". {p.notice}" if p.notice else ""))
         return back(pid, "#proposals")
 
     @app.post("/projects/{pid}/input")

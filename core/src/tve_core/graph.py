@@ -134,7 +134,11 @@ class ValuationGraph:
     def mark(
         self, node: str, status: NodeStatus, *, by: str | None = None, note: str | None = None
     ) -> list[str]:
-        """단계 상태를 바꾼다. 완료로 바꾸면 하위 단계를 무효로 만들고 그 목록을 돌려준다."""
+        """단계 상태를 바꾼다. 무효가 된 하위 단계 목록을 돌려준다.
+
+        완료로 바꾸거나, 끝났던 단계가 실패로 바뀌면 하위 단계를 무효로 만든다. 끝난 적 없는
+        단계의 실패(선택 단계인 AI 분석 등)는 하위 단계에 영향을 주지 않는다.
+        """
         if self.locked:
             raise GraphLockedError("발행된 평가는 바꿀 수 없습니다. 새 버전을 만드세요")
         if status in (NodeStatus.DONE, NodeStatus.CONFIRMED, NodeStatus.RUNNING) and not self.ready(
@@ -144,12 +148,12 @@ class ValuationGraph:
                 self.specs[d].label for d in self.specs[node].depends_on if not self._ok(d)
             )
             raise GraphOrderError(f"'{self.specs[node].label}' 전에 끝내야 할 단계: {blocking}")
+        finished = (NodeStatus.DONE, NodeStatus.CONFIRMED)
+        was_finished = self.status(node) in finished
         self._set(node, status, by, note)
-        return (
-            self.invalidate_downstream(node)
-            if status in (NodeStatus.DONE, NodeStatus.CONFIRMED)
-            else []
-        )
+        if status in finished or (status == NodeStatus.FAILED and was_finished):
+            return self.invalidate_downstream(node)
+        return []
 
     def _ok(self, d: str) -> bool:
         st = self.state[d].status

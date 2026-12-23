@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+from datetime import date
 from typing import Any
 
 from sqlalchemy import select
 from tve_engine import ValuationInput, evaluate_full
 from tve_engine.models import ValuationResult
 
-from ..agents.proposals import Proposal, apply_proposals
+from ..agents.proposals import Proposal
 from ..agents.registry import ANALYSIS_ORDER
 from ..auth import Role, User, require
 from ..graph import NodeStatus
 from ..storage import ProjectRow, ValuationRow
+from . import _proposal_rules as rules
 from ._common import (
     AGENT_NODES,
     NotFoundError,
@@ -23,6 +26,13 @@ from ._common import (
     validation_errors,
 )
 from .jobs import JobsLayer
+from .projects import edition_name
+
+
+class Decision(Proposal):
+    """수용·거절한 제안과, 평가자에게 알릴 말 (없으면 빈 문자열)."""
+
+    notice: str = ""
 
 
 class ValuationLayer(JobsLayer):
@@ -36,40 +46,152 @@ class ValuationLayer(JobsLayer):
 
     def decide(
         self, user: User, pid: str, proposal_id: str, accept: bool, note: str | None = None
-    ) -> Proposal:
+    ) -> Decision:
+        """제안을 수용하거나 거절한다. 수용했던 제안을 거절하면 입력도 수용 전 값으로 되돌린다."""
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가는 바꿀 수 없습니다")
-            data = next(
-                (d for d in self._records(s, pid, "proposal") if d["id"] == proposal_id), None
-            )
+            records = self._records(s, pid, "proposal")
+            data = next((d for d in records if d["id"] == proposal_id), None)
             if data is None:
                 raise NotFoundError(f"제안을 찾을 수 없습니다: {proposal_id}")
             proposal = Proposal.model_validate(data)
-            if (
-                accept
-                and proposal.key.startswith("royalty.")
-                and not isinstance((row.input_draft or {}).get("royalty"), dict)
-            ):
-                raise StateError(
-                    "로열티공제법 입력이 없는 평가입니다. 입력 화면에서 로열티공제법을 먼저 켜세요"
-                )
             if proposal.status not in ("proposed", "accepted", "rejected"):
                 raise StateError(f"'{proposal.status}' 상태의 제안은 결정할 수 없습니다")
-            proposal.status = "accepted" if accept else "rejected"
-            self._save_record(s, pid, "proposal", proposal_id, proposal.model_dump(mode="json"))
+            draft, undo = dict(row.input_draft or {}), data.get("undo")
+            changed: list[dict[str, Any]] = []
+            notices: list[str] = []
             if accept:
-                row.input_draft = apply_proposals(row.input_draft, [proposal])
-                self._unconfirm(s, row, user, "제안 수용")
+                draft, undo, notices = self._accept(draft, proposal, undo)
+            else:
+                if proposal.status == "accepted":
+                    draft, changed, notices = self._withdraw(draft, proposal, records)
+                undo = None
+            if draft != row.input_draft:
+                row.input_draft = draft
+                self._unconfirm(s, row, user, "제안 수용" if accept else "제안 거절")
+            proposal.status = "accepted" if accept else "rejected"
+            # 여기부터 DB에 쓴다: 감사 기록(다른 연결)은 앞에서 남겼거나 거래가 끝난 뒤 남긴다
+            for d in [{**proposal.model_dump(mode="json"), "undo": undo}, *changed]:
+                self._save_record(s, pid, "proposal", d["id"], d)
         self.audit.append(
             user.actor,
             "proposal.accept" if accept else "proposal.reject",
             pid,
             {"proposal_id": proposal_id, "key": proposal.key, "note": note},
         )
-        return proposal
+        return Decision(**proposal.model_dump(), notice=". ".join(notices))
+
+    def _accept(
+        self, draft: dict[str, Any], p: Proposal, undo: dict[str, Any] | None
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
+        """제안 값을 넣은 입력, 되돌릴 때 쓸 수용 전 상태, 안내. 넣을 수 없으면 StateError."""
+        if p.key.startswith("royalty.") and not isinstance(draft.get("royalty"), dict):
+            raise StateError(
+                "로열티공제법 입력이 없는 평가입니다. 입력 화면에서 로열티공제법을 먼저 켜세요"
+            )
+        problem = rules.unit_problem(draft, p)
+        if problem:
+            raise StateError(
+                f"{p.label}: {problem}. 그대로 넣으면 자릿수가 틀리므로 반영하지 않았습니다. "
+                "환산한 값을 입력 화면에 직접 적으세요"
+            )
+        applied = p.status == "accepted" and rules.same(rules.get(draft, p.key), p.value)
+        new, before = rules.put(draft, p.key, p.value)
+        old_errors = validation_errors(draft)[1]
+        section = p.key.split(".", 1)[0]
+        broken = [
+            e
+            for e in validation_errors(new)[1]
+            if e not in old_errors and e.startswith((section + ".", section + ":"))
+        ]
+        need = rules.unmet(draft, p.key)
+        if need is not None and (need.strict or broken):
+            why = f" (지금 넣으면 입력 오류: {broken[0]})" if broken else ""
+            raise StateError(
+                f"{p.label}: 지금 산정 방식에서는 받을 수 없는 값이라 반영하지 않았습니다{why}. "
+                f"쓰려면 입력 화면에서 {need.label}(으)로 바꾼 뒤 수용하세요"
+            )
+        notices = []
+        if need is not None:
+            notices.append(
+                "값은 저장했지만 지금 산정 방식에서는 계산에 쓰이지 않습니다. "
+                f"쓰려면 입력 화면에서 {need.label}(으)로 고르세요"
+            )
+        if before["cleared"]:
+            emptied = ", ".join(f"{k} = {v}" for k, v in before["cleared"].items())
+            notices.append(
+                f"함께 쓸 수 없는 다른 방식의 값을 비웠습니다 ({emptied}). 거절하면 되돌립니다"
+            )
+        if p.key in rules.MONEY_KEYS and p.unit not in rules.UNITS:
+            unit = rules.get(draft, "meta.currency_unit")
+            notices.append(f"제안에 금액 단위가 없습니다. {unit} 기준 값이 맞는지 확인하세요")
+        if not old_errors and broken:
+            notices.append(f"입력 오류가 생겼습니다: {broken[0]}")
+        # 이미 반영된 제안을 다시 수용하면 처음 수용 전 상태를 그대로 둔다
+        return new, (undo if applied else before), notices
+
+    def _withdraw(
+        self, draft: dict[str, Any], p: Proposal, records: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+        """수용했던 제안을 거절할 때: 되돌린 입력, 함께 고칠 다른 제안 기록, 안내."""
+        own = next(r for r in records if r["id"] == p.id)
+        undo = own.get("undo")
+        others = [
+            r
+            for r in records
+            if r["id"] != p.id and r["key"] == p.key and r["status"] == "accepted"
+        ]
+        # 이 제안의 값을 '수용 전 값'으로 기억하는 제안은 그 앞의 값으로 돌아가게 한다
+        relinked = [
+            {**r, "undo": {**undo, "cleared": {**undo["cleared"], **r["undo"]["cleared"]}}}
+            for r in others
+            if undo and r.get("undo") and rules.same(r["undo"]["before"], p.value)
+        ]
+        current = rules.get(draft, p.key)
+        if not rules.same(current, p.value):
+            now_text = "비어 있습니다" if current is None else f"{current}입니다"
+            return (
+                draft,
+                relinked,
+                [f"입력 값은 수용한 뒤 바뀌어 그대로 두었습니다. 지금 {now_text}"],
+            )
+        if any(rules.same(r["value"], current) for r in others):
+            return draft, relinked, ["같은 값의 다른 제안이 수용되어 있어 입력 값은 그대로입니다"]
+        if not undo:
+            return (
+                draft,
+                relinked,
+                [f"수용 전 값을 알 수 없어 입력에 {current}이(가) 남아 있습니다. 직접 고치세요"],
+            )
+        new = rules.take_back(draft, p.key, undo)
+        back = "빈 값" if undo["before"] in (None, []) else undo["before"]
+        notices = [f"입력 값을 수용 전 상태({back})로 되돌렸습니다"]
+        old_errors = validation_errors(draft)[1]
+        broken = [e for e in validation_errors(new)[1] if e not in old_errors]
+        if not old_errors and broken:
+            notices.append(f"다시 채울 항목: {broken[0]}")
+        return new, relinked, notices
+
+    def proposal_notes(self, user: User, pid: str) -> dict[str, list[str]]:
+        """제안 id → 목록에 함께 보일 안내 (지금 방식에서 쓰이지 않음, 단위 다름)."""
+        with self.db.session() as s:
+            draft = self._row(s, user, pid).input_draft or {}
+            items = [Proposal.model_validate(d) for d in self._records(s, pid, "proposal")]
+        return {p.id: notes for p in items if (notes := rules.notes(draft, p))}
+
+    def _sync_meta(self, row: ProjectRow) -> None:
+        """입력의 평가명·평가기준일을 프로젝트에도 반영한다 (목록·검색·화면 머리말)."""
+        meta = (row.input_draft or {}).get("meta")
+        if not isinstance(meta, dict):
+            return
+        name = meta.get("name")
+        if isinstance(name, str) and name.strip():
+            row.name = edition_name(name, row.revision or 1)
+        with suppress(ValueError):  # 형식 오류는 입력 검증이 알린다
+            row.valuation_date = date.fromisoformat(str(meta.get("valuation_date")))
 
     def _unconfirm(self, s: Any, row: ProjectRow, user: User, reason: str) -> None:
         graph = self._graph(row)
@@ -103,6 +225,7 @@ class ValuationLayer(JobsLayer):
             if data != row.input_draft:
                 row.input_draft = data
                 self._unconfirm(s, row, user, "입력 수정")
+            self._sync_meta(row)
         _, errors = validation_errors(data)
         self.audit.append(user.actor, "input.update", pid, {"valid": not errors})
         return errors
@@ -179,6 +302,7 @@ class ValuationLayer(JobsLayer):
             changed = draft != row.input_draft or notes != (row.input_notes or {})
             row.input_draft = draft
             row.input_notes = notes
+            self._sync_meta(row)
             if changed:
                 self._unconfirm(s, row, user, f"입력 수정: {section}")
         _, errors = validation_errors(draft)
@@ -207,6 +331,7 @@ class ValuationLayer(JobsLayer):
             if inp is None:
                 raise StateError("입력이 완성되지 않았습니다: " + "; ".join(errors[:5]))
             row.confirmed_input = inp.model_dump(mode="json")
+            self._sync_meta(row)  # 예전에 입력만 고친 평가도 이때 맞춘다
             self._graph_update(s, row, "parameters", NodeStatus.CONFIRMED, user)
         return inp
 

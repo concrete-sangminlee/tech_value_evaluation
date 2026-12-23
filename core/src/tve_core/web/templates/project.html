@@ -128,6 +128,12 @@
     {% for key, label in AGENT_LABELS.items() %}<label class="mr-12"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
     <button {% if locked or not llm_ready %}disabled{% endif %}>분석 실행</button>
   </form>
+  {% for r in agent_reports %}
+  <details{% if r.stopped %} open{% endif %}><summary>{{ AGENT_LABELS.get(r.agent, r.agent) }}: AI가 남긴 마지막 요약 <span class="muted">{{ r.at|kst }} · 제안 {{ r.proposals }}건 · 분석 {{ r.findings }}건{% if r.rejected %} · 거부되거나 실패한 도구 호출 {{ r.rejected }}건{% endif %}</span></summary>
+    {% if r.stopped %}<p class="issue-warning">{{ r.stopped }}. 조사가 끝나지 않았을 수 있으니 빠진 자료를 확인하세요.</p>{% endif %}
+    <blockquote>{% for line in r.text.splitlines() %}{{ line }}<br>{% else %}<span class="muted">요약을 남기지 않았습니다</span>{% endfor %}</blockquote>
+  </details>
+  {% endfor %}
 </section>
 
 <section class="card" id="proposals">
@@ -137,12 +143,12 @@
     {% for p in proposals %}
     <tr>
       <td>{{ p.label }}<div class="muted">{{ p.key }} · {{ p.agent }}</div></td>
-      <td class="num">{{ p.value }}{% if p.unit %} {{ p.unit }}{% endif %}</td>
+      <td class="num">{{ p.value }}{% if p.unit %} {{ p.unit }}{% endif %}{% if p.key in money_keys and money_unit %}<div class="muted">평가 금액 단위: {{ money_unit }}</div>{% endif %}{% for n in proposal_notes.get(p.id, []) %}<div class="issue-warning">{{ n }}</div>{% endfor %}</td>
       <td>
         <details><summary>근거 {{ p.evidence | length }}건</summary>
           <p class="muted">{{ p.rationale }}</p>
           {% for e in p.evidence %}
-          <blockquote>[{{ e.reliability.value }}] {% if e.document_id %}<a href="/projects/{{ project.id }}/documents/{{ e.document_id }}?at={{ (e.anchor.locator if e.anchor else '') | urlencode }}">{{ e.title or e.document_id }} {{ e.anchor.locator if e.anchor else '' }}</a>{% else %}{{ e.title or e.database or e.url }}{% endif %}<br>{{ e.quote }}</blockquote>
+          <blockquote>[{{ e.reliability.value }}] {% if e.source_type.value == 'web' %}{% if (e.url or '').startswith('https://') %}<a href="{{ e.url }}" rel="noopener noreferrer">{{ e.title or e.url }}</a>{% else %}{{ e.title or '' }}{% endif %} <span class="muted">{{ e.url }} · 조회 {{ e.retrieved_at|kst }}</span>{% elif e.document_id %}<a href="/projects/{{ project.id }}/documents/{{ e.document_id }}?at={{ (e.anchor.locator if e.anchor else '') | urlencode }}">{{ e.title or e.document_id }} {{ e.anchor.locator if e.anchor else '' }}</a>{% else %}{{ e.title or e.database or e.url }}{% endif %}<br>{{ e.quote }}</blockquote>
           {% endfor %}
         </details>
       </td>
