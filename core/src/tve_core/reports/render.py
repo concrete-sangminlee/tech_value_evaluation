@@ -8,6 +8,7 @@ from typing import Any
 
 from tve_engine.models import ValuationInput, ValuationResult
 
+from ..clock import kst
 from .builder import evidence_numbers
 from .models import ReportDraft, clean_model
 from .placeholders import Resolver
@@ -27,7 +28,8 @@ def cover_lines(draft: ReportDraft, inp: ValuationInput, meta: dict[str, str] | 
         f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
     )
     if draft.status == "issued" and draft.issued_at is not None:
-        lines.append(f"보고서 번호: {draft.report_no}  ·  발행일: {draft.issued_at:%Y-%m-%d}")
+        issued = kst(draft.issued_at, "%Y-%m-%d")
+        lines.append(f"보고서 번호: {draft.report_no}  ·  발행일: {issued}")
         lines.append(f"계산 엔진 {draft.engine_version}")
     else:
         lines.append(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
@@ -42,8 +44,8 @@ def signature_rows(draft: ReportDraft, meta: dict[str, str] | None = None) -> li
     보여 준다."""
     head = (meta or {}).get("institution_head", "")
     if draft.status == "issued" and draft.signatures:
-        rows = [[x.role, x.name, f"{x.at:%Y-%m-%d}" if x.at else "", ""] for x in draft.signatures]
-        when = f"{draft.issued_at:%Y-%m-%d}" if draft.issued_at else ""
+        rows = [[x.role, x.name, kst(x.at, "%Y-%m-%d"), ""] for x in draft.signatures]
+        when = kst(draft.issued_at, "%Y-%m-%d")
         return [*rows, ["기술평가기관장", head, when, ""]]
     rows = [[role, "(발행 시 기재)", "", ""] for role in ("평가자", "검토자", "승인자")]
     return [*rows, ["기술평가기관장", head or "(발행 시 기재)", "", ""]]

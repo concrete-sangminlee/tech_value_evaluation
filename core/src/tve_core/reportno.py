@@ -21,9 +21,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
-KST = timezone(timedelta(hours=9), "KST")
+from .clock import KST
 
 DEFAULT_FORMAT = "TVE-{YYYY}-{ID}-{REV:2}"
 MAX_LENGTH = 64

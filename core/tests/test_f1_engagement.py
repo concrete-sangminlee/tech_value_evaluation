@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from tve_engine.io import read_document
 
 from tve_core.auth import AuthorizationError
+from tve_core.clock import kst
 from tve_core.engagement import DEFAULT_LIMITATIONS, Engagement
 from tve_core.institution import InstitutionProfile, Qualification
 from tve_core.quality import all_ok
@@ -162,11 +163,11 @@ def test_issued_report_has_general_items_assessors_and_head(
     draft = service.issue(u["park"], pid)
     assert draft.issued_at is not None
     general = dict(map(tuple, _table(service, u["kim"], pid, "engagement")))  # type: ignore[arg-type]
-    assert general["보고일"] == f"{draft.issued_at:%Y-%m-%d}"
+    assert general["보고일"] == kst(draft.issued_at, "%Y-%m-%d")
 
     doc = docx.Document(io.BytesIO(service.report_docx(u["kim"], pid)))
     cells = [c.text for t in doc.tables for row in t.rows for c in row.cells]
-    assert ENGAGEMENT["client"] in cells and f"{draft.issued_at:%Y-%m-%d}" in cells
+    assert ENGAGEMENT["client"] in cells and kst(draft.issued_at, "%Y-%m-%d") in cells
     assert "기술가치평가사, 공학박사, 경력 8년" in cells
     assert "기술평가기관장" in cells and "홍길동" in cells
     body = "\n".join(p.text for p in doc.paragraphs)

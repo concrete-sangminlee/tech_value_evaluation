@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tve_core import migrate
 from tve_core.auth import Role
+from tve_core.clock import today
 from tve_core.logs import JsonFormatter
 from tve_core.service import ProjectService, Settings
 from tve_core.storage import Base, Database, JobRow, SessionRow, now
@@ -226,7 +227,7 @@ def _expire(svc: ProjectService, pid: str) -> None:
     from tve_core.storage import ProjectRow
 
     with svc.db.session() as s, s.begin():
-        s.get(ProjectRow, pid).retain_until = date.today() - timedelta(days=1)
+        s.get(ProjectRow, pid).retain_until = today() - timedelta(days=1)
 
 
 def test_retention_and_purge(tmp_path: Path) -> None:
@@ -234,13 +235,13 @@ def test_retention_and_purge(tmp_path: Path) -> None:
     admin = svc.create_user("admin", "관리자", PASSWORD, [Role.ADMIN])
     kim = svc.create_user("kim", "kim", PASSWORD, [Role.EVALUATOR], by=admin)
     pid = svc.create_project(kim, "보존", date(2026, 12, 31))
-    assert svc.project(kim, pid).retain_until == date.today() + timedelta(days=30)
+    assert svc.project(kim, pid).retain_until == today() + timedelta(days=30)
     assert svc.expired_projects() == []
     with pytest.raises(Exception, match="관리자"):
         svc.set_retention(kim, pid, date(2020, 1, 1))
     with pytest.raises(ValueError, match="오늘 이후"):
-        svc.set_retention(admin, pid, date.today() - timedelta(days=1))
-    svc.set_retention(admin, pid, date.today() + timedelta(days=1))
+        svc.set_retention(admin, pid, today() - timedelta(days=1))
+    svc.set_retention(admin, pid, today() + timedelta(days=1))
     _expire(svc, pid)
     assert [p["id"] for p in svc.expired_projects()] == [pid]
     assert svc.purge_expired(admin) == [pid]

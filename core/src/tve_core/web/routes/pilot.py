@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response
 
-from ...pilot import CSV_COLUMNS, KST, STAGES, csv_row, to_csv
+from ...pilot import CSV_COLUMNS, STAGES, csv_row, to_csv
 from ...service import ReadinessItem
 from ...timelog import format_minutes
 from ..common import Ui
@@ -49,7 +49,6 @@ def register(app: FastAPI, ui: Ui) -> None:
             columns=CSV_COLUMNS,
             fmt_minutes=format_minutes,
             query=request.url.query,
-            kst=KST,
         )
 
     @app.get("/admin/pilot.csv")

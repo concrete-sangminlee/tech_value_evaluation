@@ -18,8 +18,8 @@ from typing import Any
 import yaml
 
 from .auth import Role
+from .clock import KST
 from .institution import InstitutionProfile, Qualification
-from .pilot import KST
 from .service import ProjectService, Settings
 
 DEMO_PASSWORD = "demo-password-1"

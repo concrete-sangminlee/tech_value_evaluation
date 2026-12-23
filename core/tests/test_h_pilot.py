@@ -15,10 +15,10 @@ from sqlalchemy import select
 from tve_core import admin
 from tve_core.audit import AuditEvent
 from tve_core.auth import AuthorizationError, Role
+from tve_core.clock import KST
 from tve_core.evidence.models import Evidence, Reliability, SourceType
 from tve_core.institution import InstitutionProfile, Qualification
 from tve_core.pilot import (
-    KST,
     PilotReport,
     _cell,
     active_minutes,

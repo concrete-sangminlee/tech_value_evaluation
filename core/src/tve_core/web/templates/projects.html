@@ -22,7 +22,7 @@
     <tr><td><span class="chip {{ 's-stale' if w.step.key in ('returned', 'qa') else '' }}">{{ w.step.label }}</span>{% if w.note %}<br><span class="muted">{{ w.note }}</span>{% endif %}</td>
       <td><a href="/projects/{{ w.project_id }}{{ '/report' if w.step.key in ('qa',) else ('#gates' if w.step.role != 'evaluator' else '') }}">{{ w.project_name }}</a></td>
       <td>{{ PURPOSES.get(w.purpose, w.purpose) }}</td>
-      <td class="muted">{{ w.since.astimezone(kst).strftime('%Y-%m-%d %H:%M') if w.since else '' }}</td></tr>
+      <td class="muted">{{ w.since|kst('%Y-%m-%d %H:%M') if w.since else '' }}</td></tr>
     {% endfor %}
   </table>
 </section>

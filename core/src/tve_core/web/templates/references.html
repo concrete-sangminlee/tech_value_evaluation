@@ -8,7 +8,7 @@
     {% for t in tables %}
     <tr><td>{{ t.id }}</td><td>{{ t.title }}<br><span class="muted">{{ t.source }}</span></td><td>{{ t.version }}</td>
       <td>{{ {'verified': '원문 확인', 'secondary': '2차 자료 확인', 'unverified': '확인 필요', 'example': '예시값'}[t.status] }}</td>
-      <td>{{ t.origin }}</td><td class="muted">{{ t.installed_at.strftime('%Y-%m-%d') ~ ' ' ~ t.installed_by if t.installed_at else '' }}</td></tr>
+      <td>{{ t.origin }}</td><td class="muted">{{ (t.installed_at|kst('%Y-%m-%d')) ~ ' ' ~ t.installed_by if t.installed_at else '' }}</td></tr>
     {% endfor %}
   </table>
 </section>

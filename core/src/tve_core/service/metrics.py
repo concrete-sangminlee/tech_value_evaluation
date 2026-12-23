@@ -15,9 +15,10 @@ from tve_engine.models import ValuationResult
 from ..audit import AuditEvent
 from ..auth import AuthorizationError, Role, User, require
 from ..benchmark import Benchmark, Comparison, compare
+from ..clock import KST
 from ..evidence.models import Evidence
 from ..graph import NodeStatus, ValuationGraph
-from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
+from ..pilot import SECURITY_ACTIONS, PilotReport, project_metrics
 from ..quality import DEFAULT_CHECKLIST
 from ..reportno import DEFAULT_FORMAT as DEFAULT_REPORT_NO
 from ..reportno import example as report_no_example

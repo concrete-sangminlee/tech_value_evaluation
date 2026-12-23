@@ -10,8 +10,8 @@ from pydantic import ValidationError
 
 from tve_core import reportno
 from tve_core.archive import AssumptionRange
+from tve_core.clock import KST
 from tve_core.institution import InstitutionProfile
-from tve_core.pilot import KST
 from tve_core.quality import all_ok
 from tve_core.service import ProjectService
 from tve_core.web.app import create_app

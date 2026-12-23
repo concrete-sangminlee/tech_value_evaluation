@@ -23,6 +23,7 @@ from ..archive import ranges as assumption_ranges
 from ..archive import search as archive_search
 from ..archive import similar as similar_cases
 from ..auth import AuthorizationError, Role, User, require
+from ..clock import today
 from ..engagement import Engagement
 from ..graph import NodeStatus, ValuationGraph
 from ..storage import DocumentRow, JobRow, ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow
@@ -70,7 +71,7 @@ class ProjectsLayer(OrganizationLayer):
                         purpose, self.engagement_defaults()
                     ).model_dump(mode="json"),
                     retain_until=(
-                        date.today() + timedelta(days=self.settings.retention_days)
+                        today() + timedelta(days=self.settings.retention_days)
                         if self.settings.retention_days
                         else None
                     ),
@@ -310,7 +311,7 @@ class ProjectsLayer(OrganizationLayer):
 
     def set_retention(self, user: User, pid: str, until: date | None) -> None:
         require(user, Role.ADMIN)
-        if until is not None and until < date.today():
+        if until is not None and until < today():
             raise ValueError(
                 "보존 기한은 오늘 이후여야 합니다 (지난 날짜는 다음 만료 삭제 때 바로 지워짐)"
             )
@@ -322,11 +323,11 @@ class ProjectsLayer(OrganizationLayer):
         )
 
     def expired_projects(self, on: date | None = None) -> list[dict[str, Any]]:
-        today = on or date.today()
+        on = on or today()
         with self.db.session() as s:
             rows = s.scalars(
                 select(ProjectRow).where(
-                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < today
+                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < on
                 )
             ).all()
             return [{"id": r.id, "name": r.name, "retain_until": r.retain_until} for r in rows]

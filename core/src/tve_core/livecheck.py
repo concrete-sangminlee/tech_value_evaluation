@@ -12,11 +12,12 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from .clock import today
 from .connectors.base import ConnectorError, EgressProxy
 from .connectors.public_data import (
     DART_KEY_ENV,
@@ -151,7 +152,7 @@ def check_public_data(egress: EgressProxy) -> list[CheckResult]:
     def ecos() -> str:
         _need(ECOS_KEY_ENV)
         stat, cycle, item = ECOS_BASE_RATE
-        month = date.today().replace(day=1)
+        month = today().replace(day=1)
         start = f"{month.year - 1}{month.month:02d}"
         rows, _ = EcosConnector(egress).series(stat, cycle, start, f"{month:%Y%m}", item)
         last = rows[-1] if rows else {}

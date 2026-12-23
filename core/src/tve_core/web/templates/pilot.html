@@ -47,7 +47,7 @@
     {% for p, r in rows %}
     <tr>
       <td><a href="/projects/{{ p.id }}">{{ p.id }}</a>{% if not report.anonymous %}<br><span class="muted">{{ p.name }}</span>{% endif %}{% if p.revision > 1 %} <span class="chip">{{ p.revision }}판</span>{% endif %}</td>
-      {% for key, label in stages %}<td class="muted">{% if p.stages[key] %}{{ p.stages[key].astimezone(kst).strftime('%m-%d %H:%M') }}{% else %}-{% endif %}</td>{% endfor %}
+      {% for key, label in stages %}<td class="muted">{% if p.stages[key] %}{{ p.stages[key]|kst('%m-%d %H:%M') }}{% else %}-{% endif %}</td>{% endfor %}
       <td class="num">{{ '%.1f일' % p.lead_days if p.lead_days is not none else '-' }}</td>
       <td class="num">{{ p.returns }}</td>
       <td class="num">{{ fmt_minutes(p.time.total_minutes) if p.time.entries else '-' }}</td>

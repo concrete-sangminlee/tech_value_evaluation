@@ -133,7 +133,7 @@
   <table>
     <tr><th>섹션</th><th>문장</th><th>처음 출처</th><th>지운 사람</th><th>시각</th></tr>
     {% for r in draft.removed %}
-    <tr><td>{{ titles.get(r.section_id, r.section_id) }}</td><td>{{ render(r.text) }}</td><td>{{ origin_label.get(r.source, r.source) }}{% if r.edited %} · 고친 뒤{% endif %}</td><td>{{ r.by }}</td><td>{{ r.at.strftime('%Y-%m-%d %H:%M') }}</td></tr>
+    <tr><td>{{ titles.get(r.section_id, r.section_id) }}</td><td>{{ render(r.text) }}</td><td>{{ origin_label.get(r.source, r.source) }}{% if r.edited %} · 고친 뒤{% endif %}</td><td>{{ r.by }}</td><td>{{ r.at|kst('%Y-%m-%d %H:%M') }}</td></tr>
     {% endfor %}
   </table>
 </section>

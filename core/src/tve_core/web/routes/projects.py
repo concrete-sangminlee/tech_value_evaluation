@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ... import clock
 from ...auth import Role
 from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import parse_form as parse_benchmark
-from ...pilot import KST
 from ...reports.placeholders import external_outcomes
 from ...service import PURPOSES
 from ...timelog import KINDS as TIME_KINDS
@@ -44,8 +44,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             projects=service.list_projects(user),
             worklist=service.worklist(user),
             next_steps=service.next_steps(user),
-            kst=KST,
-            today=date.today().isoformat(),
+            today=clock.today().isoformat(),
         )
 
     @app.post("/projects")
@@ -114,7 +113,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             else {},
             time_kinds=TIME_KINDS,
             fmt_minutes=format_minutes,
-            today=datetime.now(KST).date().isoformat(),
+            today=clock.today().isoformat(),
             quality=service.quality_review(user, pid),
             approval=service.approval_view(user, pid),
             todo=service.project_todo(user, pid),

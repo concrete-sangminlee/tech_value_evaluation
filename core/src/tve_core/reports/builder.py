@@ -18,6 +18,7 @@ from tve_engine.models import ValuationInput, ValuationResult
 
 from ..agents.proposals import FINDING_TOPICS, Finding
 from ..audit import canonical_json
+from ..clock import kst
 from ..evidence.models import Evidence
 from ..llm.gateway import Gateway
 from ..llm.types import LlmRequest, Message, TextPart, ToolSpec
@@ -185,7 +186,7 @@ def engagement_table(
 ) -> TableBlock:
     """일반사항 표 (운영지침 제71조, 실무가이드 <표 7>). 보고일은 발행할 때 채운다."""
     blank = "(미기재)"
-    report_date = f"{draft.issued_at:%Y-%m-%d}" if draft.issued_at is not None else "(발행 시 기재)"
+    report_date = kst(draft.issued_at, "%Y-%m-%d") or "(발행 시 기재)"
     rows = [
         ["의뢰자", e.client or blank],
         ["의뢰자의 요구사항", e.client_request or blank],
