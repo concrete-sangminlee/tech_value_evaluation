@@ -33,6 +33,7 @@ from .periods import (
     one_period,
     title_texts,
 )
+from .scope import chapter_of
 from .state import Dropped, Row, Section, Source
 from .titles import noted
 from .units import strip_unit
@@ -99,10 +100,19 @@ class ContextReader(HeaderReader):
         self._doubt_plan(section, source)
 
     def _doubt_plan(self, section: Section, source: Source) -> None:
+        """이미 끝난 해의 값이 '추정'이나 '계획'이라고 적은 바깥 제목 아래에 있으면 알린다."""
         past = [y for y in source.years if y < dt.date.today().year]
-        if section.marks.plan and past and not any(p.note for _, p in section.header.periods):
+        if not past or any(p.note for _, p in section.header.periods):
+            return
+        marks, chapter = section.marks, chapter_of(section)
+        if marks.forecast and chapter:
             source.doubts.append(
-                "'사업계획' 같은 계획의 이름 아래에 있는 값입니다. "
+                f"'{chapter}' 아래에 있어 끝난 해의 값도 추정한 값으로 보았습니다. "
+                "결산한 값이면 원문을 보고 직접 입력하세요"
+            )
+        elif marks.plan and not marks.forecast:
+            source.doubts.append(
+                f"'{chapter or '사업계획'}' 같은 계획의 이름 아래에 있는 값입니다. "
                 "결산한 값인지 계획한 값인지 확인하세요"
             )
 

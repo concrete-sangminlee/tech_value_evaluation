@@ -8,12 +8,13 @@ from dataclasses import dataclass, field, replace
 from tve_engine.models import CurrencyUnit
 
 from ..documents.models import Block
-from .captions import Marks
+from .captions import Marks, without_plan
 from .columns import Header
 from .periods import Period
 
 Columns = Sequence[tuple[int, Period]]
 _NONE = Marks()
+LIST, INFO, HEAD = "list", "info", "head"
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,11 @@ class Level:
     order: int = 0
     marks: Marks = _NONE
     flow: str = ""
-    own: bool = False  # '당사 재무현황': 바깥 단락의 '경쟁사'가 이 안에는 걸리지 않는다
+    own: bool = False  # '당사 재무현황': 바깥 단락의 '경쟁사', '추정'이 이 안에는 걸리지 않는다
+    actual: bool = False  # '과거 실적': 바깥 단락의 '추정'이 이 안에는 걸리지 않는다
+    text: str = ""  # 번호를 뗀 제목
+    # 제목 바로 아래에 온 것: LIST(여럿을 견준 표), INFO(한 회사의 정보), HEAD(제목)
+    table: str = ""
 
 
 @dataclass
@@ -73,6 +78,8 @@ class Section:
     caption_used: bool = False  # 그 아래에서 숫자가 적힌 행을 읽었다
     caption_read: bool = False  # 그 가운데 열마다 분기나 추정을 적지 않은 표가 있었다
     caption_grouped: bool = False  # 소제목 바로 아래에 재무제표 이름이 왔다. 둘 이상의 제목이다
+    caption_table: str = ""  # 소제목 바로 아래에 온 표의 종류. Level.table과 같다
+    chapter: str = ""  # 소제목이 이어받은 '추정', '계획' 표시가 적힌 앞의 제목
     change_above: bool = False  # 연도 줄 위에 '증감'이 홀로 적혀 있었다. 두 열일 수 있다
     levels: tuple[Level, ...] = ()  # 지금 놓인 단락. 바깥 단락부터 적는다
     renamed: str = ""  # '재무상태'처럼 이름으로만 된 줄. 기간 제목이 오면 새 표의 이름이다
@@ -109,11 +116,21 @@ class Section:
     @property
     def outer_marks(self) -> Marks:
         """지금 놓인 단락의 제목들에 적힌 표시. 안쪽 단락의 것을 앞세운다."""
-        marks, own = _NONE, False
-        for level in reversed(self.levels):
-            outer = replace(level.marks, foreign="") if own else level.marks
-            marks, own = marks.over(outer), own or level.own
+        marks = _NONE
+        for level in reversed(self.standing):
+            marks = marks.over(level.marks)
         return marks
+
+    @property
+    def standing(self) -> tuple[Level, ...]:
+        """지금 놓인 단락들. 안쪽 제목이 '당사'나 '과거 실적'이면 바깥의 표시를 그만큼 뺀다."""
+        out: list[Level] = []
+        own = actual = False
+        for level in reversed(self.levels):
+            marks = without_plan(level.marks) if own or actual else level.marks
+            out.append(replace(level, marks=replace(marks, foreign="") if own else marks))
+            own, actual = own or level.own, actual or level.actual
+        return tuple(reversed(out))
 
     @property
     def changes(self) -> str:

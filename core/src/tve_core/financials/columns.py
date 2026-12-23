@@ -174,7 +174,7 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
         return found
     if _is_change_from_blank(header, tokens, found):
         return _BLANK_CHANGE
-    if reason := _rate_for_year(written, tokens, found):
+    if reason := rate_for_year(written, tokens, found):
         return reason
     return _doubted(header, tokens, notes, found, noted)
 
@@ -211,7 +211,8 @@ def _is_change_from_blank(header: Header, tokens: Sequence[str], found: Assigned
     *years, last = amounts
     if not last or len(set(amounts)) < 2:
         return False
-    if len(tokens) == len(written) and _is_full_row(written, tokens, found):
+    noted = amounts[0] != parse_number(tokens[0])  # 앞에 주석 번호가 있으면 다른 칸이 빈 행이다
+    if len(tokens) == len(written) and not noted and _is_full_row(written, tokens, found):
         return False
     unit = _unit(last)
     pairs = [abs(a - b) for a, b in combinations(years, 2)]
@@ -233,12 +234,15 @@ def _is_full_row(written: Sequence[HeaderCell], tokens: Sequence[str], found: As
     return any(abs(value - k) <= _unit(value) for k in fits)
 
 
-def _rate_for_year(written: Sequence[HeaderCell], tokens: Sequence[str], found: Assigned) -> str:
+def rate_for_year(
+    written: Sequence[HeaderCell], tokens: Sequence[str], found: Assigned, *, rated: bool = False
+) -> str:
     """한 해가 비어 증감률이 마지막 해의 금액 자리에 온 것으로 보이면 그 까닭.
 
-    '재고자산 150,000 △100'은 올해가 비고 지난해가 150,000인 행이다.
+    '재고자산 150,000 △100'은 올해가 비고 지난해가 150,000인 행이다. rated는 제목에 '증감'이라고만
+    적은 열이 비율임을 다른 행에서 확인했다는 뜻이다.
     """
-    rates = any(c.change and (c.holds == "rate" or c.versus) for c in written)
+    rates = rated or any(c.change and (c.holds == "rate" or c.versus) for c in written)
     amounts = [v for _, v in found if v is not None]
     full = sum(1 for c in written if c.kind != "note" and c.holds != "text")
     if not any(c.change for c in written) or len(amounts) < 2:
@@ -404,6 +408,22 @@ def _by_change(
                 if True in checked and False not in checked and found not in out:
                     out.append(found)
     return out[0] if len(out) == 1 else None
+
+
+def has_rates(header: Header, tokens: Sequence[str], fit: Fit) -> bool:
+    """칸이 모두 찬 행의 '증감' 열에 적힌 숫자가 증감액이 아니라 증감률인가."""
+    written = [c for c in header.order() if c.kind != "note" and c.holds != "text"]
+    rest = tokens[len(tokens) - len(written) :]
+    if len(written) < 3 or len(tokens) < len(written):
+        return False
+    if not (written[-1].change or written[1].change):
+        return False
+    known = _newest_first([(p, v) for p, v in fit.amounts if v is not None])
+    at = 1 if written[1].change else -1
+    return len(known) > 1 and bool(
+        _is_growth(rest[at], known[0][1], known[1][1], rate_only=True)
+        and not _is_near(rest[at], known[0][1] - known[1][1])
+    )
 
 
 def _agrees(column: HeaderCell, token: str, amounts: Assigned) -> bool | None:

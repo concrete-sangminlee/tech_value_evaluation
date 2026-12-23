@@ -61,6 +61,7 @@ from .layout import arranged
 from .lines import (
     LAST_NOTES,
     attached_unit,
+    broken_name,
     is_note_word,
     joined,
     plain_line,
@@ -80,7 +81,7 @@ from .periods import (
     scan_header,
     title_texts,
 )
-from .scope import mark_used, next_statement, open_level, set_caption, softened
+from .scope import mark_used, next_statement, open_level, saw_row, set_caption, softened
 from .signs import by_count, fit_signs
 from .state import Dropped, Row, Section, Source
 from .titles import EVENT_LABEL, headed, is_event
@@ -93,6 +94,12 @@ _TURNED = re.compile(r"(?:흑자|적자)\s?(?:전환|지속)\s*$")
 _CELL_SHARE = re.compile(r"(?<=[\d)])\s*\(\s*[\d.,]+\s*%\s*\)$")  # '1,500 (100%)'
 _COSTS = {"cogs", "sga", "depreciation", "amortization", "interest_expense"}
 _TOTAL = re.compile(r"[(\[]?(?:합계|소계|총계|계)[)\]]?")
+# 계정 아래에 다시 나뉜 행의 이름: 한 해의 결산한 금액인 것과, 계획이나 한 해의 일부인 것
+_WHOLE_ROW = re.compile(r"\(?(?:실적치?|결산|확정|연간|통기)(?:\([A-Z]\))?\)?")
+_PART_ROW = re.compile(
+    r"\(?(?:계획|목표|추정|예상|예산|전망|잠정|[상하]반기|제?[1-4]분기|[1-4]Q|당기|당분기|당반기|누계|누적)치?"
+    r"(?:\([A-Z]\))?\)?"
+)
 _ACCOUNT_CODE = re.compile(r"\d{1,6}")
 _CUT_CELL = re.compile(r"\W*\d[\d,. ]*(?:,\s*\d{3}|\d{3},|\.\d{3}\.\d{3})\W*(?:[천백만억]*원)?\W*")
 _DOTTED = re.compile(r"\W?[1-9]\d{0,2}\.\d{3}\W?")  # 쉼표 대신 점을 찍은 '900.000'
@@ -150,6 +157,10 @@ def _is_dated_title(text: str, tokens: Sequence[str]) -> bool:
     return any(all(re.fullmatch(r"(?:19|20)\d{2}", t) for t in some) for some in (tokens, left))
 
 
+def _is_sub_row(name: str) -> bool:
+    return any(p.fullmatch(compact(name)) for p in (_WHOLE_ROW, _PART_ROW))
+
+
 class StatementReader(CheckReader):
     """문서를 위에서 아래로 읽으며 기간·단위를 적용한다."""
 
@@ -183,8 +194,11 @@ class StatementReader(CheckReader):
         self._noted: list[Header] = []  # 제목에 없는 주석 번호가 붙은 행이 있는 표의 제목
         self._doubtful: list[Block] = []  # 옆의 금액에 견주어 한 숫자만 아주 작은 행
         self._small: list[tuple[Header, Block]] = []  # 첫 금액이 주석 번호처럼 작은 행
+        self._line_above = ""  # 이름이 두 줄에 나뉘었는지 볼 바로 윗줄
         self._crowded: list[tuple[Header, Block]] = []
         self._ordered: list[tuple[Header, Block]] = []
+        self._rated: list[Header] = []
+        self._rate_last: list[tuple[Header, Block, str]] = []
         self._remark_noted: list[Header] = []
         self._remark_small: list[tuple[Header, Block]] = []
         self._known: list[Period] = []  # 기수나 당기·전기와 해가 함께 적힌 제목의 기간
@@ -259,6 +273,8 @@ class StatementReader(CheckReader):
 
     def _block(self, i: int) -> None:
         block = self.blocks[i]
+        above = self.blocks[i - 1] if i else block
+        self._line_above = above.text if above.cells is None and block.cells is None else ""
         section = self._enter(block)
         text = normalize(block.text)
         if block.cells is None and self._is_running(block, text):
@@ -362,9 +378,9 @@ class StatementReader(CheckReader):
             self._single_year(section, i, (0, period))
         before = section.where
         for s in self._targets(section):
-            open_level(s, text)
+            ended = open_level(s, text)
             again = title in before
-            doubt = next_statement(s, text)
+            doubt = next_statement(s, text) or ended
             if doubt and doubt not in s.doubts:
                 s.doubts = (*s.doubts, doubt)
             sheet = re.match(r"'.*' 시트", s.where)
@@ -392,6 +408,7 @@ class StatementReader(CheckReader):
         cells = [c for c in self.blocks[i].cells or () if c.strip()]
         if len(cells) > 1:
             self._watch_company(section, text, alone=False)
+            saw_row(self._targets(section), [normalize(c) for c in cells])
             return self._text_row(section, i, text, cells)
         tokens = split_line(attached_unit(without_number(text))[0])[1]
         cut = [] if tokens else unread_pieces(text)
@@ -403,10 +420,13 @@ class StatementReader(CheckReader):
                 self._add_doubt(section, read_caption(text).doubt)
             return False
         found, month = read_caption(text), month_doubt(text)
+        words = text.split()
+        if is_lead_word(words[0]) or COMPANY_CELL.fullmatch(words[0]):
+            saw_row(self._targets(section), words)
         for s in self._targets(section):
-            open_level(s, text)
+            ended = open_level(s, text)
             if found.title:
-                over = set_caption(s, softened(found.marks, text), text)
+                over = set_caption(s, softened(found.marks, text), text) or ended
                 s.title, s.renamed = Marks(), ""
             elif is_plain_title(without_number(strip_unit(text))):
                 s.renamed = text  # 표 안의 묶음 이름일 수도 있다. 기간 제목이 오면 새 표로 본다
@@ -579,6 +599,18 @@ class StatementReader(CheckReader):
         group = ""
         if cells is not None:
             account, label, group = self._grouped(section, cells, account, label)
+            if account and (split := self._part_row(cells)):
+                reason = f"계정 아래에 나누어 적은 '{split}' 금액이어서"
+                self.dropped.append(Dropped(account, None, block.text, reason, quiet=True))
+                self._enter_table(section, block.anchor.page)
+                section.adjacent, section.unit_used = False, True
+                return
+        whole, reason = broken_name(self._line_above, label)
+        if whole and len(tokens) > 1 and section.header.known:
+            self.dropped.append(Dropped(whole, None, block.text, reason))
+            self._enter_table(section, block.anchor.page)
+            section.adjacent, section.unit_used = False, True
+            return
         odd = None if account or not label else odd_account(label)
         if broken and not tokens and account is None:
             return
@@ -789,8 +821,13 @@ class StatementReader(CheckReader):
         if names[0][0] == 0 and (account is None or len(names) == 1):
             section.group = ""
         first_account = match_account(names[0][1])
+        below = section.group_account if names[0][0] else ""
+        if len(names) == 1 and below and _is_sub_row(names[0][1]):
+            return match_account(below), f"{below} {names[0][1]}", ""  # '| 실적'
         if names[0][0] == 0:
             section.group_account = names[0][1] if first_account else ""
+        if first_account and len(names) == 2 and _is_sub_row(names[1][1]):
+            return first_account, names[0][1], ""  # '매출액 | 실적'
         whole = section.group_account if _TOTAL.fullmatch(compact(names[-1][1])) else ""
         if account is None and whole and len(names) == (2 if names[0][0] == 0 else 1):
             # '매출액 | 내수', '| 수출', '| 합계'의 합계
@@ -804,6 +841,14 @@ class StatementReader(CheckReader):
                 section.group = " ".join(dict.fromkeys(c for _, c in names[:at]))
         group = section.group if names[-1][0] or len(names) > 1 else ""
         return account, label, "" if not account or is_known_group(group) else group[:40]
+
+    @staticmethod
+    def _part_row(cells: list[str]) -> str:
+        """'매출액 | 계획', '| 상반기'처럼 계정의 금액을 나눈 행 가운데 한 해의 결산값이 아닌 것."""
+        first = next((n for n, c in enumerate(cells) if parse_number(c) is not None), len(cells))
+        names = [c for c in cells[:first] if c]
+        apart = len(names) > 1 or not cells[0]
+        return names[-1] if apart and names and _PART_ROW.fullmatch(compact(names[-1])) else ""
 
     @staticmethod
     def _without_rate(titles: Cells, tokens: list[str], line: str) -> Cells:

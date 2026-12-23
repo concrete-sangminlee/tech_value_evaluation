@@ -86,6 +86,17 @@ _PART = re.compile(
     r"사업부|부문별|(?:^|[\dA-Z가-힣]\s?)(?:공장|지점|호점|부문)(?![가-힣])|대상\s?기술|해당\s?기술"
     r"|(?:제품|상품|품목|지역|거래처|고객|프로젝트|과제)(?:별|군)|대상\s?(?:제품|사업)|적용\s?제품"
 )
+# 신청 회사의 거래 상대나 과제의 다른 참여자. 회사 자신과의 거래만 적은 표일 수 있다
+_PARTY = re.compile(
+    r"수요\s?기업|공동\s?연구\s?기관|참여\s?기업|특수\s?관계자"
+    r"|(?<!신규)(?<!신규 )거래처|매출처|담보"
+)
+# 표의 제목이 아니라 앞날의 수치를 적은 줄: '향후 3년간 매출 100억원 예상', '추정기간 5년'
+_QUANTITY = re.compile(
+    r"\d\s*(?:조|억|천만|백만|천|만)?\s*(?:원|달러|건|명|개사|배)(?![가-힣])|\d\s*[조억%]"
+    r"|(?:기간|수명)\D{0,4}\d|(?:증가|확대|달성|성장|개선|확보|돌파|감소)\s*(?:예상|전망|목표|추정)$"
+)
+_IN_TITLE_DATE = re.compile(r"(?<=\S)\s*(?<![가-힣])기준\s?(?:일자?|월)\s*[:：]?\s*(?=['\d])")
 SENTENCE = re.compile(r"[.。]$|[가-힣](?:다|음|임|함|됨|며|고)$")
 _ANNOUNCE = re.compile(r"(?:다음|아래|하기)(?:와|과|의)?\s|(?:같다|같습니다|같음)[.]?$")
 # 읽는 값의 뜻을 바꾸지 않는 줄: 쪽 번호, 서명, 감사와 회계기준 표시, 주석이 붙어 있다는 안내
@@ -226,6 +237,8 @@ def marks_of(text: str, *, months: bool = True) -> Marks:
     months가 False면 '9월', '1~9월'처럼 달로 적은 기간은 보지 않는다. 다른 곳에서 읽을 때 쓴다.
     """
     s = _spaced(text)
+    if (m := _IN_TITLE_DATE.search(s)) and is_table_name(s[: m.start()]):
+        s = f"{s[: m.start()]} 기준 {s[m.end() :]}"  # '재무현황 (기준일: 2025.09.30)'
     bases = set(_BASIS.findall(s))
     found = _PARTIAL.search(_FOUR_QUARTERS.sub(" ", s))
     partial = compact(found[0]) if found else ""
@@ -364,10 +377,27 @@ def is_known_group(name: str) -> bool:
     return not s or bool(_GROUP.fullmatch(s)) or statement_title(name) is not None
 
 
+def is_item(text: str) -> bool:
+    """'추정 매출액 20억원', '추정 기간 : 5년'처럼 제목이 아닌 앞날의 수치인가."""
+    bare = without_number(strip_unit(text))
+    if not _FORECAST.search(bare) or re.search(r"재무제표|계산서|상태표", bare):
+        return False
+    return bool(_QUANTITY.search(bare)) or (":" in bare and not is_table_name(bare))
+
+
+def without_plan(marks: Marks) -> Marks:
+    """추정과 계획의 표시를 뺀 것."""
+    return replace(marks, forecast=False, plan=False)
+
+
 def read_caption(text: str) -> Caption:
     """금액이 없는 줄이 새 표의 이름인지, 연도 없는 열 제목인지, 뜻을 모르는 줄인지 가린다."""
     bare = without_number(strip_unit(title_texts([text])[0]))
     marks = marks_of(bare)
+    if item := is_item(bare):
+        marks = without_plan(marks)  # 한 줄의 예상이 아래 재무제표를 추정으로 만들지 않는다
+    if item and marks == Marks():
+        return Caption(doubt=_item_doubt(bare))
     found = _named(bare, marks)
     # '법인세율 (2025년 20%, 2024년 19%)'의 %는 표의 단위가 아니다
     rates = "%" if re.search(r"(?<![\d ])\s*%", bare) else ""
@@ -394,6 +424,13 @@ def flow_name(text: str) -> str:
     return s[:40] if _FLOW.search(s) or _FLOW.search(compact(s)) else ""
 
 
+def _item_doubt(bare: str) -> str:
+    return (
+        f"'{bare[:60]}' 아래의 값입니다. 이 글이 아래 표를 두고 한 말이면 결산한 값이 아니니 "
+        "확인하세요"
+    )
+
+
 def _doubt(bare: str, marks: Marks) -> str:
     """아래 값이 회사 전체의 결산값인지 의심하게 하는 말이 있으면 그 경고."""
     written = f"'{bare[:60]}' 아래의 값입니다. "
@@ -401,6 +438,12 @@ def _doubt(bare: str, marks: Marks) -> str:
         return written + "당사와 다른 회사의 값이 섞여 있을 수 있으니 누구의 값인지 확인하세요"
     if _NAMED_LETTER.search(bare):
         return written + "글자로 가린 회사 이름이 있으니 누구의 값인지 확인하세요"
+    party = _PARTY.search(bare)
+    counted = re.search(r"[:：]|\d\s?(?:개|곳|명)", bare) or SENTENCE.search(bare)
+    if party and not marks.foreign and not counted:
+        return written + (
+            f"'{party[0]}'의 값이거나 그와 거래한 금액뿐이면 이 회사 전체의 값이 아니니 확인하세요"
+        )
     if _PART.search(bare) and not is_dated_event(bare):
         return written + "회사 전체가 아니라 일부의 값일 수 있으니 확인하세요"
     if word := condition_word(bare):

@@ -17,6 +17,7 @@ from .captions import halves, statement_title
 from .lines import as_period, section_key, segments
 from .notes import cell_mark, is_state_label
 from .periods import is_lead_word, scan_header
+from .title_rows import title_row
 from .units import find_unit, strip_unit
 
 _SIDE = re.compile(r"(?:계정)?과목|구분|항목|계정|자산|부채|자본|부채(?:및|와|·)자본|차변|대변")
@@ -65,7 +66,7 @@ def _open_corners(rows: list[Block]) -> list[Block]:
 
 
 def _tables(rows: list[Block]) -> list[Block]:
-    rows = _open_corners([_merged(row) for row in rows])
+    rows = _open_corners([title_row(_merged(row)) for row in rows])
     out: list[Block] = []
     right: list[Block] = []
     at = 0
@@ -226,6 +227,7 @@ def _lines(rows: list[Block]) -> list[Block]:
     out: list[Block] = []
     sides = False
     right: list[Block] = []  # 오른쪽 표의 주인이 다르면 왼쪽 표를 다 적은 뒤에 적는다
+    rows = [title_row(row) for row in rows]
     for n, row in enumerate(rows):
         text = normalize(row.text)
         m = _TEXT_SIDES.fullmatch(text)

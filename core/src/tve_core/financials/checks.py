@@ -10,7 +10,7 @@ from itertools import groupby
 from ..documents.models import Block
 from .accounts import parse_number
 from .captions import MAYBE_RATES, SURE_RATES
-from .columns import MIXED_DOUBT, SMALL, Fit, Header, by_order
+from .columns import MIXED_DOUBT, SMALL, Fit, Header, by_order, has_rates, rate_for_year
 from .context import ContextReader
 from .state import Dropped, Row
 
@@ -30,6 +30,8 @@ class CheckReader(ContextReader):
     _small: list[tuple[Header, Block]]
     _crowded: list[tuple[Header, Block]]  # 제목의 열보다 숫자가 많아 버린 행
     _ordered: list[tuple[Header, Block]]  # 증감으로 확인하지 못하고 순서로 읽은 행
+    _rated: list[Header]  # '증감'이라고만 적은 열이 비율임을 다른 행에서 확인한 표의 제목
+    _rate_last: list[tuple[Header, Block, str]]  # 그 열이 비율이면 끝의 금액이 비율인 행과 까닭
     _remark_noted: list[Header]  # 끝의 비고 열에 번호가 적힌 행이 있는 표의 제목
     _remark_small: list[tuple[Header, Block]]  # 비고 앞의 금액이 한두 자리인 행
 
@@ -138,6 +140,9 @@ class CheckReader(ContextReader):
             read = [b for h, b in self._ordered if h is header]
             if 0 < len(read) <= more:
                 self._drop_rows(read, told)
+        for header, block, reason in self._rate_last:
+            if any(header is h for h in self._rated):
+                self._drop_rows([block], reason)
         note = "마지막 숫자가 비고의 주석 번호이고 한 해의 금액이 빈 것으로 보여"
         self._drop_rows(
             [b for h, b in self._remark_small if any(h is n for n in self._remark_noted)], note
@@ -161,6 +166,10 @@ class CheckReader(ContextReader):
             if len(tokens) > len(written) + header.has_note:
                 self._crowded.append((header, block))
             return
+        if has_rates(header, tokens, fit):
+            self._rated.append(header)
+        elif reason := rate_for_year(written, tokens, fit.amounts, rated=True):
+            self._rate_last.append((header, block, reason))
         if len(tokens) <= len(columns) and len(fit.amounts) > 1 and not fit.sure:
             self._ordered.append((header, block))
         if written[-1].holds != "text" or not SMALL.match(tokens[-1]) or tokens[-1] == "0":

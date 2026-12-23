@@ -6,8 +6,8 @@ import re
 from collections.abc import Iterable
 
 from ..documents.models import Block
-from ..evidence.verify import normalize
-from .accounts import join_signs, parse_number
+from ..evidence.verify import compact, normalize
+from .accounts import join_signs, match_account, parse_number
 from .columns import amount_tokens
 from .periods import Period, one_period
 from .spelling import CIRCLED
@@ -29,6 +29,8 @@ _SHARE_AFTER = re.compile(
 )
 _UNIT_AFTER = re.compile(r"(?<=\d)\)?(천원|백만원|억원|원)(?=\s|$)")
 _AMOUNT_LIKE = re.compile(r"(?<!\S)[(△▲\-]*\d[\d,.]*")
+# 두 줄에 나뉜 이름의 첫 줄이면 다른 계정이 되는 말: '계속영업' / '영업이익'
+_FIRST_PART = re.compile(r"(?:계속|중단)영업|매각예정|비|법인세(?:비용)?차감[전후]|장기성?")
 LAST_NOTES = re.compile(r"(?<=\s)\d{1,2}(?:\s?,\s?\d{1,2})+$")
 _BULLET_NUMBER = re.compile(r"^(?:\(\d{1,2}\)|\d{1,2}\))\s*(?=[가-힣A-Z])")
 _DASHED_NAME = re.compile(r"^\s*[\-·•◦○●□■▶]\s*(?=[가-힣\[(])")  # '- 매출액 1,500,000'
@@ -75,6 +77,21 @@ def split_line(text: str) -> tuple[str, list[str]]:
     words = _words(text)
     start = next((n for n, w in enumerate(words) if amount_tokens([w])), len(words))
     return " ".join(words[:start]), amount_tokens(words[start:])
+
+
+def broken_name(above: str, label: str) -> tuple[str, str]:
+    """이름이 두 줄에 나뉘어 적힌 행이면 그 계정과 까닭.
+
+    '판매비와' 아래의 '관리비', '계속영업' 아래의 '영업이익'은 윗줄까지 읽어야 뜻을 안다.
+    """
+    first, account = compact(above), match_account(label) if label else None
+    if not first or re.search(r"\d", first):
+        return "", ""
+    if account:
+        named = _FIRST_PART.fullmatch(first)
+        return (account, f"윗줄의 '{first}'까지 이름이면 다른 계정이어서") if named else ("", "")
+    whole = match_account(above + label) or match_account(f"{above} {label}")
+    return (whole, "이름이 두 줄에 나뉘어 적혀 있어") if whole else ("", "")
 
 
 def is_note_word(word: str) -> bool:

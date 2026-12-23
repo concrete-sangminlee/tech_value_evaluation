@@ -3083,3 +3083,252 @@ def test_ordinary_lines_give_no_doubt(lines: tuple[str, ...]) -> None:
     fx = read(pdf(*first, "재무상태표", *table, "자산총계 2,000 1,800", end))
     assert amounts(fx, "revenue") == {"2025": 1500, "2024": 1200}
     assert not told(fx, "가정") and not told(fx, "회사") and not told(fx, "일부")
+
+
+HEAD = ("구분", "2025년", "2024년")
+SALES = ("매출액", "1,500,000", "1,200,000")
+OTHER = (HEAD, ("감가상각비", "77,000", "71,000"))
+PLAIN = {"2025": 1500000, "2024": 1200000}
+
+
+def lines_and_rows(kind: str, *rows: str | tuple[str, ...]) -> Document:
+    """같은 내용을 글줄로 된 PDF나 칸이 있는 시트로 만든다."""
+    cells = [(r,) if isinstance(r, str) else r for r in rows]
+    if kind == "pdf":
+        return pdf(*(" ".join(c for c in row if c) for row in cells))
+    return xlsx(Sheet1=[list(row) for row in cells])
+
+
+KINDS = pytest.mark.parametrize("kind", ["xlsx", "pdf"])
+
+
+@pytest.mark.parametrize("unit", [("", "(단위: 천원)"), ("(단위: 천원)", ""), ("", "단위 : 천원")])
+@pytest.mark.parametrize(
+    "title", ["추정 재무제표", "2025년 3분기 재무현황", "5. 추정 손익", "2025년 상반기 손익계산서"]
+)
+def test_title_with_the_unit_in_the_same_row(title: str, unit: tuple[str, str]) -> None:
+    fx = read(xlsx(Sheet1=[[title, *unit], list(HEAD), list(SALES)]))
+    found = amounts(fx, "revenue")
+    assert sorted(found.values()) == [1200000, 1500000] and "2025" not in found
+    rows = [[title.replace("추정", "경쟁사"), *unit], list(HEAD), list(SALES)]
+    if "추정" in title:
+        assert not amounts(read(xlsx(Sheet1=rows)), "revenue")
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "title",
+    [
+        "재무현황 - 추정",
+        "가나다(주) 재무제표 - 2025년 3분기",
+        "추정 재무제표 1",
+        "재무현황(25.09)",
+        "재무현황 2025.09",
+        "25.09 손익현황",
+        "재무현황 (기준일: 2025.09.30)",
+        "요약 재무현황 (2025.09)",
+        "추정 재무제표(2024~2025)",
+    ],
+)
+def test_marks_at_the_end_of_a_title(kind: str, title: str) -> None:
+    fx = read(lines_and_rows(kind, title, "(단위: 천원)", HEAD, SALES))
+    found = amounts(fx, "revenue")
+    assert 1500000 in found.values() and "2025" not in found
+
+
+@KINDS
+@pytest.mark.parametrize("title", ["경쟁사 현황 - 한빛전자", "5. 경쟁사 현황 1", "경쟁사 현황 ①"])
+def test_other_company_in_a_title_with_a_dash_or_a_number(kind: str, title: str) -> None:
+    own = ("4. 재무현황", "(단위: 천원)", HEAD, SALES)
+    fx = read(lines_and_rows(kind, *own, title, "(단위: 천원)", *OTHER))
+    assert amounts(fx, "revenue") == PLAIN and not amounts(fx, "depreciation")
+
+
+@KINDS
+@pytest.mark.parametrize("chapter", ["3. 사업계획", "Ⅲ. 사업화 계획", "□ 사업계획", "사업계획"])
+@pytest.mark.parametrize("between", ["당사는 매출 확대를 기대하고 있다.", "아래 표와 같다."])
+def test_plan_chapter_lasts_through_sentences(kind: str, chapter: str, between: str) -> None:
+    head = ("구분", "2025년", "2026년")
+    rows = (chapter, between, "가. 손익계산서", "(단위: 천원)", head, SALES)
+    fx = read(lines_and_rows(kind, *rows))
+    assert told(fx, "계획") and "2026" not in amounts(fx, "revenue")
+
+
+@KINDS
+@pytest.mark.parametrize("chapter", ["4. 재무계획", "4. 자금 계획", "Ⅴ. 재무추정", "□ 추정"])
+@pytest.mark.parametrize(
+    "title", ["가. 최근 2개년 재무현황", "가. 과거 실적", "가. 당사 재무현황", "가. 결산 현황"]
+)
+def test_actual_heading_in_a_forecast_chapter(kind: str, chapter: str, title: str) -> None:
+    fx = read(lines_and_rows(kind, chapter, title, "(단위: 천원)", HEAD, SALES))
+    assert amounts(fx, "revenue") == PLAIN
+    neutral = read(lines_and_rows(kind, chapter, "가. 손익계산서", "(단위: 천원)", HEAD, SALES))
+    assert "2025" not in amounts(neutral, "revenue")
+    assert told(neutral, chapter.split(" ", 1)[1])
+
+
+@KINDS
+@pytest.mark.parametrize("mark", ["- ", "• ", "· ", ""])
+def test_later_tables_of_a_forecast_chapter_keep_the_mark(kind: str, mark: str) -> None:
+    first = (f"{mark}비용 현황", "(단위: 천원)", *OTHER)
+    second = (f"{mark}손익 현황", "(단위: 천원)", HEAD, SALES)
+    after = ("□ 재무상태표", "(단위: 천원)", HEAD, ("자산총계", "2,500,000", "2,300,000"))
+    fx = read(lines_and_rows(kind, "□ 추정 재무제표", *first, *second, *after))
+    assert "2025" not in amounts(fx, "revenue") and "2025" not in amounts(fx, "depreciation")
+    assert told(fx, "추정 재무제표") and amounts(fx, "total_assets")["2025"] == 2500000
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "title",
+    [
+        "[붙임 1] 재무제표",
+        "별첨 1. 재무제표",
+        "※ 별첨: 재무제표",
+        "부록",
+        "참고자료",
+        "표준재무제표증명",
+        "<표 2> 당사 재무현황",
+        "(1) 당사 재무현황",
+        "당사",
+    ],
+)
+@pytest.mark.parametrize("chapter", ["5. 매출 추정", "5. 경쟁사 현황"])
+def test_titles_that_end_the_marks(kind: str, chapter: str, title: str) -> None:
+    before = (chapter, "(단위: 천원)", *OTHER)
+    fx = read(lines_and_rows(kind, *before, title, "(단위: 천원)", HEAD, SALES))
+    assert amounts(fx, "revenue") == PLAIN and "2025" not in amounts(fx, "depreciation")
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "heads",
+    [
+        ("제2장 재무추정", "제1절 비용 추정", "제2절 원가 추정", "제3장 재무현황"),
+        ("2. 경쟁사 현황", "가. 한빛전자", "나. 두리정밀", "2. 재무현황"),
+        ("□ 재무추정", "○ 비용 추정", "○ 원가 추정", "□ 재무현황"),
+    ],
+)
+def test_heading_of_the_same_or_a_higher_level(kind: str, heads: tuple[str, ...]) -> None:
+    chapter, one, two, own = heads
+    table = ("(단위: 천원)", *OTHER)
+    rows = (chapter, one, *table, two, *table, own, "(단위: 천원)", HEAD, SALES)
+    fx = read(lines_and_rows(kind, *rows))
+    assert amounts(fx, "revenue") == PLAIN and "2025" not in amounts(fx, "depreciation")
+
+
+@KINDS
+@pytest.mark.parametrize("fact", ["○ 주요 경쟁사 : 한빛전자", "- 자회사 : 한빛테크"])
+@pytest.mark.parametrize("title", ["□ 재무현황", "□ 손익계산서"])
+def test_fact_line_is_not_a_mark(kind: str, fact: str, title: str) -> None:
+    before = ("□ 회사 개요", "- 설립일 : 2015.03.02", fact)
+    fx = read(lines_and_rows(kind, *before, title, "(단위: 천원)", HEAD, SALES))
+    assert amounts(fx, "revenue") == PLAIN and not told(fx, "표시 아래에")
+
+
+@KINDS
+@pytest.mark.parametrize("title", ["재무현황", "요약 재무현황", "손익계산서"])
+@pytest.mark.parametrize("section", ["2) 경쟁사 현황", "경쟁사 현황"])
+def test_own_statement_after_a_list_of_competitors(kind: str, section: str, title: str) -> None:
+    names = (("기업명", "주요제품", "소재지"), ("한빛전자", "센서", "대전"))
+    fx = read(lines_and_rows(kind, section, *names, title, "(단위: 천원)", HEAD, SALES))
+    assert amounts(fx, "revenue") == PLAIN and told(fx, "경쟁사 현황")
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "line",
+    [
+        "향후 3년간 매출 100억원 예상",
+        "2026년 추정 매출액 20억원",
+        "· 2027년 매출 50억원 달성 목표",
+        "- 추정 기간 : 5년",
+        "시장규모 3,900억원(2025년 추정)",
+    ],
+)
+@pytest.mark.parametrize("title", ["손익계산서", ""])
+def test_line_with_a_forecast_is_not_a_title(kind: str, line: str, title: str) -> None:
+    named = (title,) if title else ()
+    fx = read(lines_and_rows(kind, "회사 개요", line, *named, "(단위: 천원)", HEAD, SALES))
+    assert amounts(fx, "revenue") == PLAIN
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize(
+    "names", [("계획", "실적"), ("실적", "목표"), ("추정", "실적"), ("예산", "결산")]
+)
+def test_plan_rows_below_an_account(names: tuple[str, str], copied: bool) -> None:
+    rows: list[list[str]] = [["(단위: 천원)"], ["구분", "", "2025년", "2024년"]]
+    for account, amount in (("매출액", 1500), ("매출원가", 900)):
+        for n, name in enumerate(names):
+            size = amount if name in ("실적", "결산") else amount + 300
+            first = account if copied or n == 0 else ""
+            rows.append([first, name, f"{size:,},000", f"{size - 100:,},000"])
+    fx = read(xlsx(Sheet1=rows))
+    assert amounts(fx, "revenue") == {"2025": 1500000, "2024": 1400000}
+    assert amounts(fx, "cogs") == {"2025": 900000, "2024": 800000}
+
+
+@pytest.mark.parametrize("last", ["연간", ""])
+def test_half_year_rows_below_an_account(last: str) -> None:
+    rows = [["(단위: 천원)"], ["구분", "", "2025년", "2024년"]]
+    rows += [["매출액", "상반기", "600,000", "500,000"], ["", "하반기", "900,000", "700,000"]]
+    rows += [["", last, "1,500,000", "1,200,000"]] if last else []
+    fx = read(xlsx(Sheet1=rows))
+    assert amounts(fx, "revenue") == (PLAIN if last else {}) and (last or told(fx, "상반기"))
+
+
+@KINDS
+@pytest.mark.parametrize(
+    "title",
+    ["1. 수요기업 재무현황", "공동연구기관 재무현황", "특수관계자와의 거래", "주요 거래처 현황"],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_table_of_another_party_is_told(kind: str, title: str, first: bool) -> None:
+    table = (title, "(단위: 천원)", HEAD, ("매출채권", "5,000", "4,000"))
+    own = ("2. 재무현황", "(단위: 천원)", HEAD, SALES)
+    fx = read(lines_and_rows(kind, *((*table, *own) if first else (*own, *table))))
+    assert amounts(fx, "revenue") == PLAIN and told(fx, title.split(". ")[-1])
+
+
+def test_short_names_of_equity_and_net_income() -> None:
+    rows = (HEAD, SALES, ("순이익", "130,000", "90,000"), ("자기자본", "1,300,000", "1,150,000"))
+    fx = read(lines_and_rows("pdf", "(단위: 천원)", *rows))
+    assert amounts(fx, "net_income")["2025"] == 130000
+    assert amounts(fx, "total_equity")["2025"] == 1300000
+
+
+@pytest.mark.parametrize(
+    ("head", "full", "row"),
+    [
+        ("구분 2025년 2024년 증감", "매출액 152.3 121.8 25.0", "감가상각비 4.5 100.0"),
+        (
+            "구분 2025년 증감 2024년 증감 2023년",
+            "매출액 152.3 25.0 121.8 21.3 100.4",
+            "감가상각비 4.5 12.5 4.0 100.0",
+        ),
+        (
+            "구분 주석 2025년 2024년 2023년 증감액 증감",
+            "매출액 4 152.3 121.8 100.4 30.5 25.0",
+            "감가상각비 7 45.0 40.0 5.0 12.5",
+        ),
+    ],
+)
+def test_rate_or_change_in_the_place_of_a_blank_year(head: str, full: str, row: str) -> None:
+    fx = read(pdf("(단위: 억원)", head, full, row))
+    assert amounts(fx, "revenue")["2025"] == 152.3
+    assert not amounts(fx, "depreciation") and told(fx, row)
+
+
+@pytest.mark.parametrize(
+    ("first", "row"),
+    [
+        ("판매비와", "관리비 400,000 330,000"),
+        ("감가상각비", "45,000 40,000"),
+        ("계속영업", "영업이익 9,000 1,000"),
+        ("비", "유동자산 1,800,000 1,700,000"),
+    ],
+)
+def test_name_broken_over_two_lines_is_refused(first: str, row: str) -> None:
+    fx = read(pdf("(단위: 천원)", " ".join(HEAD), " ".join(SALES), first, row))
+    assert {v.account for v in fx.values} == {"revenue"} and told(fx, row)
