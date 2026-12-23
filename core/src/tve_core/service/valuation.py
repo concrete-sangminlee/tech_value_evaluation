@@ -65,7 +65,7 @@ class ValuationLayer(JobsLayer):
             changed: list[dict[str, Any]] = []
             notices: list[str] = []
             if accept:
-                draft, undo, notices = self._accept(draft, proposal, undo)
+                draft, undo, changed, notices = self._accept(draft, proposal, undo, records)
             else:
                 if proposal.status == "accepted":
                     draft, changed, notices = self._withdraw(draft, proposal, records)
@@ -86,9 +86,16 @@ class ValuationLayer(JobsLayer):
         return Decision(**proposal.model_dump(), notice=". ".join(notices))
 
     def _accept(
-        self, draft: dict[str, Any], p: Proposal, undo: dict[str, Any] | None
-    ) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
-        """제안 값을 넣은 입력, 되돌릴 때 쓸 수용 전 상태, 안내. 넣을 수 없으면 StateError."""
+        self,
+        draft: dict[str, Any],
+        p: Proposal,
+        undo: dict[str, Any] | None,
+        records: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]], list[str]]:
+        """제안 값을 넣은 입력, 수용 전 상태, 함께 고칠 다른 제안 기록, 안내.
+
+        넣을 수 없으면 StateError.
+        """
         if p.key.startswith("royalty.") and not isinstance(draft.get("royalty"), dict):
             raise StateError(
                 "로열티공제법 입력이 없는 평가입니다. 입력 화면에서 로열티공제법을 먼저 켜세요"
@@ -96,10 +103,9 @@ class ValuationLayer(JobsLayer):
         problem = rules.unit_problem(draft, p)
         if problem:
             raise StateError(
-                f"{p.label}: {problem}. 그대로 넣으면 자릿수가 틀리므로 반영하지 않았습니다. "
+                f"{p.label}: {problem}. 그대로 넣으면 자릿수가 틀릴 수 있어 반영하지 않았습니다. "
                 "환산한 값을 입력 화면에 직접 적으세요"
             )
-        applied = p.status == "accepted" and rules.same(rules.get(draft, p.key), p.value)
         new, before = rules.put(draft, p.key, p.value)
         old_errors = validation_errors(draft)[1]
         section = p.key.split(".", 1)[0]
@@ -126,13 +132,36 @@ class ValuationLayer(JobsLayer):
             notices.append(
                 f"함께 쓸 수 없는 다른 방식의 값을 비웠습니다 ({emptied}). 거절하면 되돌립니다"
             )
-        if p.key in rules.MONEY_KEYS and p.unit not in rules.UNITS:
+        model_1 = rules.get(new, "economic_life.method") == "tct_model1"
+        if before.get("filled"):
+            weights = ", ".join(f"{w:g}" for w in rules.get(new, rules.LIFE_WEIGHTS))
+            notices.append(
+                f"영향요인 가중치가 비어 있어 실무가이드 표 17의 가중치({weights})를 함께 "
+                "넣었습니다. 거절하면 되돌립니다"
+                + (" (지금 고른 TCT 모델 Ⅰ은 가중치를 쓰지 않습니다)" if model_1 else "")
+            )
+        elif (
+            p.key == rules.LIFE_SCORES
+            and not model_1
+            and len(set(rules.get(new, rules.LIFE_WEIGHTS) or [])) <= 1
+        ):
+            notices.append(
+                "저장된 가중치대로 모든 항목을 같은 비중으로 계산합니다. 표 17의 가중치로 "
+                "계산하려면 입력 화면에서 가중치를 적으세요"
+            )
+        if p.key in rules.MONEY_KEYS and not rules.unit_of(p):
             unit = rules.get(draft, "meta.currency_unit")
             notices.append(f"제안에 금액 단위가 없습니다. {unit} 기준 값이 맞는지 확인하세요")
         if not old_errors and broken:
             notices.append(f"입력 오류가 생겼습니다: {broken[0]}")
-        # 이미 반영된 제안을 다시 수용하면 처음 수용 전 상태를 그대로 둔다
-        return new, (undo if applied else before), notices
+        holder = rules.applied(draft, p.key, records)
+        if holder == p.id:
+            # 이미 반영된 제안을 다시 수용하면 처음 수용 전 상태를 그대로 둔다
+            return new, undo, [], notices
+        # 앞서 수용했던 제안이면 그 자리에서 빼고 맨 뒤에 다시 잇는다
+        changed = rules.relink(records, p.id, undo) if p.status == "accepted" else []
+        before |= {"after": holder, "order": rules.next_order(p.key, records)}
+        return new, before, changed, notices
 
     def _withdraw(
         self, draft: dict[str, Any], p: Proposal, records: list[dict[str, Any]]
@@ -145,22 +174,20 @@ class ValuationLayer(JobsLayer):
             for r in records
             if r["id"] != p.id and r["key"] == p.key and r["status"] == "accepted"
         ]
-        # 이 제안의 값을 '수용 전 값'으로 기억하는 제안은 그 앞의 값으로 돌아가게 한다
-        relinked = [
-            {**r, "undo": {**undo, "cleared": {**undo["cleared"], **r["undo"]["cleared"]}}}
-            for r in others
-            if undo and r.get("undo") and rules.same(r["undo"]["before"], p.value)
-        ]
+        relinked = rules.relink(records, p.id, undo)
         current = rules.get(draft, p.key)
-        if not rules.same(current, p.value):
+        holder = rules.applied(draft, p.key, records)
+        if not rules.same(current, p.value) or (undo and holder is None):
             now_text = "비어 있습니다" if current is None else f"{current}입니다"
             return (
                 draft,
                 relinked,
                 [f"입력 값은 수용한 뒤 바뀌어 그대로 두었습니다. 지금 {now_text}"],
             )
-        if any(rules.same(r["value"], current) for r in others):
-            return draft, relinked, ["같은 값의 다른 제안이 수용되어 있어 입력 값은 그대로입니다"]
+        shared = any(rules.same(r["value"], current) for r in others)
+        same_value = "같은 값의 다른 제안이 수용되어 있어 입력 값은 그대로입니다"
+        if shared and (holder != p.id or not undo):
+            return draft, relinked, [same_value]
         if not undo:
             return (
                 draft,
@@ -170,6 +197,8 @@ class ValuationLayer(JobsLayer):
         new = rules.take_back(draft, p.key, undo)
         back = "빈 값" if undo["before"] in (None, []) else undo["before"]
         notices = [f"입력 값을 수용 전 상태({back})로 되돌렸습니다"]
+        if shared and rules.same(undo["before"], current):
+            notices = [same_value]
         old_errors = validation_errors(draft)[1]
         broken = [e for e in validation_errors(new)[1] if e not in old_errors]
         if not old_errors and broken:

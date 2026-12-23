@@ -82,6 +82,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         draft, errors = service.input_draft(user, pid)
         latest = service.latest_valuation(user, pid)
         report = service.latest_report(user, pid)
+        qa = service.report_view(user, pid).qa if report else None  # 보고서 화면과 같은 QA
         engagement = service.engagement(user, pid)
         bench = service.benchmark(user, pid)
         project = service.project(user, pid)
@@ -106,7 +107,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             external_outcomes=external_outcomes(latest[2]) if latest else [],
             review_comments=service.review_comments(user, pid),
             report=report[1] if report else None,
-            qa=report[2] if report else None,
+            qa=qa,
             terms=service.terms(user, pid),
             llm_ready=service.gateway is not None,
             usage=service.usage(user, pid),
@@ -133,7 +134,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             todo_hints=TODO_HINTS,
             evaluator_options=service.users_with_role(Role.EVALUATOR),
             hints=quality_hints(
-                report[2] if report else None,
+                qa,
                 engagement,
                 draft,
                 service.input_notes(user, pid),
@@ -394,8 +395,16 @@ def register(app: FastAPI, ui: Ui) -> None:
         request: Request, pid: str, username: str = Form(), action: str = Form("add")
     ) -> Response:
         await check_csrf(request)
-        service.set_member(user_of(request), pid, username.strip(), action == "add")
-        flash(request, f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}")
+        _, redrafted = service.change_member(
+            user_of(request), pid, username.strip(), action == "add"
+        )
+        text = f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}"
+        if redrafted:
+            text += (
+                ". 보고서 초안의 평가자 표에도 바로 반영했습니다. 이미 검토나 승인을 받았으면 "
+                "다시 받아야 합니다"
+            )
+        flash(request, text)
         return back(pid, "#members")
 
     @app.post("/projects/{pid}/revision")

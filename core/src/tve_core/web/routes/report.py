@@ -55,6 +55,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             project=project,
             draft=view.draft,
             qa=view.qa,
+            notices=view.notices,
             outdated=view.outdated,
             missing_files=service.missing_issued_files(user, pid),
             pick=request.query_params.get("pick", ""),

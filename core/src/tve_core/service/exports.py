@@ -36,7 +36,8 @@ from ..storage import (
     now,
 )
 from ._common import StateError, _must, _report_sha, _utc, log
-from .reports import ReportsLayer, _load_draft
+from ._report_drafts import _load_draft
+from .reports import ReportsLayer
 
 ISSUED_FILE = "issued_file"  # RecordRow.kind: 발행본 파일의 저장소 키
 ISSUED_FORMATS = {"docx": "DOCX", "hwpx": "HWPX", "xlsx": "엑셀 모델"}

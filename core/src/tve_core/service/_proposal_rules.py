@@ -11,11 +11,14 @@ import copy
 from typing import Any, NamedTuple
 
 from tve_engine.models import CurrencyUnit
+from tve_engine.scoring import LIFE_FACTORS
 
 from ..agents.proposals import Proposal
 
 UNITS = frozenset(u.value for u in CurrencyUnit)
 MONEY_KEYS = frozenset({"revenue.base_year_revenue", "revenue.values", "revenue.market_size"})
+LIFE_SCORES = "economic_life.factor_scores"
+LIFE_WEIGHTS = "economic_life.factor_weights"
 
 
 class Need(NamedTuple):
@@ -129,12 +132,19 @@ def unmet(draft: dict[str, Any], key: str) -> Need | None:
     return None
 
 
+def unit_of(p: Proposal) -> str:
+    """제안에 적힌 단위. 예전 제안에는 '억 원'처럼 띄어 쓴 것도 있어 공백을 뺀다."""
+    return "".join((p.unit or "").split())
+
+
 def unit_problem(draft: dict[str, Any], p: Proposal) -> str | None:
-    """금액 제안의 단위가 평가 금액 단위와 다르면 그 설명. 숫자만 옮기면 자릿수가 틀린다."""
-    unit = get(draft, "meta.currency_unit")
-    if p.key not in MONEY_KEYS or not unit or p.unit not in UNITS or p.unit == unit:
+    """금액 제안의 단위가 평가 금액 단위와 다르거나 모르는 단위면 그 설명 (숫자만 옮기면 틀린다)."""
+    unit, given = get(draft, "meta.currency_unit"), unit_of(p)
+    if p.key not in MONEY_KEYS or not unit or not given or given == unit:
         return None
-    return f"제안 단위({p.unit})가 평가 금액 단위({unit})와 다릅니다"
+    if given not in UNITS:
+        return f"제안 단위({given})를 알 수 없습니다 (평가 금액 단위는 {unit})"
+    return f"제안 단위({given})가 평가 금액 단위({unit})와 다릅니다"
 
 
 def notes(draft: dict[str, Any], p: Proposal) -> list[str]:
@@ -164,13 +174,76 @@ def put(draft: dict[str, Any], key: str, value: Any) -> tuple[dict[str, Any], di
             _set(out, path, None)
     parent, _, leaf = key.rpartition(".")
     undo = {"had": leaf in (get(out, parent) or {}), "before": get(out, key), "cleared": cleared}
+    if (
+        key == LIFE_SCORES
+        and not get(out, key)
+        and not get(out, LIFE_WEIGHTS)
+        and len(value) == len(LIFE_FACTORS)
+    ):
+        # 입력 화면에서 점수를 처음 적을 때와 같이 표 17의 가중치를 함께 넣는다
+        weights = [i.weight for i in LIFE_FACTORS]
+        had = "factor_weights" in (get(out, parent) or {})
+        filled = {"had": had, "before": get(out, LIFE_WEIGHTS), "value": weights}
+        undo["filled"] = {LIFE_WEIGHTS: filled}
     undo["created"] = _set(out, key, copy.deepcopy(value))
+    for path, entry in undo.get("filled", {}).items():
+        _set(out, path, list(entry["value"]))
     return out, undo
+
+
+def applied(draft: dict[str, Any], key: str, records: list[dict[str, Any]]) -> str | None:
+    """지금 입력에 들어 있는 값을 넣은 제안의 id. 그 뒤 평가자가 값을 바꿨으면 None.
+
+    값이 같은 제안이 여럿일 수 있으므로 값이 아니라 수용한 순서로 가린다.
+    """
+    accepted = [r for r in records if r["key"] == key and r["status"] == "accepted"]
+    last = max((_order(r) for r in accepted), default=0)
+    for r in accepted:  # 순서가 없는 예전 기록끼리는 값이 같은 것을 고른다
+        if _order(r) == last and same(r["value"], get(draft, key)):
+            return str(r["id"])
+    return None
+
+
+def next_order(key: str, records: list[dict[str, Any]]) -> int:
+    return 1 + max((_order(r) for r in records if r["key"] == key), default=0)
+
+
+def _order(record: dict[str, Any]) -> int:
+    return int((record.get("undo") or {}).get("order", 0))
+
+
+def relink(
+    records: list[dict[str, Any]], proposal_id: str, undo: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """이 제안의 값을 갈아 끼운 제안들이 그 앞의 상태로 돌아가게 고친 기록.
+
+    이 제안의 수용 전 상태를 모르면(예전 기록) 뒤 제안의 수용 전 상태도 모르는 것이 된다.
+    """
+    out = []
+    for r in records:
+        own = r.get("undo")
+        if r["status"] != "accepted" or not own or own.get("after") != proposal_id:
+            continue
+        merged = undo and {
+            **undo,
+            "order": own["order"],
+            "cleared": {**undo["cleared"], **own["cleared"]},
+        }
+        out.append({**r, "undo": merged})
+    return out
 
 
 def take_back(draft: dict[str, Any], key: str, undo: dict[str, Any]) -> dict[str, Any]:
     """제안을 수용하기 전 값으로 되돌린 새 입력. 그 사이 평가자가 바꾼 다른 값은 그대로 둔다."""
     out = copy.deepcopy(draft)
+    for path, entry in (undo.get("filled") or {}).items():
+        if not same(get(out, path), entry["value"]):
+            continue  # 평가자가 그 뒤 고친 값은 둔다
+        if entry["had"]:
+            _set(out, path, entry["before"])
+        else:
+            parent, _, name = path.rpartition(".")
+            del get(out, parent)[name]
     if undo.get("had"):
         _set(out, key, undo.get("before"))
     else:

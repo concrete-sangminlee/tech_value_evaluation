@@ -56,6 +56,7 @@ AUTHOR_ACTIONS = frozenset(
         "proposal.reject",
         "report.edit",
         "report.add_sentence",
+        "report.remove_sentence",
         "report.approve_section",
         "terms.update",
         "project.engagement",

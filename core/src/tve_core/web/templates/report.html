@@ -7,15 +7,16 @@
 {% set origin_label = {'ai': 'AI 작성', 'finding': '분석 결과', 'evaluator': '평가자 작성', 'template': '정형 문구'} %}
 {% set listed = evidence | map(attribute='id') | list %}
 {# 근거 목록은 화면에 한 번만 싣는다. 폼에는 인용한 근거만 그려 두고, 폼을 열면 static/report.js가
-   나머지를 채운다. 스크립트가 없어도 인용한 근거는 그대로 저장되고, 링크로 전체 목록을 연다. #}
-{% macro choice(e, checked) %}<label class="pick"><input type="checkbox" name="evidence" value="{{ e.id }}" {% if checked %}checked{% endif %}>
+   나머지를 채운다. 스크립트가 없어도 인용한 근거는 그대로 저장되고, 링크로 전체 목록을 연다.
+   뒤로 가면 브라우저가 고른 상태를 칸 순서대로 되살려 다른 근거에 붙이므로 autocomplete를 끈다. #}
+{% macro choice(e, checked) %}<label class="pick"><input type="checkbox" name="evidence" value="{{ e.id }}" autocomplete="off" {% if checked %}checked{% endif %}>
     <strong>{{ e.title or e.url or e.database or e.source_type.value }}</strong>{% if e.anchor %} · {{ e.anchor.locator }}{% endif %} · 신뢰도 {{ e.reliability.value }}
     <span class="muted">{{ (e.quote or e.note or '')[:120] }}</span></label>{% endmacro %}
 {% macro picker(selected, where, action) %}{% set full = pick == where or (failed and failed.action == action) %}{% set gone = selected | reject('in', listed) | select('in', draft.evidence) | list %}{% if evidence or gone %}
 <fieldset class="picker"{% if not full %} data-fill="evidence-list"{% endif %}><legend>근거 (자료함·AI 분석에서 등록한 근거)</legend>
   <input type="hidden" name="evidence_shown" value="1">
   {% for e in evidence if full or e.id in selected %}{{ choice(e, e.id in selected) }}{% endfor %}
-  {% for id in gone %}{% set e = draft.evidence[id] %}<label class="pick"><input type="checkbox" name="evidence" value="{{ id }}" checked>
+  {% for id in gone %}{% set e = draft.evidence[id] %}<label class="pick"><input type="checkbox" name="evidence" value="{{ id }}" autocomplete="off" checked>
     <strong>{{ e.title or e.url or e.database or e.source_type.value }}</strong> · 자료함에서 지운 근거
     <span class="muted">{{ (e.quote or e.note or '')[:120] }}</span></label>{% endfor %}
   {% if not full %}<noscript><p><a href="/projects/{{ project.id }}/report?pick={{ where | urlencode }}#{{ where }}">다른 근거도 고르기</a></p></noscript>{% endif %}
@@ -58,9 +59,9 @@
     <li class="issue-{{ i.severity }}">[{{ severity_label.get(i.severity, i.severity) }}] {{ i.message }}{% if i.section_id %} (<a href="#{{ i.sentence_id or i.section_id }}">{{ titles.get(i.section_id, i.section_id) }}{% if i.sentence_id %} 문장{% endif %}</a>){% endif %} <span class="muted" title="점검 코드">{{ i.code }}</span></li>
     {% else %}<li class="muted">문제 없음</li>{% endfor %}
   </ul>
-  {% if draft.warnings and not locked %}
+  {% if notices and not locked %}
   <h3 class="h-table">초안을 만들 때 생긴 알림</h3>
-  <ul>{% for w in draft.warnings %}<li class="issue-warning">{{ w }}</li>{% endfor %}</ul>
+  <ul>{% for w in notices %}<li class="issue-warning">{{ w }}</li>{% endfor %}</ul>
   {% endif %}
 </section>
 
