@@ -1145,6 +1145,21 @@ def test_change_amount_and_rate_columns(name: str) -> None:
     assert amounts(fx, "revenue") == {"2025": 1_500_000, "2024": 1_200_000}
 
 
+@pytest.mark.parametrize("name", ["대비(%)", "대비", "대비 증감률"])
+def test_last_term_before_a_versus_column_is_a_period(name: str) -> None:
+    """'당기 전기 대비(%)'를 '당기'와 '전기 대비'로 읽으면 전기 값이 당기 값이 된다."""
+    header = f"구분 주석 당기 전기 {name}"
+    fx = read(pdf(*WON, header, "매출액 29 287 (89.9)", "매출원가 12 32 113 (71.7)"))
+    assert amounts(fx, "revenue") == {"당기": 29, "전기": 287}
+    assert amounts(fx, "cogs") == {"당기": 32, "전기": 113}
+
+
+def test_three_years_with_change_amount_and_rate_under_one_name() -> None:
+    header = "과목 2025년 2024년 2023년 전년대비 증감률"
+    fx = read(pdf(*WON, header, "매출액 1,500,000 1,200,000 1,000,000 300,000 25.0"))
+    assert amounts(fx, "revenue") == {"2025": 1_500_000, "2024": 1_200_000, "2023": 1_000_000}
+
+
 def test_growth_that_fits_only_the_swapped_years_is_refused() -> None:
     fx = read(pdf(*WON, "과목 2024년 2025년 증감률", "매출액 1,500,000 1,200,000 25.0%"))
     assert amounts(fx, "revenue") == {}
@@ -1157,6 +1172,8 @@ def test_growth_that_fits_only_the_swapped_years_is_refused() -> None:
         ("과목 2025년 2024년 증감액 증감률", "매출액 7,559,909 △ 3,462,025 △ 45.8%"),
         ("과목 주석 2025년 2024년 증감률", "매출액 15 170 △ 65 △ 27.7%"),
         ("과목 주석 2025년 2024년 2023년 증감액 증감률", "매출액 17 30,765 44,466 △ 13,701 △ 30.8"),
+        ("과목 2025년 2024년 2023년 전년대비 증감률", "매출액 3,214,907 6,390,266 519,934 19.3%"),
+        ("과목 2025년 2024년 2023년 전년대비 증감률", "매출액 2,569,648 2,483,176 86,472 3.5%"),
     ],
 )
 def test_change_does_not_fill_a_blank_year(header: str, row: str) -> None:

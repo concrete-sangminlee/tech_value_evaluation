@@ -100,6 +100,10 @@ _CHANGE_UNITS = re.compile(rf"(?:{_VERSUS}|{_CHANGE_AMOUNT})", re.IGNORECASE)
 _VERSUS_AFTER = re.compile(
     rf"({_CHANGE_RATE}|{_CHANGE_AMOUNT})\s*[(\[]\s*(?:{_VERSUS})\s*[)\]]", re.IGNORECASE
 )
+# PDF 글줄의 '당기 전기 대비(%)'는 '당기'와 '전기 대비'가 아니라 '당기, 전기, 대비' 세 열이다
+_TWO_THEN_VERSUS = re.compile(
+    r"^((?:(?!전\s*[기년]).)*당\s*(?:기말?|해|년도?)\s+전\s*[기년]도?)\s+(?=대비|비\s)"
+)
 # 계산식을 적으려고 붙인 표시: '2025년 ①', '증감률 (B/A)', '증감 ((A-B)/B)'
 _CIRCLED = re.compile("[\u2460-\u2487\u24d0-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf]")
 _FORMULA = re.compile(
@@ -179,7 +183,7 @@ def _one_column(text: str) -> str:
 def scan_header(text: str) -> list[HeaderCell] | None:
     """제목 문구를 열 단위로 푼다. 기간·제목 낱말이 아닌 글이 섞여 있으면 None."""
     s = _one_column(normalize(text)).translate(_BRACKETS)
-    s = re.sub(r"(\d)\s00:00:00", r"\1", s)
+    s = _TWO_THEN_VERSUS.sub(r"\1 | ", re.sub(r"(\d)\s00:00:00", r"\1", s))
     out: list[HeaderCell] = []
     now: dict[str, int | str] = {}
     versus = False  # 바로 앞이 '전년대비'다. 뒤의 '증감률'과 합쳐 한 열이다

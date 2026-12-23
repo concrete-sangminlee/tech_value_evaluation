@@ -273,7 +273,8 @@ def _by_change(
 
     주석 번호나 빈 칸 때문에 한 칸 밀리면 증감이 맞지 않으므로 다른 해의 값이 되지 않는다.
     """
-    if sum(1 for c in written if c.period) < 2:
+    years = sum(1 for c in written if c.period)
+    if years < 2:
         return None
     if not any(c.change or c.holds in ("sum", "unknown") for c in written):
         if written[-1].holds != "rate" or not all(c.period for c in written[:-1]):
@@ -294,7 +295,7 @@ def _by_change(
             blanks = len(layout) - len(rest)
             if not 0 <= blanks < len(others) or len(others) > 12:
                 continue
-            if blanks and _is_blank_year(written, rest, [0]):
+            if len(rest) < years + 2 and _is_blank_year(written, rest, [0]):
                 continue
             for blank in combinations(others, blanks):
                 kept = [c for i, c in enumerate(layout) if i not in blank]
@@ -349,19 +350,20 @@ def _newest_first(known: Sequence[tuple[Period, _Number]]) -> list[tuple[Period,
 def _is_blank_year(
     written: Sequence[HeaderCell], tokens: Sequence[str], notes: Sequence[int]
 ) -> bool:
-    """끝의 세 숫자가 '남은 한 해의 금액, 증감액, 증감률'인가. 그러면 다른 한 해는 빈 칸이다."""
+    """끝의 두 숫자가 앞의 한 금액에 대한 증감액과 증감률인가. 그러면 다른 한 해는 빈 칸이다."""
     kinds = [(c.change, c.holds) for c in written]
     if (True, "rate") not in kinds or (False, "rate") in kinds or len(tokens) < 3:
         return False
     full = sum(1 for c in written if c.holds != "text")
     if (True, "") in kinds and any(len(tokens) - n >= full for n in notes[:2]):
         return False  # 칸이 모두 찬 행이다
-    amount, change = (parse_number(t) or 0 for t in tokens[-3:-1])
-    if not amount or not change:
+    amounts = [n for t in tokens[:-2] if (n := parse_number(t))]
+    change = parse_number(tokens[-2])
+    if not amounts or not change:
         return False
     # 남은 금액이 지난해이면 그 금액이, 올해이면 증감액을 뺀 금액이 증감률의 분모다
     rate = abs(parse_number(tokens[-1].replace("%", "")) or 0)
-    ratios = [abs(change / base) * 100 for base in (amount, amount - change) if base]
+    ratios = [abs(change / base) * 100 for a in amounts for base in (a, a - change) if base]
     return rate > 0 and any(abs(rate - r) <= 0.11 + 0.001 * r for r in ratios)
 
 
