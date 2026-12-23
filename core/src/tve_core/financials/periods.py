@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from collections.abc import Callable, Iterable, Sequence
 
@@ -44,6 +45,7 @@ class HeaderCell(BaseModel):
 
     period: Period | None = None
     kind: str = "period"  # period, note(주석), skip(증감·구성비), word(과목·금액)
+    holds: str = ""  # skip 열의 rate(비율)·text(비고), word 중 과목·구분은 label
 
 
 _MONTH = r"(?:0?[1-9]|1[0-2])(?!\d)(?!\s*(?:분기|개월|Q))"
@@ -59,6 +61,8 @@ def _date(prefix: str) -> str:
     )
 
 
+_CHANGE = re.compile(r"증감액?|증가액")  # 금액이 적힐 수 있는 증감 열
+_DAY_WRITTEN = re.compile(_date("x"))
 _RATE = (
     r"(?:증감[률율액]?|증가[율액]|성장률|구성비율?|비율|비중|CAGR"
     r"|(?:\d\s*개년\s*)?(?:연\s*)?평균(?:\s*(?:성장률|증가율))?)"
@@ -161,12 +165,29 @@ def scan_header(text: str) -> list[HeaderCell] | None:
                 put({"basis": g["basis"]})
         elif g["note"] or g["word"]:
             flush()
-            out.append(HeaderCell(kind="note" if g["note"] else "word"))
+            label = "label" if g["word"] and is_lead_word(g["word"]) else ""
+            out.append(HeaderCell(kind="note" if g["note"] else "word", holds=label))
         elif g["skip"] or g["versus"]:
             flush()
-            out.append(HeaderCell(kind="skip"))
+            out.append(HeaderCell(kind="skip", holds=_holds(g["skip"])))
     flush()
     return out
+
+
+def _holds(skip: str | None) -> str:
+    if skip is None or _CHANGE.fullmatch(skip):
+        return ""  # '증감', '전년 대비'에는 금액도 비율도 적는다
+    return "text" if skip == "비고" else "rate"
+
+
+def has_event_date(text: str) -> bool:
+    """'2026.03.27'처럼 월초도 월말도 아닌 날짜가 있는가. 결산일이 아니라 총회일·등록일이다."""
+    for m in _DAY_WRITTEN.finditer(normalize(text)):
+        if m["xd"]:
+            last = calendar.monthrange(int(m["xy"]), int(m["xm"]))[1]
+            if int(m["xd"]) not in (1, last):
+                return True
+    return False
 
 
 def _range(g: dict[str, str | None]) -> dict[str, int | str]:
