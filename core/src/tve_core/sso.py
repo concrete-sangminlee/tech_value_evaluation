@@ -7,6 +7,7 @@
 
 설정: TVE_OIDC_ISSUER, TVE_OIDC_CLIENT_ID, TVE_OIDC_CLIENT_SECRET, TVE_OIDC_REDIRECT_URI,
       TVE_OIDC_USERNAME_CLAIM(기본 preferred_username), TVE_OIDC_SCOPES(기본 "openid profile email")
+      빈 값은 기본값으로 본다.
 """
 
 from __future__ import annotations
@@ -50,9 +51,9 @@ class OidcConfig(BaseModel):
             client_id=env["TVE_OIDC_CLIENT_ID"],
             client_secret=env.get("TVE_OIDC_CLIENT_SECRET") or None,
             redirect_uri=env["TVE_OIDC_REDIRECT_URI"],
-            username_claim=env.get("TVE_OIDC_USERNAME_CLAIM", "preferred_username"),
-            scopes=env.get("TVE_OIDC_SCOPES", "openid profile email"),
-            label=env.get("TVE_OIDC_LABEL", "기관 통합 로그인"),
+            username_claim=env.get("TVE_OIDC_USERNAME_CLAIM") or "preferred_username",
+            scopes=env.get("TVE_OIDC_SCOPES") or "openid profile email",
+            label=env.get("TVE_OIDC_LABEL") or "기관 통합 로그인",
             auto_link=env.get("TVE_OIDC_AUTO_LINK", "").lower() in ("1", "true", "yes"),
         )
 

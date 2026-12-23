@@ -9,11 +9,11 @@
 |---|---|---|
 | LLM | 설정 파일 `TVE_LLM_CONFIG` (예시: `core/config/llm.profile-*.example.yaml`), 키는 설정의 `api_key_env`가 가리키는 변수 | LLM 사업자 콘솔 또는 클라우드 계정 |
 | OpenDART | `TVE_DART_API_KEY` | opendart.fss.or.kr (무료) |
-| KIPRIS Plus | `TVE_KIPRIS_ACCESS_KEY` 또는 공공데이터포털 키 | plus.kipris.or.kr / data.go.kr |
+| KIPRIS Plus | `TVE_KIPRIS_ACCESS_KEY` 또는 공공데이터포털 키 `TVE_KIPRIS_SERVICE_KEY` | plus.kipris.or.kr / data.go.kr |
 | KOSIS | `TVE_KOSIS_API_KEY` | kosis.kr 공유서비스 (무료) |
 | 한국은행 ECOS | `TVE_ECOS_API_KEY` | ecos.bok.or.kr (무료) |
 
-모델 식별자도 설정 파일에서 `env:` 참조로 넣는다 (저장소에 두지 않는다). 비용 계산이 필요하면 백엔드별 `price_per_mtok`(등급별 입력·출력 100만 토큰당 USD)를 채운다.
+모델 식별자도 설정 파일에서 `env:` 참조로 넣는다 (저장소에 두지 않는다). 예시 파일별로 `.env`에 채울 변수는 [설치 안내](deployment.md) §3에 있다. `.env`를 바꾼 뒤에는 `up -d`로 컨테이너를 다시 만든다. 비용 계산이 필요하면 백엔드별 `price_per_mtok`(등급별 입력·출력 100만 토큰당 USD)를 채운다.
 
 ## 2. 연결 점검
 

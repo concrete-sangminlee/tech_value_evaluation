@@ -257,11 +257,15 @@ class AccountsLayer(ServiceBase):
         self._set_password(user.username, new, by=user, must_change=False)
 
     def reset_password(self, by: User, username: str, temporary: str) -> None:
-        """관리자가 임시 비밀번호로 초기화한다. 첫 로그인 때 바꾸게 하고 세션을 끊는다."""
+        """관리자가 임시 비밀번호로 초기화한다. 첫 로그인 때 바꾸게 하고 세션을 끊는다.
+
+        로그인 실패 잠금도 푼다. 2단계 인증의 실패 기록은 건드리지 않는다.
+        """
         require(by, Role.ADMIN)
         self._set_password(
             username, temporary, by=by, must_change=self.settings.force_password_change
         )
+        self._clear_failures(self._failure_key("login", username))
         self.revoke_sessions(by, username, "비밀번호 초기화")
 
     def _set_password(self, username: str, new: str, *, by: User, must_change: bool) -> None:

@@ -223,7 +223,7 @@ class Settings(BaseModel):
     def production_warnings(self) -> list[str]:
         """운영 배포 전 점검. 비어 있어야 한다 (tve-admin check)."""
         warnings = []
-        if "TVE_SECRET_KEY" not in os.environ:
+        if not os.environ.get("TVE_SECRET_KEY"):
             warnings.append("TVE_SECRET_KEY 미설정: 재시작하면 모든 세션이 끊깁니다")
         if not self.blob_key:
             warnings.append("TVE_BLOB_KEY 미설정: 원문 파일이 암호화되지 않습니다")

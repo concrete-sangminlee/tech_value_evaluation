@@ -169,7 +169,7 @@ class KiprisConnector:
         import os
 
         self.egress = egress
-        self.base = os.environ.get(KIPRIS_BASE_ENV, KIPRIS_DEFAULT_BASE).rstrip("/")
+        self.base = (os.environ.get(KIPRIS_BASE_ENV) or KIPRIS_DEFAULT_BASE).rstrip("/")
 
     def _xml(
         self, path: str, params: dict[str, str], key_param: str

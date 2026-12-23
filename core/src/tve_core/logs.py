@@ -1,6 +1,6 @@
 """구조화 로그 (JSON 한 줄). 문서 원문·입력값·비밀정보는 로그에 남기지 않는다.
 
-TVE_LOG_FORMAT=json(기본)|text, TVE_LOG_LEVEL=INFO
+TVE_LOG_FORMAT=json(기본)|text, TVE_LOG_LEVEL=INFO(기본). 빈 값은 기본값으로 본다.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ class JsonFormatter(logging.Formatter):
 
 
 def setup_logging(fmt: str | None = None, level: str | None = None) -> None:
-    fmt = fmt or os.environ.get("TVE_LOG_FORMAT", "json")
-    level = level or os.environ.get("TVE_LOG_LEVEL", "INFO")
+    fmt = fmt or os.environ.get("TVE_LOG_FORMAT") or "json"
+    level = level or os.environ.get("TVE_LOG_LEVEL") or "INFO"
     handler = logging.StreamHandler()
     handler.setFormatter(
         JsonFormatter()

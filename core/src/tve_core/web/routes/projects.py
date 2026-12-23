@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import partial
 from typing import Any
 
 import yaml
@@ -35,6 +39,9 @@ def register(app: FastAPI, ui: Ui) -> None:
     page = ui.page
     service = ui.service
     user_of = ui.user_of
+    # 자료 해석은 수십 초 걸릴 수 있어 별도 스레드에서 한다 (그동안 다른 화면이 멈추지 않게).
+    # 한 번에 하나씩 처리한다: 같은 자료의 중복 확인과 프로젝트 데이터 키 생성이 겹치지 않는다.
+    uploads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tve-upload")
 
     @app.get("/", response_class=HTMLResponse)
     async def home(request: Request) -> Response:
@@ -230,7 +237,11 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def upload(request: Request, pid: str, file: UploadFile) -> Response:
         await check_csrf(request)
         data = await file.read()
-        doc = service.upload(user_of(request), pid, file.filename or "upload", data)
+        work = partial(service.upload, user_of(request), pid, file.filename or "upload", data)
+        # 요청 ID가 로그에 이어지도록 문맥을 함께 넘긴다
+        doc = await asyncio.get_running_loop().run_in_executor(
+            uploads, partial(contextvars.copy_context().run, work)
+        )
         flash(
             request,
             f"{doc.filename}: {doc.doc_type.label}, 블록 {len(doc.blocks)}개"

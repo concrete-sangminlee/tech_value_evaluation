@@ -41,7 +41,6 @@ class DocumentsLayer(ProjectsLayer):
                     ]
                 }
             )
-        key = self.blobs.put(data, namespace=pid)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
@@ -53,6 +52,8 @@ class DocumentsLayer(ProjectsLayer):
             ).first()
             if same is not None:
                 raise StateError(f"같은 내용의 자료를 이미 올렸습니다: {same}")
+            # 해석하는 동안 프로젝트가 지워졌으면 위에서 멈춘다 (지운 프로젝트에 파일을 남기지 않음)
+            key = self.blobs.put(data, namespace=pid)
             s.add(
                 DocumentRow(
                     project_id=pid,
