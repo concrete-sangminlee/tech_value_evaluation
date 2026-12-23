@@ -156,6 +156,10 @@ def parse_pdf(data: bytes) -> ParsedContent:
 
 _SECTION_CONDITION = re.compile(r"\[(<=|>=|<>|<|>|=)(-?\d+(?:\.\d+)?)\]")
 _FORMAT_LITERAL = re.compile(r'"[^"]*"|\\.|[_*].|\[[^\]]*\]')
+_YEAR_FORMAT = re.compile(r'(?:[0#]+|General)((?:\s|"[^"]*"|\\.|[()]|[^\W\d_])+)')
+_YEAR_MARK = re.compile(
+    r"(?:년도?)?\s*\(?\s*(?:[ABEFP]|추정치?|예상치?|예측|전망|계획|목표|잠정|가결산|실적|결산|말)?\s*\)?"
+)
 _COMPARE: dict[str, Callable[[float, float], bool]] = {
     "<": operator.lt,
     ">": operator.gt,
@@ -192,6 +196,15 @@ def _display_scale(value: float, number_format: str) -> int:
                 return scale
         return 0
     return sections[1 if value < 0 and len(sections) > 1 else 0][2]
+
+
+def _year_literal(value: object, number_format: str) -> str:
+    """'0"E"' 서식의 2026은 화면에 '2026E'로 보인다. 연도에 붙어 보이는 글자를 돌려준다."""
+    if not isinstance(value, int) or isinstance(value, bool) or not 1990 <= value <= 2100:
+        return ""
+    m = _YEAR_FORMAT.fullmatch(number_format.partition(";")[0])
+    literal = re.sub(r'["\\\\]', "", m[1]).strip() if m else ""
+    return literal if _YEAR_MARK.fullmatch(literal) else ""
 
 
 def _number_format(cell: Any) -> str:
@@ -234,6 +247,8 @@ def parse_xlsx(data: bytes) -> ParsedContent:
             if not any(cells):
                 continue
             for c_no, (cell, value) in enumerate(zip(row_cells, row, strict=True), start=1):
+                if literal := _year_literal(value, _number_format(cell)):
+                    cells[c_no - 1] += literal
                 if isinstance(value, int | float) and not isinstance(value, bool) and value:
                     scale = _display_scale(value, _number_format(cell))
                     if scale:

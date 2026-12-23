@@ -23,6 +23,12 @@ _NOTE_WORD = re.compile(
     re.IGNORECASE,
 )
 _CUT_AMOUNT = re.compile(r"\d{1,3},\d{3}|\d{3},$|^,\d|\d(?:원|천원|백만원|억원?)$|[₩￦\\]\d")
+# 금액에 붙여 적은 구성비 '1,500,000(100.0%)', '1,500,000(100)'
+_SHARE_AFTER = re.compile(
+    r"(?:(?<=\d,\d{3})|(?<=\d{4}\))|(?<=,\d{3}\)))\((\d{1,3}(?:\.\d+)?)\s*%?\)(?=\s|$)"
+)
+_UNIT_AFTER = re.compile(r"(?<=\d)\)?(천원|백만원|억원|원)(?=\s|$)")
+_AMOUNT_LIKE = re.compile(r"(?<!\S)[(△▲\-]*\d[\d,.]*")
 LAST_NOTES = re.compile(r"(?<=\s)\d{1,2}(?:\s?,\s?\d{1,2})+$")
 _BULLET_NUMBER = re.compile(r"^(?:\(\d{1,2}\)|\d{1,2}\))\s*(?=[가-힣A-Z])")
 _DASHED_NAME = re.compile(r"^\s*[\-·•◦○●□■▶]\s*(?=[가-힣\[(])")  # '- 매출액 1,500,000'
@@ -100,7 +106,16 @@ def unread_pieces(text: str) -> list[str]:
 
 
 def _words(text: str) -> list[str]:
-    return joined(_TEXT_NOTE.sub(" ", join_signs(strip_unit(plain_line(text))))).split()
+    line = _SHARE_AFTER.sub(r" (\1%)", strip_unit(plain_line(text)))
+    return joined(_TEXT_NOTE.sub(" ", join_signs(line))).split()
+
+
+def attached_unit(text: str) -> tuple[str, str]:
+    """'매출액 1,500,000천원 1,200,000천원'에서 뗀 글과 단위. 금액마다 단위가 다르면 그대로 둔다."""
+    found = _UNIT_AFTER.findall(text)
+    if len(set(found)) != 1 or len(found) != len(_AMOUNT_LIKE.findall(text)):
+        return text, ""
+    return _UNIT_AFTER.sub("", text), found[0]
 
 
 def joined(text: str) -> str:

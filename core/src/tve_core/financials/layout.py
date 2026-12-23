@@ -13,7 +13,7 @@ from itertools import groupby
 from ..documents.models import Block
 from ..evidence.verify import compact, normalize
 from .accounts import label_part, match_account, parse_number
-from .captions import statement_title
+from .captions import halves, statement_title
 from .lines import as_period, section_key, segments
 from .notes import cell_mark, is_state_label
 from .periods import is_lead_word, scan_header
@@ -86,6 +86,8 @@ def _tables(rows: list[Block]) -> list[Block]:
         header = bool(found) or _is_header(cells)
         if header or (len(filled) == 1 and statement_title(row.text)):
             out, right, at = [*out, *right], [], found
+            if found:
+                out, right = _split_titles(out, found)
         if at and len(filled) > 1:
             # '자산 | 금액 | 부채 및 자본 | 금액'의 왼쪽 이름 열도 과목이다
             left = (
@@ -100,6 +102,37 @@ def _tables(rows: list[Block]) -> list[Block]:
         else:
             out.append(row)
     return [*out, *right]
+
+
+def _split_titles(out: list[Block], at: int) -> tuple[list[Block], list[Block]]:
+    """나란한 두 표 바로 위의 '당사 | … | 경쟁사' 줄을 두 표에 나누어 준다."""
+    first = len(out)
+    while first and len(out) - first < 4 and _is_title_row(out[first - 1]):
+        first -= 1
+    left: list[Block] = []
+    right: list[Block] = []
+    for row in out[first:]:
+        cells = row.cells or ()
+        parts = [list(dict.fromkeys(c for c in p if c.strip())) for p in (cells[:at], cells[at:])]
+        only_unit = bool(parts[1]) and not strip_unit(" ".join(parts[1])).strip("()[] ")
+        both = parts[0] == parts[1]
+        if not parts[1] or both or (only_unit and not find_unit(" ".join(parts[0]))):
+            left.append(row)  # 두 표에 함께 걸리는 제목과 단위
+            continue
+        for part, side in zip(parts, (left, right), strict=True):
+            if part:
+                cut = {"text": " ".join(part), "cells": (*part, "")}
+                side.append(row.model_copy(update=cut))
+    if right and not any(find_unit(r.text) for r in right):
+        right.extend(r for r in left if find_unit(r.text))  # 단위는 두 표에 함께 걸린다
+    return [*out[:first], *left], right
+
+
+def _is_title_row(row: Block) -> bool:
+    cells = dict.fromkeys(c for c in row.cells or () if c.strip())
+    if not cells or any(parse_number(c) is not None or match_account(c) for c in cells):
+        return False
+    return len(cells) < 3 or not any(as_period(c) for c in cells)  # '2025년 결산 | 2025년 추정'
 
 
 def _is_header(cells: Sequence[str]) -> bool:
@@ -192,18 +225,34 @@ def _one_year(row: Block, accounts: dict[int, str], titles: Sequence[str]) -> li
 def _lines(rows: list[Block]) -> list[Block]:
     out: list[Block] = []
     sides = False
-    for row in rows:
+    right: list[Block] = []  # 오른쪽 표의 주인이 다르면 왼쪽 표를 다 적은 뒤에 적는다
+    for n, row in enumerate(rows):
         text = normalize(row.text)
         m = _TEXT_SIDES.fullmatch(text)
         if m and compact(m[2]) == compact(m[4]) and scan_header(m[2]):
             sides = True
+            out.extend(right)
+            right = []
+            for back in (1, 2):
+                owners = halves(rows[n - back].text) if back <= n and len(out) >= back else None
+                if owners:
+                    out[-back] = out[-back].model_copy(update={"text": owners[0]})
+                    right = [rows[n - back].model_copy(update={"text": owners[1]})]
+                    right.append(row.model_copy(update={"text": f"과목 {m[4]}"}))
+                    break
             out.append(row.model_copy(update={"text": f"과목 {m[2]}"}))
             continue
         if statement_title(text) or (scan_header(text) and is_lead_word(text.split()[0])):
             sides = False
+        if not sides and right:
+            out.extend(right)
+            right = []
         parts = segments(text) if sides else []
-        if len(parts) > 1:
+        if right and len(parts) == 2:
+            out.append(row.model_copy(update={"text": parts[0]}))
+            right.append(row.model_copy(update={"text": parts[1]}))
+        elif len(parts) > 1:
             out.extend(row.model_copy(update={"text": p}) for p in parts)
         else:
             out.append(row)
-    return out
+    return [*out, *right]

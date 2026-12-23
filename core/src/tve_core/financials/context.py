@@ -28,6 +28,7 @@ from .periods import (
     HeaderCell,
     Period,
     has_event_date,
+    is_lead_word,
     looks_like_period,
     one_period,
     title_texts,
@@ -35,7 +36,7 @@ from .periods import (
 from .state import Dropped, Row, Section, Source
 from .titles import noted
 from .units import strip_unit
-from .vocabulary import condition_word, strange_words
+from .vocabulary import condition_word, different_names, strange_words
 
 _KEPT = 100  # 옮겨 적는 글 한 줄의 길이
 _SPAN_NAME = re.compile(
@@ -146,7 +147,9 @@ class ContextReader(HeaderReader):
         periods = section.header.periods
         if len(cells) < 2 or not periods or not section.header.width or section.inherited:
             return False
-        if not is_state_label(cells[0]):
+        if not is_state_label(cells[0]) or (
+            not section.adjacent and self._opens_table(section, block)
+        ):
             return False
         found = [(n, p, cell_mark(cells[n], cells[0])) for n, p in periods if n < len(cells)]
         if not any(mark for _, _, mark in found):
@@ -166,6 +169,17 @@ class ContextReader(HeaderReader):
             if any(mark and not p.year for _, p, mark in found):
                 source.doubts.append(_state_doubt(block.text))
         return True
+
+    @staticmethod
+    def _opens_table(section: Section, block: Block) -> bool:
+        """금액을 이미 읽은 표의 뒤에 온 '구분 | 1분기 | 2분기'처럼 다음 표의 제목인가.
+
+        이런 줄의 표시를 앞 표의 해에 붙이면 한 해의 금액이 분기의 금액이 된다.
+        """
+        cells = [normalize(c) for c in block.cells or ()]
+        columns = {n for n, _ in section.header.cells} | {0}
+        outside = any(c and n not in columns for n, c in enumerate(cells))
+        return is_lead_word(cells[0]) or bool(section.above) or outside
 
     def _watch_remark(self, section: Section, remark: str) -> None:
         """계정 행의 비고에 적힌 '2025년은 9월 누적', '추정'. 해가 적혀 있으면 그 해에 붙인다."""
@@ -235,6 +249,14 @@ class ContextReader(HeaderReader):
 
     def _report_sources(self) -> None:
         """값을 쓴 표에 남은 의심을 알린다."""
+        used = dict.fromkeys(r.where.partition("' 시트")[0] for r in self.rows if "시트" in r.where)
+        sheets = {name: strange_words(name.strip("'"), above=True) for name in used}
+        if different_names(list(sheets.values())):
+            named = "', '".join(name.strip("'") for name, word in sheets.items() if word)
+            self.warnings.append(
+                f"시트 이름이 서로 다릅니다: '{named}'. 다른 회사나 다른 조건의 값이 섞여 있을 수 "
+                "있으니 모두 신청 회사의 결산값인지 확인하세요"
+            )
         for n in sorted({r.source for r in self.rows if r.source >= 0}):
             source = self.sources[n]
             self.warnings.extend(source.doubts)

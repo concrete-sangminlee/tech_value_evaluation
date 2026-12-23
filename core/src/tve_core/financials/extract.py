@@ -31,6 +31,7 @@ from .periods import (
 )
 from .reader import StatementReader
 from .state import Dropped, Row, Source
+from .vocabulary import different_names, strange_words
 
 # models.HIDDEN_SHEET_MARK와 같은 표시. 숨은 시트에서 읽은 블록의 시트 이름 끝에 붙는다
 _HIDDEN_SHEET = re.compile(r"^sheet:.*\(숨은 시트\)!")
@@ -84,6 +85,7 @@ class FinancialExtract(BaseModel):
     sources: list[ValueSource] = Field(default_factory=list)  # 값을 읽은 표
     name_year: int | None = None  # 파일 이름에 적힌 해
     company: str = ""  # 문서에 적힌 회사 이름
+    name_word: str = ""  # 파일 이름에서 뜻을 모르는 말. 회사 이름일 수 있다
 
     def get(self, account: str, period: str) -> FinancialValue | None:
         for v in self.values:
@@ -166,6 +168,7 @@ def extract_financials(document: Document) -> FinancialExtract:
         columns=columns,
         name_year=name_year(document.filename.rpartition(".")[0]),
         company=reader.company,
+        name_word=strange_words(document.filename.rpartition(".")[0].replace("_", " "), above=True),
     )
 
 
@@ -300,9 +303,9 @@ def _apply_only_unit(reader: StatementReader, warnings: list[str]) -> list[Row]:
     if not units:
         warnings.append("금액 단위(예: '단위: 천원')를 찾지 못했습니다")
         return reader.rows
-    if len({r.unit for r in reader.rows if r.unit}) > 1:
+    if len(mixed := list(dict.fromkeys(r.unit for r in reader.rows if r.unit))) > 1:
         warnings.append(
-            f"한 문서에 금액 단위가 섞여 있습니다: {', '.join(units)}. "
+            f"한 문서에 금액 단위가 섞여 있습니다: {', '.join(mixed)}. "
             "각 표에 적힌 단위로 환산해 계산했으니 단위를 확인하세요"
         )
     if not unknown:
@@ -380,12 +383,25 @@ def _years_from_names(
     ]
 
 
-def _compare_companies(extracts: Sequence[FinancialExtract], warnings: list[str]) -> None:
+def _compare_companies(extracts: Sequence[FinancialExtract], warnings: list[str]) -> bool:
+    """문서마다 적힌 회사 이름이 다르면 알리고 True."""
     names = list(dict.fromkeys(e.company for e in extracts if e.company and e.values))
-    if any(a not in b and b not in a for a, b in combinations(names, 2)):
+    different = any(a not in b and b not in a for a, b in combinations(names, 2))
+    if different:
         warnings.append(
             f"문서마다 적힌 회사 이름이 다릅니다: {', '.join(names)}. "
             "같은 회사의 재무제표가 아니면 함께 계산할 수 없으니 확인하세요"
+        )
+    return different
+
+
+def _compare_file_names(extracts: Sequence[FinancialExtract], warnings: list[str]) -> None:
+    words = [e.name_word for e in extracts if e.values]
+    if different_names(words):
+        named = "', '".join(dict.fromkeys(w for w in words if w))
+        warnings.append(
+            f"파일 이름에 적힌 말이 서로 다릅니다: '{named}'. 같은 회사의 재무제표가 아니면 "
+            "함께 계산할 수 없으니 확인하세요"
         )
 
 
@@ -406,7 +422,8 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
     warnings: list[str] = []
     per_document = _years_from_names(extracts, per_document, warnings)
     per_document = _with_years(per_document, warnings)
-    _compare_companies(extracts, warnings)
+    if not _compare_companies(extracts, warnings):
+        _compare_file_names(extracts, warnings)
     every = [p for c in per_document for p in c.values()]
     columns, name = _named(every), period_namer(every)
     found: list[FinancialValue] = []

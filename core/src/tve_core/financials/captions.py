@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 
 from ..evidence.verify import compact, normalize
 from .accounts import ENUM_PREFIX, match_account
+from .partial import part_of_year
 from .periods import Period, one_period, scan_header
 from .spelling import period_count, title_texts
 from .titles import is_dated_event, is_event, is_table_name
@@ -50,6 +51,7 @@ _PARTIAL = re.compile(
     r"(?:\s*누(?:적|계))?|(?<![가-힣])누(?:적|계)(?!\s*(?:액|결손|적자|흑자|이익|잉여|손실|상각))",
     re.IGNORECASE,
 )
+_FOUR_QUARTERS = re.compile(r"1\s*[~∼〜\-]\s*4\s*분기|1\s*Q\s*[~∼〜\-]\s*4\s*Q", re.IGNORECASE)
 _YEARS = re.compile(r"(?<!\d)(20\d{2})(?!\d)|(?<![\d.])'?([1-4]\d)(?=\.?[1-4]\s?Q|\s*년)")
 _JOSA = r"(?=$|[^가-힣]|[의는은와과이가]|에\s)"
 _COMPETITOR = re.compile(
@@ -191,6 +193,12 @@ def _spaced(text: str) -> str:
     return re.sub(r"\s+", " ", s)
 
 
+def is_own(text: str) -> bool:
+    """'당사 재무상태'처럼 신청 회사 자신의 표임을 적은 이름인가."""
+    s = _spaced(text)
+    return bool(_OWN.search(s)) and not _COMPETITOR.search(s)
+
+
 def foreign_word(text: str) -> str:
     """'경쟁사', '업계 평균', '자회사'처럼 다른 회사를 가리키는 말. 없으면 빈 글."""
     s = _spaced(text)
@@ -198,18 +206,39 @@ def foreign_word(text: str) -> str:
     return compact(found[0]) if found else ""
 
 
-def marks_of(text: str) -> Marks:
-    """글의 길이나 번호와 상관없이 적힌 연결·별도, 추정, 일부 기간, 다른 회사 표시."""
+def halves(text: str) -> tuple[str, str] | None:
+    """'당사 경쟁사', '(주)가나다 (주)한빛전자'처럼 나란한 두 표의 주인을 적은 줄을 둘로 나눈다."""
+    s = normalize(text)
+    names = [m.start() for m in re.finditer(r"\(주\)|주식회사|㈜", s)]
+    if len(names) == 2 and names[0] == 0:
+        return s[: names[1]].strip(), s[names[1] :].strip()
+    words = s.split()
+    for n in range(1, len(words)):
+        left, right = " ".join(words[:n]), " ".join(words[n:])
+        if foreign_word(words[n]) and not foreign_word(left):
+            return left, right
+    return None
+
+
+def marks_of(text: str, *, months: bool = True) -> Marks:
+    """글의 길이나 번호와 상관없이 적힌 연결·별도, 추정, 일부 기간, 다른 회사 표시.
+
+    months가 False면 '9월', '1~9월'처럼 달로 적은 기간은 보지 않는다. 다른 곳에서 읽을 때 쓴다.
+    """
     s = _spaced(text)
     bases = set(_BASIS.findall(s))
-    partial = _PARTIAL.search(s)
+    found = _PARTIAL.search(_FOUR_QUARTERS.sub(" ", s))
+    partial = compact(found[0]) if found else ""
     years = {int(a or f"20{b}") for a, b in _YEARS.findall(s)}
+    if months and not partial:
+        partial, year = part_of_year(s)
+        years = {year} if year else years
     foreign = foreign_word(s)
     compared = _OWN.search(s) or re.search(rf"{re.escape(foreign)}\s?대비", compact(s))
     return Marks(
         basis=bases.pop() if len(bases) == 1 else "",
         forecast=bool(_FORECAST.search(_PLAN.sub("", s))) and not _ACTUAL.search(s),
-        partial=compact(partial[0]) if partial else "",
+        partial=partial,
         foreign="" if compared else foreign,
         plan=bool(_PLAN.search(s)) and not _ACTUAL.search(s),
         year=max(years) if partial and years else None,
@@ -238,7 +267,7 @@ def name_year(name: str) -> int | None:
 def marks_in_name(name: str) -> Marks:
     """시트나 파일 이름에 적힌 표시. '2025년 9월말', '손익계산서(2025.1~9)'의 달도 읽는다."""
     s = normalize(name.replace("_", " "))
-    marks, month = marks_of(s), _NAME_MONTH.search(s)
+    marks, month = marks_of(s, months=False), _NAME_MONTH.search(s)
     if marks.partial or month is None or _MADE.search(s):
         return marks
     number = int(month[1] or month[2])

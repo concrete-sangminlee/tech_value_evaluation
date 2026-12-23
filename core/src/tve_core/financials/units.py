@@ -14,14 +14,36 @@ _SHORT = r"(?:십\s*억|백\s*만|천|억)(?=\s*(?:[)\],/]|$))"  # '(단위: 백
 _FOREIGN = (
     r"[천백만십억]*\s*(?:미국)?\s*(?:달러|불|엔|위안|유로)|(?:천|백만)?\s*(?:USD|US\$|JPY|EUR|CNY)"
 )
-_COUNT = r"%p?|퍼센트|[가-힣A-Za-z㎡]{1,4}"
-_ITEM = rf"(?:{_WON}|{_SHORT}|{_FOREIGN}|{_COUNT})"
+_COUNT = r"%p?|퍼센트|won(?![A-Za-z])|(?!Unit)[가-힣A-Za-z㎡]{1,4}"
+# 'KRW million', 'million won', '(in thousands of Korean won)', 'KRW 1,000', "KRW'000"
+_EN_WON = r"(?:KRW|(?:Korean\s*)?won(?![A-Za-z])|₩|￦|원)"
+_EN_SCALE = (
+    r"(?:(?:hundred|100)\s*millions?|billions?|bn|millions?|mill?|mln|mn|MM|M|thousands?|thous?|K"
+    r"|1,000,000|1,000|['’]?000['’]?s?|B)(?![A-Za-z\d,])\.?"
+)
+_ENGLISH = (
+    rf"(?:in\s+)?(?:{_EN_WON}\s*[,(]?\s*(?:in\s+)?{_EN_SCALE}|{_EN_SCALE}\s*(?:of\s+)?{_EN_WON}"
+    r"(?![A-Za-z]))"
+)
+_EN_ALONE = r"(?:in\s+)?(?:hundred\s*millions?|billions?|millions?|mil|thousands?)(?![A-Za-z])"
+_EN_ITEM = re.compile(rf"{_ENGLISH}|{_EN_ALONE}", re.IGNORECASE)
+_EN_BRACKET = re.compile(rf"(?:amounts?\s+|expressed\s+|figures\s+)?{_ENGLISH}", re.IGNORECASE)
+_EN_NAMES = (
+    (re.compile(r"hundred|100\s*m", re.IGNORECASE), CurrencyUnit("억원")),
+    (re.compile(r"b(?:illions?|n)?(?![a-z])", re.IGNORECASE), None),
+    (
+        re.compile(r"m(?:illions?|ill?|ln|n|m)?(?![a-z])|1,000,000", re.IGNORECASE),
+        CurrencyUnit("백만원"),
+    ),
+    (re.compile(r"th|k(?!rw|orean)|000", re.IGNORECASE), CurrencyUnit("천원")),
+)
+_ITEM = rf"(?:{_ENGLISH}|{_EN_ALONE}|{_WON}|{_SHORT}|{_FOREIGN}|{_COUNT})"
 _WRITTEN = re.compile(
     rf"(?:금액\s*)?(?:단\s*위|單\s*位|Unit)\s*(?P<sep>[:：;=\-–]?)\s*"
     rf"(?P<items>{_ITEM}(?:\s*[,/·]\s*{_ITEM})*)",
     re.IGNORECASE,
 )
-_BRACKET = re.compile(r"[(\[]([^()\[\]]{1,24})[)\]]")
+_BRACKET = re.compile(r"[(\[]([^()\[\]]{1,40})[)\]]")
 _ALONE = re.compile(
     r"(?:(?:기준|금액|통화)\s*[:：]?\s*)?(원|천\s*원|백\s*만\s*원|억\s*원)(?:\s*단위)?"
 )
@@ -30,6 +52,8 @@ _NAMES = {u.value: u for u in CurrencyUnit} | {
     "₩": CurrencyUnit("원"),
     "￦": CurrencyUnit("원"),
     "KRW": CurrencyUnit("원"),
+    "won": CurrencyUnit("원"),
+    "Won": CurrencyUnit("원"),
     "천": CurrencyUnit("천원"),
     "백만": CurrencyUnit("백만원"),
     "억": CurrencyUnit("억원"),
@@ -51,8 +75,12 @@ class UnitMark:
 def find_unit(text: str) -> UnitMark | None:
     """'단위'라고 적은 표시를 먼저 찾고, 없으면 괄호 안에 금액 단위만 적은 표시를 찾는다."""
     for m in _WRITTEN.finditer(text):
+        if english := _EN_ITEM.search(m["items"]):
+            return UnitMark(english[0], m.start(), m.end(), _english_unit(english[0]))
         items = [compact(x) for x in re.split(r"[,/·]", m["items"])]
         found = next((x for x in items if x in _NAMES), None)
+        if found == "KRW" and re.match(r"\s*['’]?[A-Za-z\d]", text[m.end() :]):
+            return UnitMark(found, m.start(), m.end(), None)  # 뒤의 배수를 읽지 못했다
         if found:
             return UnitMark(found, m.start(), m.end(), _NAMES[found])
         other = next((x for x in items if re.fullmatch(rf"{_WON}|{_SHORT}|{_FOREIGN}", x)), None)
@@ -61,12 +89,28 @@ def find_unit(text: str) -> UnitMark | None:
         # '단위 사업부'처럼 단위 표시가 아닌 말을 거르려고 ':'이나 '%'가 있을 때만 믿는다
         if m["sep"] or "%" in items[0]:
             return UnitMark(items[0], m.start(), m.end(), None, money=False)
+    if _is_english(text):
+        return UnitMark(text.strip(), 0, len(text), _english_unit(text), alone=True)
     for m in _BRACKET.finditer(text):
+        if _is_english(m[1]):
+            return UnitMark(m[1].strip(), m.start(), m.end(), _english_unit(m[1]), alone=True)
         for item in re.split(r"[,/·]", m[1]):
             if alone := _ALONE.fullmatch(item.strip()):
                 name = compact(alone[1])
                 return UnitMark(name, m.start(), m.end(), _NAMES[name], alone=True)
     return None
+
+
+def _is_english(text: str) -> bool:
+    """'(in millions of KRW)'처럼 영문 단위만 적은 글인가. '(1,000원)'은 금액이다."""
+    return bool(re.search(r"[A-Za-z]", text) and _EN_BRACKET.fullmatch(text.strip()))
+
+
+def _english_unit(name: str) -> CurrencyUnit | None:
+    """'KRW million'의 단위. 'million'처럼 돈의 이름이 없거나 십억 단위이면 None."""
+    if not re.search(_EN_WON, name, re.IGNORECASE):
+        return None
+    return next((unit for pattern, unit in _EN_NAMES if pattern.search(name)), None)
 
 
 def find_units(text: str) -> list[UnitMark]:

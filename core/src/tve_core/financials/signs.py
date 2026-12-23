@@ -82,7 +82,9 @@ def fit_signs(
             break
         best, used = some[0]
         left = any(t == "-" and n[:1].isdigit() for t, n in pairwise(used))
-        if left and not (best.sure and used == list(tokens)):
+        # 증감이 맞아도 모두 음수 표시로 보면 해의 수와 맞는 행은 어느 쪽인지 알 수 없다
+        both = len(variants[-1]) == len(best.amounts)
+        if left and (both or not (best.sure and used == list(tokens))):
             best = replace(best, doubt=best.doubt or _ZERO_DOUBT)
         return best, used
     return (_UNCLEAR if signed else plain), tokens

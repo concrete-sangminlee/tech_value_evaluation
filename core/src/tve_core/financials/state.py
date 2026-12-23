@@ -54,6 +54,14 @@ class Section:
     title: Marks = _NONE  # 재무제표 이름에 적힌 표시
     lead: tuple[Marks, Marks] | None = None  # 기간 제목의 첫머리가 더한 표시: 더하기 전과 뒤
     caption: Marks = _NONE  # 그 앞의 소제목에 적힌 표시
+    caption_text: str = ""  # 그 소제목
+    caption_depth: int = 0  # 소제목이 놓인 단락의 깊이
+    caption_used: bool = False  # 그 아래에서 숫자가 적힌 행을 읽었다
+    caption_read: bool = False  # 그 가운데 재무제표의 계정이 있었다
+    caption_grouped: bool = False  # 소제목 바로 아래에 재무제표 이름이 왔다. 둘 이상의 제목이다
+    change_above: bool = False  # 연도 줄 위에 '증감'이 홀로 적혀 있었다. 두 열일 수 있다
+    levels: tuple[tuple[str, int], ...] = ()  # 지금까지 나온 단락 번호의 모양과 순서
+    renamed: str = ""  # '재무상태'처럼 이름으로만 된 줄. 기간 제목이 오면 새 표의 이름이다
     sheet_marks: Marks = _NONE  # 시트나 파일 이름에 적힌 표시
     foreign: str = ""  # 제목 행 첫 칸에 적힌 '경쟁사'
     forgotten: str = ""  # 기간을 읽지 못한 제목 줄. 그 아래에서 계정 행을 만나면 알린다
@@ -66,6 +74,8 @@ class Section:
     rates: str = ""  # '성장성 분석'처럼 비율일 수 있는 표의 이름
     flow: str = ""  # '자산부채의 변동'처럼 잔액이 아니라 변동액을 적은 표의 이름
     name_dates: tuple[Period, ...] = ()  # 시트 이름에 적힌 해. 표에 해가 없을 때만 쓴다
+    file_dates: tuple[Period, ...] = ()  # 파일 이름에 적힌 해. 문서에 해가 없을 때만 쓴다
+    group_account: str = ""  # 앞 칸에 적힌 묶음 이름이 계정이면 그 이름: '매출액 | 내수', '| 합계'
     unit_text: str = ""  # 지금 단위를 적은 글
     span: Period | None = None  # 표 위에 적힌 '2025년 1월 1일부터 9월 30일까지'
     used: bool = False  # 지금의 표 이름 아래에서 계정 행을 이미 읽었다
