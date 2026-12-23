@@ -10,7 +10,7 @@ from itertools import groupby, pairwise
 from ..documents.models import Block
 from ..evidence.verify import compact, normalize
 from .accounts import ENUM_PREFIX, match_account, parse_number
-from .captions import FOREIGN, Marks, marks_of, statement_title
+from .captions import Marks, foreign_word, marks_of, statement_title
 from .columns import SMALL, Cells, Header, amount_tokens
 from .lines import as_period, row_label, section_key, split_line
 from .periods import (
@@ -18,6 +18,7 @@ from .periods import (
     Period,
     has_event_date,
     is_lead_word,
+    is_out_of_order,
     lead_word,
     looks_like_period,
     loose_period,
@@ -25,9 +26,11 @@ from .periods import (
     scan_header,
     title_texts,
 )
+from .spelling import period_count
 from .state import Columns, Section
 from .titles import (
     CLOSING_LABEL,
+    CODE_COLUMN,
     EVENT_LABEL,
     SPAN_LABEL,
     closed,
@@ -52,11 +55,22 @@ from .units import strip_unit
 _BARE_YEAR = re.compile(r"'?\d{2}\s*년|\d{4}|\d{8}")
 # 표 위에 홀로 적힌 글이 작성일이 아니라 결산 기간임을 알리는 말
 _CODE = re.compile(r"코드|번호|No", re.IGNORECASE)
+# 표 전체의 기간을 적는 칸의 이름. '설립연도'는 아니다
+_FISCAL = re.compile(r"(?:사업|회계|결산|대상)?(?:연도|년도|기간)|기준(?:일|기간|연도)")
+_SENTENCE_END = re.compile(r"[가-힣](?:다|음|임|함|됨|며|고|요)[.。]?$")
+_SIGNED_YEAR = re.compile(r"[△▲▽∆]\s?(?:19|20)\d{2}(?![\d년])")
 _SPAN_WORD = re.compile(r"현재|까지|부터|[~∼〜]|기준|회계|사업연도|말")
 # '손익 2025년 실적치 2024년 실적치': 연도마다 같은 말이 붙은 줄은 풀지 못해도 제목이다
 _SAME_REMARK = re.compile(
     r"(?:19|20)\d{2}\s*년도?\s*(\S{1,8})(?:\s+\S{1,8})?\s+(?:19|20)\d{2}\s*년도?\s*\1(?:\s|$)"
 )
+
+
+def _beside(column: HeaderCell, above: HeaderCell) -> HeaderCell:
+    """윗줄에 적힌 표시를 잇는다. 윗줄의 해가 다르면 다른 표의 글이다."""
+    old, new = above.period, column.period
+    other = old and new and old.year and new.year and old.year != new.year
+    return column if other else noted(column, above)
 
 
 class HeaderReader:
@@ -78,20 +92,30 @@ class HeaderReader:
             else self._cell_header(section, i, block.cells)
         )
         if found and section.header.known:
-            first = block.cells[0] if block.cells else text.partition(" ")[0]
-            foreign = FOREIGN.search(compact(first))
-            section.foreign = foreign[0] if foreign else ""
+            if section.lead and (not section.adjacent or period_count(text) > 1):
+                if section.lead[1] == section.title:
+                    section.title = section.lead[0]  # '전망 2024년 2028년'은 그 줄에만 걸린다
+                section.lead = None
+            parts = re.split(r"\d|제\s*\d|[당전]기", text, maxsplit=1)
+            first = parts[0] if len(parts) > 1 else text.partition(" ")[0]
+            first = block.cells[0] if block.cells else first
+            section.foreign = foreign_word(first)
+            shares = any(c.kind != "word" for c in scan_header(strip_unit(first)) or ())
+            if "%" in strip_unit(first) and not shares:  # '과목(%) 2025년 2024년'
+                section.not_money, section.unit, section.unit_blocked = "%", None, True
             if (marks := marks_of(first)) != Marks():
-                section.title = marks.over(section.title)
+                before, section.title = section.title, marks.over(section.title)
+                # '추정 손익 2026년 2027년'은 표의 이름이므로 아래 제목에도 걸린다
+                section.lead = None if is_table_name(first) else (before, section.title)
         return found
 
     def _forget_header(self, section: Section, text: str) -> None:
-        """기간을 알 수 없는 새 제목: 그 아래 값에 앞 표의 기간을 붙이지 않는다."""
-        if section.header.known:
-            self.warnings.append(
-                f"'{text[:40]}' 행부터는 어느 기간의 값인지 알 수 없어 앞 표의 기간을 쓰지 "
-                "않았습니다. 그 아래 값은 원문을 보고 직접 입력하세요"
-            )
+        """기간을 알 수 없는 새 제목: 그 아래 값에 앞 표의 기간을 붙이지 않는다.
+
+        그 아래에 계정 행이 없으면 잃는 값도 없으므로, 알리는 일은 계정 행을 만났을 때 한다.
+        """
+        if section.header.known or section.lost or period_count(text) or looks_like_period(text):
+            section.forgotten = text
         lost = tuple(section.header.periods) or section.lost
         self._set_header(section, Header())
         section.lost = lost
@@ -230,6 +254,15 @@ class HeaderReader:
         if same != [(column[0], year)] and self._fewer_amounts_below(i, [n for n, _ in old]):
             self._forget_header(section, normalize(self.blocks[i].text))
 
+    def _heads_column(self, i: int, at: int) -> bool:
+        """첫 칸이 빈 '(빈칸) | 제10기(2025년)' 바로 아래에 계정 행이 오고 그 열에 금액이 있는가."""
+        if not at or i + 1 >= len(self.blocks):
+            return False
+        cells = self.blocks[i + 1].cells or ()
+        if section_key(self.blocks[i + 1]) != section_key(self.blocks[i]) or at >= len(cells):
+            return False
+        return match_account(row_label(cells)) is not None and bool(amount_tokens([cells[at]]))
+
     def _fewer_amounts_below(self, i: int, columns: list[int]) -> bool:
         """아래 첫 계정 행에 앞 표의 기간 열이 모두 채워져 있지는 않은가."""
         for block in self.blocks[i + 1 : i + 6]:
@@ -296,6 +329,9 @@ class HeaderReader:
         section.adjacent, section.lost = True, ()
         section.prefix, section.count = None, 0
         section.pending, section.titled, section.foreign = "", False, ""
+        section.group = ""
+        if any(not p.only_basis for _, p in section.header.periods):
+            section.forgotten = ""
         if section.unit_stale:  # 다른 표에 적힌 단위를 이어 쓰지 않는다
             section.unit, section.unit_blocked, section.not_money = None, False, ""
             section.unit_stale = False
@@ -348,17 +384,24 @@ class HeaderReader:
             return fitted
         if scanned is None and lead:
             scanned = led(text) or tailed(text)
+        if scanned and is_out_of_order(scanned):
+            self._forget_header(section, text)
+            return True
         if scanned is None and lead:
-            if looks_like_period(text) or not amount_tokens(text.split()):
+            several = period_count(text[len(lead_word(text)) :]) > 1
+            if looks_like_period(text) or several or not amount_tokens(text.split()):
                 self._forget_header(section, text)
                 return True
             return False
+        if scanned is None and _SIGNED_YEAR.search(text):
+            return False  # '기타포괄손익 △2030 △1998'은 금액이다
         if scanned is None:
             prefix, scanned = headed(text)
             if scanned is None:
                 remark = loose_period(" ".join(text.split()[-2:]))
-                if _SAME_REMARK.search(text):
+                if _SAME_REMARK.search(text) or self._unread_periods(text):
                     self._forget_header(section, text)
+                    return True
                 elif remark:  # '손익 2024년 비교분'
                     self._single_year(section, i, (0, remark))
                 return False
@@ -437,7 +480,7 @@ class HeaderReader:
         elif section.fresh and len(periods) == sum(1 for c in old if c.period):
             # 둘째 제목 줄: 첫 줄에 적힌 주석 열과 반기 표시를 잇는다
             above = iter([c for c in old if c.period])
-            columns = [noted(c, next(above)) if c.period else c for c in columns]
+            columns = [_beside(c, next(above)) if c.period else c for c in columns]
             if columns == periods:
                 below = iter(columns)  # 둘째 줄에 기간만 있으면 첫 줄의 증감률 열도 그대로 있다
                 columns = [next(below) if c.period else c for c in old]
@@ -448,6 +491,19 @@ class HeaderReader:
                     columns.append(old[-1])
         self._set_header(section, Header(cells=tuple(enumerate(columns))))
         return True
+
+    @staticmethod
+    def _unread_periods(text: str) -> bool:
+        """읽지 못한 줄에 기간이 둘 이상 적혀 있는가. 새 표의 제목일 수 있다."""
+        if (
+            "%" in text
+            or period_count(text) < 2
+            or has_event_date(text)
+            or _SENTENCE_END.search(text)
+        ):
+            return False
+        label, tokens = split_line(text)
+        return match_account(label) is None and not any("," in t for t in tokens)
 
     def _second_line(
         self, section: Section, text: str, scanned: list[HeaderCell] | None
@@ -523,7 +579,7 @@ class HeaderReader:
         filled = [n for n, c in enumerate(cells) if c]
         text = " ".join(c for c in cells if c)
         p = as_period(cells[filled[0]]) if len(filled) == 1 else None
-        if p and self._keep_date(section, p, text):
+        if p and not self._heads_column(i, filled[0]) and self._keep_date(section, p, text):
             if filled[0]:
                 self._single_year(section, i, (filled[0], p))
             return False
@@ -541,6 +597,8 @@ class HeaderReader:
             return True
         kinds_of = {n: {s.kind for s in scan_header(c) or []} for n, c in enumerate(cells)}
         titled = any(is_lead_word(c) for c in cells[:2]) or statement_title(cells[0]) is not None
+        if len(cells) > 1 and not cells[1] and CODE_COLUMN.fullmatch(compact(cells[0])):
+            titled = True  # '코드 | (빈 칸) | 2025년 | 2024년'
         loose = {
             n: p
             for n, c in enumerate(cells)
@@ -560,7 +618,14 @@ class HeaderReader:
             self._single_year(section, i, *loose.items())
             return False
         if not periods:
-            return len(filled) > 1 and lead and self._sub_header(section, cells)
+            if len(filled) > 1 and lead:
+                return self._sub_header(section, cells)
+            if len(filled) > 1 and self._unread_periods(text) and not amount_tokens(raw[1:]):
+                self._forget_header(section, text)
+                return True
+            return False
+        if not cells[0]:
+            label = ""  # 빈 첫 칸 옆의 '코드', '세목'은 표의 이름이 아니라 열 제목이다
         named = titled and bool(cells[0])
         if (added := self._add_marks(section, label if named else cells[0], periods)) is not None:
             return added
@@ -577,6 +642,10 @@ class HeaderReader:
             columns = sorted(periods.items())
             counted = re.search(r"\d", ENUM_PREFIX.sub("", label))  # '종업원 1인당 매출'
             if len(periods) == 1:
+                if _FISCAL.fullmatch(compact(label)) and columns[0][1].year:
+                    # '사업연도 | 2025.01.01 ~ 2025.12.31'은 아래에 오는 '과목 | 금액'의 해다
+                    section.dates, section.span = (*section.dates, columns[0][1]), columns[0][1]
+                    return False
                 if not self._repeats_year(section, i):
                     self._single_year(section, i, columns[0])
                     return False
@@ -746,7 +815,7 @@ class HeaderReader:
             cells = block.cells
             if cells is None or section_key(block) != section_key(self.blocks[i]):
                 break
-            if sum(1 for c in cells[1:] if as_period(c)) > 1:
+            if sum(1 for c in cells[1:] if as_period(c)) > 1 or statement_title(cells[0]):
                 break
             left = [n for n in range(1, spans[0][1].start) if n < len(cells) and n not in known]
             large = [n for n in left if abs(parse_number(cells[n]) or 0) >= 100]
@@ -760,7 +829,12 @@ class HeaderReader:
 
     def _sub_header(self, section: Section, cells: list[str]) -> bool:
         """기간이 없는 제목 줄. '금액 | 구성비'면 기간 아래에 적용하고, 못 풀면 기간을 지운다."""
-        scans = {n: scan_header(c) for n, c in enumerate(cells) if c}
+        note = [HeaderCell(kind="note")]
+        scans = {
+            n: note if n and CODE_COLUMN.fullmatch(compact(c)) else scan_header(c)
+            for n, c in enumerate(cells)
+            if c
+        }
         kinds = {n: s[0] for n, s in scans.items() if s and len(s) == 1}
         solved = len(kinds) == len(scans)
         if not solved and not cells[0] and not any(looks_like_period(c) for c in cells):

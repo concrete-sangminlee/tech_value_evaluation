@@ -69,6 +69,15 @@ def find_unit(text: str) -> UnitMark | None:
     return None
 
 
+def find_units(text: str) -> list[UnitMark]:
+    """글에 적힌 단위 표시 모두: '2025년(천원) 2024년(백만원)'."""
+    out: list[UnitMark] = []
+    while (m := find_unit(text)) is not None:
+        out.append(m)
+        text = text[: m.start] + text[m.end :]
+    return out
+
+
 def strip_unit(text: str) -> str:
     """단위 표시와 그것을 감싼 괄호를 뺀 글."""
     bare = text

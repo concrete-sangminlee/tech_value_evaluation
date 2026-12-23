@@ -36,7 +36,19 @@ def arranged(blocks: Sequence[Block]) -> list[Block]:
 # ----- 좌우로 놓인 두 표 -----
 
 
+def _merged(row: Block) -> Block:
+    """가로로 병합해 같은 글이 칸마다 되풀이된 행을 한 칸으로 줄인다: 회사 이름이나 표의 제목."""
+    cells = [c.strip() for c in row.cells or ()]
+    if len(cells) < 2 or len(set(cells)) > 1 or not cells[0]:
+        return row
+    if parse_number(cells[0]) is not None or as_period(cells[0]) or is_lead_word(cells[0]):
+        return row
+    blank = ("",) * (len(cells) - 1)
+    return row.model_copy(update={"text": cells[0], "cells": (cells[0], *blank)})
+
+
 def _tables(rows: list[Block]) -> list[Block]:
+    rows = [_merged(row) for row in rows]
     out: list[Block] = []
     right: list[Block] = []
     at = 0
@@ -56,7 +68,13 @@ def _tables(rows: list[Block]) -> list[Block]:
         if header or (len(filled) == 1 and statement_title(row.text)):
             out, right, at = [*out, *right], [], found
         if at and len(filled) > 1:
-            out.append(row.model_copy(update={"cells": cells[:at]}))
+            # '자산 | 금액 | 부채 및 자본 | 금액'의 왼쪽 이름 열도 과목이다
+            left = (
+                ("과목", *cells[1:at])
+                if header and _SIDE.fullmatch(compact(cells[0]))
+                else cells[:at]
+            )
+            out.append(row.model_copy(update={"cells": left}))
             if any(c.strip() for c in cells[at:]):
                 title = ("과목", *cells[at + 1 :]) if header else cells[at:]
                 right.append(row.model_copy(update={"cells": title}))
@@ -104,7 +122,7 @@ def _one_year(row: Block, accounts: dict[int, str]) -> list[Block]:
     """한 해의 행을 '과목 | 2025년'과 '매출액 | 1,500' 행들로 바꾼다."""
     cells = row.cells or ()
     lead = [c for c in cells[: min(accounts)] if c.strip()]
-    years = [c for c in lead if (p := as_period(c)) and p.year is not None]
+    years = [c for c in lead if (p := as_period(c)) and (p.year or p.term or p.relative)]
     others = {compact(c) for c in lead} - {compact(y) for y in years} - {"당사"}
     if len(years) != 1 or others:
         return []

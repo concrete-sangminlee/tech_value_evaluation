@@ -23,6 +23,14 @@ EVENT_LABEL = re.compile(
     r"|체결|출원|변제|납입|준공|완료|발생|기준|결산|마감)일$|(?:일자|날짜|만기|만료|기한|시기|시점)$"
 )
 CLOSING_LABEL = re.compile(r"(?:결산|기준|마감)(?:일자?|월)?$")
+_FISCAL_LABEL = re.compile(r"(?:결산|기준|마감)(?:일자?|월|기)$|설립연도$")
+_ONE_DATE = re.compile(
+    r"[(\[]?(?P<label>[^\d:(\[]*[가-힣])\s*[:(]?\s*"
+    r"(?:(?P<full>(?:19|20)\d{2}\D{1,2}0?1\D{1,2}0?1\D{1,4}(?:(?:19|20)\d{2}\D{1,2})?12\D{1,2}31\D{0,3})"
+    r"|(?:제\s*\d+\s*기|(?:19|20)\d{2}(?:\s*[년월.\-/]\s*\d{1,2}){0,2}\s*[월일년.]?"
+    r"|\d{1,2}\s*월(?:\s*\d{1,2}\s*일|\s*말)?(?:\s+\d{1,2}\s*월\s*\d{1,2}\s*일)*))\s*[)\]]?"
+)
+CODE_COLUMN = re.compile(r"(?:계정|과목|항목)?(?:코드|번호|No\.?|CODE|순번|연번)", re.IGNORECASE)
 SPAN_LABEL = re.compile(r"(?:기간|연도|년도|결산기|결산월|월수|개월수)$")
 # 재무제표나 요약표의 이름에 쓰는 말. 이 말이 없는 '신제품 출시 2024년 2025년'은 표 이름이 아니다
 _TITLE_WORD = re.compile(
@@ -31,7 +39,7 @@ _TITLE_WORD = re.compile(
 )
 _EVENT_WORD = re.compile(
     r"(?:출시|준공|완공|착공|출원|등록|인증|취득|획득|유치|개발|설립|수상|선정|발행|체결|계약|인수"
-    r"|합병|투자|증자|상장|이전|개시|도입|완료|예정)$"
+    r"|합병|투자|증자|상장|이전|개시|도입|완료|예정|인정|증설|상환)$"
 )
 # 한 해 아래의 여러 열 가운데 회사 전체의 한 해 금액을 적는 열
 _WHOLE_COLUMN = re.compile(
@@ -46,6 +54,17 @@ _ADJACENT_YEARS = re.compile(
 def is_event(label: str) -> bool:
     """'신제품 출시', '벤처기업 인증'처럼 일어난 일을 적은 행의 이름인가."""
     return bool(_EVENT_WORD.search(compact(label)))
+
+
+def is_dated_event(text: str) -> bool:
+    """'설립일 2016.03.02', '공장 증설 완료(2025년)', '결산월 12월'처럼 날짜 하나를 적은 줄인가."""
+    m = _ONE_DATE.fullmatch(text.strip())
+    if m is None:
+        return False
+    label = compact(m["label"])
+    if m["full"]:
+        return bool(SPAN_LABEL.search(label))
+    return bool(EVENT_LABEL.search(label) or _FISCAL_LABEL.search(label)) or (is_event(label))
 
 
 def is_table_name(label: str) -> bool:
@@ -82,7 +101,8 @@ def led(text: str) -> list[HeaderCell] | None:
     between, columns = headed(text[len(lead) :].strip()) if lead else ("", None)
     if columns is None or not between or re.search(r"\d", between) or len(between.split()) > 3:
         return None
-    return [HeaderCell(kind="word", holds="label"), HeaderCell(kind="note"), *columns]
+    code = "code" if CODE_COLUMN.fullmatch(compact(between)) else ""
+    return [HeaderCell(kind="word", holds="label"), HeaderCell(kind="note", holds=code), *columns]
 
 
 def tailed(text: str) -> list[HeaderCell] | None:

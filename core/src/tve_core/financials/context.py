@@ -1,0 +1,217 @@
+"""표 위아래의 글을 값과 함께 묶어 둔다.
+
+표마다 이름, 기간 제목, 단위, 각주를 적어 두고(Source), 그 글이 값의 뜻을 바꾸면 기간에 표시를
+붙인다. 뜻을 정할 수 없는 글은 그 표의 값을 쓸 때 원문 그대로 경고한다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Sequence
+from dataclasses import replace
+
+from ..documents.models import Block
+from ..evidence.verify import normalize
+from .captions import (
+    company_name,
+    foreign_word,
+    read_caption,
+    statement_title,
+    without_number,
+)
+from .dating import noted_period
+from .headers import HeaderReader
+from .notes import Note, heading_marks, read_note
+from .periods import has_event_date, one_period, title_texts
+from .state import Dropped, Row, Section, Source
+from .units import strip_unit
+
+_KEPT = 100  # 옮겨 적는 글 한 줄의 길이
+_SPAN_NAME = re.compile(
+    r"^[(\[]?\s*(?:기\s?간|회계\s?기간|사업\s?연도|대상\s?기간|기준일?|결산일?|작성\s?기준일?)\s*[:：]?\s*"
+)
+
+
+class ContextReader(HeaderReader):
+    """표마다의 Source를 만들고 각주와 날짜 줄을 읽는다."""
+
+    rows: list[Row]
+    dropped: list[Dropped]
+    sources: list[Source]
+    _flow: Section
+    _period_sources: list[int]
+    _notes_above: list[Note]
+    _company: str
+    _reading: int  # 마지막으로 계정 행을 읽은 표
+    _ruled: bool  # 글줄로 이미 읽은 PDF 쪽을 표로 다시 읽는 중
+
+    def _targets(self, section: Section) -> tuple[Section, ...]:
+        return (section,) if section.sheet or section is self._flow else (section, self._flow)
+
+    # ----- 표마다의 글 -------------------------------------------------------------
+
+    def _open_source(self, section: Section, titles: Sequence[str]) -> None:
+        """새 기간 제목이나 제목 없는 표에서 Source를 만든다."""
+        heading = " ".join(normalize(t) for t in titles if t.strip())[:_KEPT]
+        if self._ruled and section.source >= 0:
+            return  # 같은 줄을 글로 읽을 때 만들었다
+        above = tuple(t[:_KEPT] for t in section.above)
+        source = Source(section.where, above, heading, doubts=list(section.doubts))
+        source.starred = heading_marks(titles)
+        source.years = {p.year for _, p in section.header.periods if p.year}
+        source.rates = section.rates
+        self.sources.append(source)
+        for note in self._notes_above:
+            self._add_note(source, note)
+        self._notes_above = []
+        for s in self._targets(section):
+            s.source, s.above, s.doubts = len(self.sources) - 1, (), ()
+        self._doubt_plan(section, source)
+
+    def _doubt_plan(self, section: Section, source: Source) -> None:
+        past = [y for y in source.years if y < dt.date.today().year]
+        if section.marks.plan and past and not any(p.note for _, p in section.header.periods):
+            source.doubts.append(
+                "'사업계획' 같은 계획의 이름 아래에 있는 값입니다. "
+                "결산한 값인지 계획한 값인지 확인하세요"
+            )
+
+    def _more_heading(self, section: Section, titles: Sequence[str]) -> None:
+        """기간 제목이 두 줄이면 둘째 줄도 적어 둔다."""
+        if section.source < 0 or self._ruled:
+            return
+        source = self.sources[section.source]
+        text = " ".join(normalize(t) for t in titles if t.strip())
+        source.heading = f"{source.heading} / {text}".strip(" /")[:_KEPT]
+        for mark, years in heading_marks(titles).items():
+            source.starred.setdefault(mark, set()).update(years)
+        source.years |= {p.year for _, p in section.header.periods if p.year}
+
+    def _carry_on(self, section: Section, doubt: str) -> None:
+        """새 표의 이름 뒤에 제목 없이 이어진 값: 앞 표의 제목을 쓰되 까닭을 따로 적어 둔다."""
+        old = self.sources[section.source] if section.source >= 0 else Source()
+        above = tuple(t[:_KEPT] for t in section.above)
+        doubts = [d for d in (doubt, *section.doubts) if d]
+        self.sources.append(
+            replace(old, caption=above, doubts=doubts, notes=[], effects={}, where=section.where)
+        )
+        for s in self._targets(section):
+            s.source, s.above, s.doubts = len(self.sources) - 1, (), ()
+
+    def _use_source(self, section: Section) -> None:
+        """계정 행 하나를 읽었다. 제목 없이 시작한 표이면 Source를 만든다."""
+        if section.source < 0:
+            self._open_source(section, [])
+        source = self.sources[section.source]
+        source.unit = source.unit or section.unit_text
+        for s in self._targets(section):
+            s.used, s.above = True, ()
+        self._reading = section.source
+
+    def _pass_line(self, section: Section, text: str) -> None:
+        """제목도 금액도 아닌 줄을 아래 표의 글로 적어 둔다."""
+        for s in self._targets(section):
+            s.above = (*s.above, text)[-4:]
+
+    # ----- 각주 ------------------------------------------------------------------
+
+    def _read_note(self, section: Section, block: Block, text: str) -> bool:
+        """각주 줄이면 그 표에 붙인다. 표 아래의 각주는 이미 읽은 값에도 붙는다."""
+        if sum(1 for c in block.cells or () if c.strip()) > 1:
+            return False
+        note = read_note(text)
+        if note is None:
+            return False
+        known = 0 <= self._reading < len(self.sources)
+        starred = self.sources[self._reading].starred if known else {}
+        named = statement_title(text) is not None or read_caption(text).title
+        if note.numbered and not note.effects and note.mark not in starred and named:
+            return False  # '1) 추정 손익계산서'는 표의 이름이다
+        caption = read_caption(text)
+        if not (note.effects or note.kind) and (caption.marks.foreign or caption.rates):
+            return False  # '※ 유사기업 재무자료', '* 매출액 대비 비중(%)'
+        if section.used and 0 <= self._reading < len(self.sources):
+            self._add_note(self.sources[self._reading], note)
+        else:
+            self._notes_above.append(note)
+        return True
+
+    @staticmethod
+    def _add_note(source: Source, note: Note) -> None:
+        if note.text[:_KEPT] not in source.notes:
+            source.notes = [*source.notes, note.text[:_KEPT]][-4:]
+        source.basis = source.basis or note.basis
+        effects = dict(note.effects)
+        if not effects and note.kind:
+            marked = source.starred.get(note.mark, set())
+            years = marked or (source.years if len(source.years) == 1 else set())
+            effects = dict.fromkeys(years, note.kind)
+        source.explained.add(note.mark)
+        known = {y: kind for y, kind in effects.items() if y in source.years or not source.years}
+        source.effects |= known
+        if note.watched and not effects:
+            source.doubts.append(
+                f"표에 붙은 글 '{note.text[:60]}'이 어느 값을 두고 한 말인지 정하지 못했습니다. "
+                "값이 한 해 전체의 결산값인지 확인하세요"
+            )
+
+    def _apply_notes(self) -> None:
+        """각주가 알려 준 표시를 그 표에서 읽은 기간에 붙인다."""
+        self.rows = [
+            replace(r, period=noted_period(r.period, self.sources[r.source]))
+            if r.source >= 0
+            else r
+            for r in self.rows
+        ]
+        self.periods = [
+            noted_period(p, self.sources[n]) if n >= 0 else p
+            for p, n in zip(self.periods, self._period_sources, strict=True)
+        ]
+
+    def _report_sources(self) -> None:
+        """값을 쓴 표에 남은 의심을 알린다."""
+        for n in sorted({r.source for r in self.rows if r.source >= 0}):
+            source = self.sources[n]
+            self.warnings.extend(source.doubts)
+            for mark, years in source.starred.items():
+                if mark in source.explained or len(years) == len(source.years) > 1:
+                    continue
+                named = ", ".join(str(y) for y in sorted(years))
+                self.warnings.append(
+                    f"'{source.heading[:60]}' 제목의 {named}년에 붙은 '{mark}' 표시를 설명한 글을 "
+                    "찾지 못했습니다. 한 해 전체의 결산값인지 확인하세요"
+                )
+
+    # ----- 날짜 줄과 회사 이름 ---------------------------------------------------------
+
+    def _watch_span(self, section: Section, text: str) -> None:
+        """표 위에 홀로 적힌 '2025년 1월 1일부터 9월 30일까지', '2025년 3분기'를 적어 둔다."""
+        bare = _SPAN_NAME.sub("", without_number(strip_unit(title_texts([text])[0]))).strip("()[] ")
+        period = one_period(bare) if bare else None
+        if period is None or period.year is None or has_event_date(bare):
+            return
+        for s in self._targets(section):
+            if s.span and not s.used and (s.span.year or 0) > period.year:
+                continue  # 아래에 이어 적은 '제9기 2024년 …'
+            s.span = period
+
+    def _watch_company(self, section: Section, text: str) -> None:
+        """앞의 표와 다른 회사의 이름이 나오면 아래 값에 경고를 붙인다."""
+        name = company_name(text)
+        if not name or foreign_word(text):
+            return
+        doubt = ""
+        if not self._company:
+            self._company = name
+            if self.rows:
+                doubt = "앞 표에는 없던 회사 이름이니 같은 회사의 값인지 확인하세요"
+        elif name not in self._company and self._company not in name:
+            doubt = f"앞에 적힌 '{self._company}'와 다른 회사일 수 있으니 누구의 값인지 확인하세요"
+        if doubt:
+            self._add_doubt(section, f"'{normalize(text)[:60]}' 아래의 값입니다. {doubt}")
+
+    def _add_doubt(self, section: Section, doubt: str) -> None:
+        for s in self._targets(section):
+            if doubt and doubt not in s.doubts:
+                s.doubts = (*s.doubts, doubt)[-3:]

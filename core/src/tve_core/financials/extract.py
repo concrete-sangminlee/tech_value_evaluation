@@ -19,6 +19,7 @@ from tve_engine.models import CurrencyUnit
 from ..documents.models import Anchor, Block, Document
 from ..evidence.verify import normalize
 from .accounts import ACCOUNT_LABELS, match_account
+from .dating import year_finder
 from .periods import (
     Period,
     latest_full_year,
@@ -26,8 +27,8 @@ from .periods import (
     period_namer,
     period_warnings,
 )
-from .reader import StatementReader, year_finder
-from .state import Dropped, Row
+from .reader import StatementReader
+from .state import Dropped, Row, Source
 
 # models.HIDDEN_SHEET_MARK와 같은 표시. 숨은 시트에서 읽은 블록의 시트 이름 끝에 붙는다
 _HIDDEN_SHEET = re.compile(r"^sheet:.*\(숨은 시트\)!")
@@ -54,6 +55,20 @@ class FinancialValue(BaseModel):
     document_id: str
     anchor: Anchor
     unit: CurrencyUnit | None = None  # 이 값이 적힌 곳의 금액 단위
+    source: int | None = None  # 이 값이 적힌 표. FinancialExtract.sources의 순서
+
+
+class ValueSource(BaseModel):
+    """값이 적힌 표와 그 위아래의 글. 누구의 어느 기간 값인지 평가자가 견주어 본다."""
+
+    model_config = ConfigDict(frozen=True)
+
+    document_id: str
+    where: str = ""  # 시트나 재무제표 이름
+    caption: list[str] = Field(default_factory=list)  # 표 위에 적힌 글
+    heading: str = ""  # 기간 제목
+    unit: str = ""  # 단위 표시
+    notes: list[str] = Field(default_factory=list)  # 각주
 
 
 class FinancialExtract(BaseModel):
@@ -64,6 +79,7 @@ class FinancialExtract(BaseModel):
     unmatched_rows: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     columns: dict[str, Period] = Field(default_factory=dict)  # 기간 이름 → 제목에서 읽은 내용
+    sources: list[ValueSource] = Field(default_factory=list)  # 값을 읽은 표
 
     def get(self, account: str, period: str) -> FinancialValue | None:
         for v in self.values:
@@ -117,6 +133,7 @@ def extract_financials(document: Document) -> FinancialExtract:
             document_id=document.id,
             anchor=r.block.anchor,
             unit=r.unit,
+            source=r.source if r.source >= 0 else None,
         )
         for r in sorted(rows, key=lambda r: bool(r.doubt))  # 의심이 남은 값은 다른 값이 없을 때만
     )
@@ -132,15 +149,41 @@ def extract_financials(document: Document) -> FinancialExtract:
     else:
         warnings.extend(period_warnings(list(columns), columns))
     units = {v.unit for v in values.values()} or set(reader.units)
+    sources = [_value_source(document.id, s) for s in reader.sources]
+    kept, sources = _used_sources(list(values.values()), sources)
     return FinancialExtract(
         document_id=document.id,
         unit=next(iter(units)) if len(units) == 1 else None,
         periods=list(columns),
-        values=list(values.values()),
+        values=kept,
+        sources=sources,
         unmatched_rows=reader.unmatched,
         warnings=list(dict.fromkeys(warnings)),
         columns=columns,
     )
+
+
+def _value_source(document_id: str, source: Source) -> ValueSource:
+    return ValueSource(
+        document_id=document_id,
+        where=source.where,
+        caption=list(source.caption),
+        heading=source.heading,
+        unit=source.unit,
+        notes=source.notes,
+    )
+
+
+def _used_sources(
+    values: Sequence[FinancialValue], sources: Sequence[ValueSource]
+) -> tuple[list[FinancialValue], list[ValueSource]]:
+    """값을 쓴 표만 남기고 번호를 다시 붙인다."""
+    used = sorted({v.source for v in values if v.source is not None})
+    at = {old: new for new, old in enumerate(used)}
+    renumbered = [
+        v if v.source is None else v.model_copy(update={"source": at[v.source]}) for v in values
+    ]
+    return renumbered, [sources[n] for n in used]
 
 
 def _first_values(
@@ -222,7 +265,11 @@ def _add_hidden_sheets(reader: StatementReader, hidden: StatementReader) -> None
         reader.warnings.append(
             f"{sheets}의 값을 썼습니다. 화면에 보이지 않는 시트이니 옛 자료가 아닌지 확인하세요"
         )
-        reader.rows.extend(used)
+        first = len(reader.sources)
+        reader.sources.extend(hidden.sources)
+        reader.rows.extend(
+            replace(r, source=r.source + first) if r.source >= 0 else r for r in used
+        )
         reader.units.extend(r.unit for r in used if r.unit)
         kept = {r.period for r in used}
         reader.periods.extend(p for p in hidden.periods if p in kept)
@@ -310,17 +357,22 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
     every = [p for c in per_document for p in c.values()]
     columns, name = _named(every), period_namer(every)
     found: list[FinancialValue] = []
+    sources: list[ValueSource] = []
     for e, own in zip(extracts, per_document, strict=True):
         stale = period_warnings(e.periods, e.named_columns())
         warnings.extend(w for w in e.warnings if w not in stale)
         for v in e.values:
             period = name(own[v.period]) if v.period in own else v.period
-            found.append(v.model_copy(update={"period": period, "unit": v.unit or e.unit}))
+            source = None if v.source is None else v.source + len(sources)
+            update = {"period": period, "unit": v.unit or e.unit, "source": source}
+            found.append(v.model_copy(update=update))
+        sources.extend(e.sources)
     values, conflicts = _first_values(found)
     warnings.extend(conflicts)
     if values:
         warnings.extend(period_warnings(list(columns), columns))
     units = {v.unit for v in values.values()} or {e.unit for e in extracts}
+    kept, sources = _used_sources(list(values.values()), sources)
     known = sorted({e.unit.value for e in extracts if e.unit is not None})
     if len(known) > 1:
         warnings.append(
@@ -331,7 +383,8 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
         document_id=",".join(e.document_id for e in extracts),
         unit=next(iter(units)) if len(units) == 1 else None,
         periods=list(columns),
-        values=list(values.values()),
+        values=kept,
+        sources=sources,
         unmatched_rows=[r for e in extracts for r in e.unmatched_rows],
         warnings=list(dict.fromkeys(warnings)),
         columns=columns,

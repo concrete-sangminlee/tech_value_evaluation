@@ -9,10 +9,20 @@ from ..documents.models import Block
 from ..evidence.verify import normalize
 from .accounts import join_signs, parse_number
 from .columns import amount_tokens
-from .periods import CIRCLED, Period, one_period
+from .periods import Period, one_period
+from .spelling import CIRCLED
 from .units import strip_unit
 
-_TEXT_NOTE = re.compile(r"\((?:주석|주)\s*[\d,\s]*\)|\(\s*\)")
+_TEXT_NOTE = re.compile(r"\((?:주석?|註|Notes?|\*)\s*[\d,.\s]*\)|\(\s*\)", re.IGNORECASE)
+# 글자를 벌려 쓴 줄이나 문자 인식 결과에서 쉼표 앞뒤가 벌어진 금액: '1 ,520,000', '905, 000'
+_GAP_BEFORE = re.compile(r"(?<=\d)\s+,(?=\d{3}(?!\d))")
+_GAP_AFTER = re.compile(r"(?<![\d,.])((?:\d{1,3},)*\d{3}),\s+(?=\d{3}(?:,\d{3})*(?![\d,]))")
+_CODE_FIRST = re.compile(r"^\d{1,6}\s+(?=[가-힣ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])")  # '401 매출액 1,500,000'
+_NOTE_WORD = re.compile(
+    r"[(\[]?(?:주석?|註|Notes?|\*)?\d{1,2}(?:[,.~∼\-]\d{1,2})*(?:\([가-힣\d]\))?[)\]]?",
+    re.IGNORECASE,
+)
+_CUT_AMOUNT = re.compile(r"\d{1,3},\d{3}|\d{3},$|^,\d|\d(?:원|천원|백만원|억원?)$|[₩￦\\]\d")
 LAST_NOTES = re.compile(r"(?<=\s)\d{1,2}(?:\s?,\s?\d{1,2})+$")
 _BULLET_NUMBER = re.compile(r"^(?:\(\d{1,2}\)|\d{1,2}\))\s*(?=[가-힣A-Z])")
 # 숫자 사이에 와도 다른 계정의 이름이 아닌 말
@@ -49,7 +59,8 @@ def row_label(cells: Iterable[str]) -> str:
 
 def plain_line(text: str) -> str:
     """글줄 앞의 '①', '1)', '(1)'을 뗀 글. 그대로 두면 첫 금액으로 읽힌다."""
-    return _BULLET_NUMBER.sub("", normalize(CIRCLED.sub(" ", text)))
+    line = _BULLET_NUMBER.sub("", normalize(CIRCLED.sub(" ", text)))
+    return _CODE_FIRST.sub("", line)
 
 
 def split_line(text: str) -> tuple[str, list[str]]:
@@ -59,8 +70,41 @@ def split_line(text: str) -> tuple[str, list[str]]:
     return " ".join(words[:start]), amount_tokens(words[start:])
 
 
+def is_note_word(word: str) -> bool:
+    """'5,6', '주4', '(3)'처럼 주석 번호로 보이는 글인가."""
+    return _NOTE_WORD.fullmatch(word) is not None
+
+
+def unread_pieces(text: str) -> list[str]:
+    """계정 행에서 숫자로 읽지 못한 조각. 있으면 남은 숫자가 어느 해의 것인지 알 수 없다."""
+    words = _words(text)
+    start = next((n for n, w in enumerate(words) if amount_tokens([w])), len(words))
+    before, after = words[:start], words[start:]
+    out = [w for w in before if _CUT_AMOUNT.search(w) and one_period(w) is None]
+    if (
+        before
+        and re.search(r"\d,$", before[-1])
+        and after
+        and not re.fullmatch(r"\d{1,2}", after[0])
+    ):
+        out.append(before[-1])
+    known = amount_tokens(after)
+    last = max((n for n, w in enumerate(after) if w in known), default=-1)
+    for n, w in enumerate(after):
+        if n > last and re.search(r"[가-힣]", w) and not _CUT_AMOUNT.search(w):
+            continue  # 금액을 모두 적은 뒤의 '2025년 신규 계약 3건'
+        if w not in known and re.search(r"\d", w) and not is_note_word(w):
+            out.append(w)
+    return list(dict.fromkeys(out))
+
+
 def _words(text: str) -> list[str]:
-    return _TEXT_NOTE.sub(" ", join_signs(strip_unit(plain_line(text)))).split()
+    return joined(_TEXT_NOTE.sub(" ", join_signs(strip_unit(plain_line(text))))).split()
+
+
+def joined(text: str) -> str:
+    """쉼표 앞뒤가 벌어진 금액 '1 ,520,000'을 붙인 글."""
+    return _GAP_AFTER.sub(r"\1,", _GAP_BEFORE.sub(",", text))
 
 
 def segments(text: str) -> list[str]:

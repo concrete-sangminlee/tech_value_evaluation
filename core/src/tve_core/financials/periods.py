@@ -10,11 +10,12 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
 from ..evidence.verify import compact, normalize
+from .spelling import title_texts as spelled
 
 _RELATIVE = ("당기", "전기", "전전기")
 _RELATIVE_WORDS = {
@@ -62,7 +63,7 @@ class HeaderCell(BaseModel):
     period: Period | None = None
     kind: str = "period"  # period, note(주석), skip(증감·구성비), word(과목·금액)
     # skip 열: rate(비율), sum(평균·합계), text(비고), unknown(뜻을 모르는 말), 빈 글(증감)
-    # word 열: label(과목·구분), total(합계)
+    # word 열: label(과목·구분), total(합계). note 열: code(계정 코드)
     holds: str = ""
     change: bool = False  # 두 해의 증감을 적는 열. 금액으로 다시 계산해 맞는지 본다
 
@@ -99,7 +100,7 @@ _CHANGE_RATE = (
     + _spaced("변동률", "변동율")
     + r"|증감비율|CAGR|(?:\d\s*개년\s*)?(?:연\s*)?평균\s*(?:성장률|증가율|증감률)"
 )
-_CHANGE_AMOUNT = _spaced("증감금액", "증감액", "증가액", "변동액", "증감")
+_CHANGE_AMOUNT = _spaced("증감금액", "증감액", "증가액", "변동액", "증감추이", "증감")
 _AVERAGE = r"(?:\d\s*개년\s*)?(?:연\s*)?평균"
 # '증감률(%)'의 '(%)'는 따로 있는 열이 아니다. '증감액 %'는 두 열이다
 _RATE_UNIT = re.compile(
@@ -116,7 +117,6 @@ _TWO_THEN_VERSUS = re.compile(
     r"^((?:(?!전\s*[기년]).)*당\s*(?:기말?|해|년도?)\s+전\s*[기년]도?)\s+(?=대비|비\s)"
 )
 # 계산식을 적으려고 붙인 표시: '2025년 ①', '증감률 (B/A)', '증감 ((A-B)/B)'
-CIRCLED = re.compile("[\u2460-\u2487\u24d0-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf]")
 _FORMULA = re.compile(
     r"\(\s*\(?\s*[A-Da-d]?\s*[-−/÷]\s*[A-Da-d]?\s*\)?(?:\s*[-−/÷]\s*[A-Da-d1]?)?\s*\)"
     r"(?:\s*[/÷]\s*[A-Da-d]?(?![A-Za-z]))?"
@@ -134,6 +134,11 @@ _TOKENS = re.compile(
     rf"(?P<n2>{_MONTH})(?!\s*[./월]))"
     rf"|(?P<date>{_date('c')})"
     r"|(?P<ymd>(?<!\d)20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d))"
+    # '25.3Q', '3Q25', 'Q3 25', '1H25'
+    r"|(?<![\d.])'?(?P<by2>[1-4]\d)[.\s]?(?P<bq>[1-4])\s?Q"
+    r"|(?P<aq>[1-4])Q'?(?P<ay2>[1-4]\d)(?!\d)"
+    r"|Q\s?(?P<qa>[1-4])\s*'?(?:20)?(?P<qa2>[1-4]\d)(?!\d)"
+    r"|(?P<half>[12])H'?(?:20)?(?P<hy2>[1-4]\d)(?!\d)"
     # "'25년", '25년', 'FY25'. "'25"만으로는 연도인지 알 수 없다
     rf"|(?P<ymd2>{_SHORT_DATE})|(?<!\d)'(?P<qy>\d{{2}})[./](?P<qm>{_MONTH})"
     r"|(?<!\d)(?:[FC]Y\s*'?(?P<fy>\d{2})(?!\d)|'?(?P<yy>[1-4]\d)\s*년도?)"
@@ -147,9 +152,10 @@ _TOKENS = re.compile(
     r"|(?P<rel>직전전|직전|전전|당해|당|전|금|최근)\s*(?:기말?|연도|년도|년)(?P<same>\s*동기)?"
     r"|(?P<now>올해|작년)"
     r"|(?P<interim>[상하]?반기|[1-4]?\s*분기|[1-4]\s*Q|\d{1,2}\s*개월|누적|누계|\d{1,2}\s*월)"
-    r"|(?P<forecast>(?:추정|예상|계획|전망|예산|목표|잠정)치?|재작성|기초|[EFP](?![A-Za-z]))"
+    r"|(?P<forecast>(?:추정|예상|계획|전망|예산|목표|잠정)치?|가결산|가마감|미확정|재작성|기초|[EFP](?![A-Za-z]))"
     r"|(?P<plain>기말|말|현재|실적치?|결산|확정치?|사업연도|회계연도|A(?![A-Za-z])|연간|기준"
-    r"|감사(?:\s*받은|\s*받지\s*않[은음])?|Current|Prior|\*+|주\s*\d{1,2}(?!\d))"
+    r"|(?:감사|검토)(?:\s*받은|\s*받지\s*(?:않|아니)[은음한]?|[전후])?|미(?:감사|검토)"
+    r"|K-?(?:IFRS|GAAP)|IFRS|Current|Prior|\*+|주\s*\d{1,2}(?!\d))"
     r"|(?P<basis>연결|별도|개별)"
     r"|(?P<note>(?:비고\s*)?(?:(?:관련|참고)\s*)?주\s*[석기](?:\s*(?:번호|사항|No\.?))?|주(?![가-힣])"
     r"|참조|Notes?(?![A-Za-z]))"
@@ -170,19 +176,11 @@ _LEAD_WORDS = {"과목", "계정과목", "구분", "계정", "계정명", "항�
 _SPACED_LEAD = re.compile(
     r"(?:계\s*정\s*과\s*목|과\s*목|구\s*분|항\s*목|내\s*역|계\s*정(?:\s*명)?|주\s*석)(?=\s|$)"
 )
-# '2025년1)'처럼 연도 뒤에 붙은 각주 번호
-_YEAR_NOTE = re.compile(
-    r"(\d{4}\s*(?:년도?|[./\-]\s*\d{1,2}\s*[./\-]\s*\d{1,2}\s*)|기말?)\s*\d{1,2}\)"
-)
 
 
 def title_texts(cells: Sequence[str]) -> list[str]:
-    """제목 행의 칸들에서 계산식을 적으려고 붙인 표시를 뺀 글.
-
-    '①'은 정규화하면 숫자 1이 되어 '2025년 ①'이 2025년 1월로 읽힌다.
-    """
-    texts = [normalize(CIRCLED.sub(" ", c).replace("年", "년")) for c in cells]
-    texts = [_YEAR_NOTE.sub(r"\1", t) if "(" not in t else t for t in texts]
+    """제목 행의 칸들을 읽기 쉬운 표기로 고치고, 계산식을 적으려고 붙인 '(A)', '(A-B)'를 뺀 글."""
+    texts = spelled(cells)
     found = {m[2]: int(m[1]) for m in _MARKED_YEAR.finditer(" ".join(texts))}
     # '당기(A) | 전기(B) | 증감(A-B)'. 증감 열이 없으면 B가 지난해일 때만 예산(Budget)이 아니다
     if any(_FORMULA.search(t) for t in texts) or found.get("A", 0) > found.get("B", 9999):
@@ -207,6 +205,7 @@ def scan_header(text: str) -> list[HeaderCell] | None:
     s = _TWO_THEN_VERSUS.sub(r"\1 | ", re.sub(r"(\d)\s00:00:00", r"\1", s))
     out: list[HeaderCell] = []
     now: dict[str, int | str] = {}
+    basis_first = False  # '연결 2025년 별도 2024년'처럼 해보다 먼저 적는다
     versus = False  # 바로 앞이 '전년대비'다. 뒤의 '증감률'과 합쳐 한 열이다
 
     def flush() -> None:
@@ -220,6 +219,12 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             flush()
         now.update(values)
 
+    def span(dates: Mapping[str, str | None]) -> None:
+        values = _range(dates)
+        if "note" in now and "year" not in now:
+            values.pop("note", None)  # '제 10 기 3분기 2025년 1월 1일부터 9월 30일까지'
+        put(values)
+
     pos = 0
     while pos < len(s):
         m = _TOKENS.match(s, pos)
@@ -231,16 +236,21 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             continue
         joined, versus = versus, bool(g["versus"])
         if g["range"]:
-            put(_range(g))
+            span(g)
         elif g["short"]:
-            put(_range({"ay": g["sy"], "am": g["sm"], "by": g["sy"], "bm": g["em"]}))
+            span({"ay": g["sy"], "am": g["sm"], "by": g["sy"], "bm": g["em"]})
         elif g["months"]:
-            put(_range({"ay": g["ny"], "am": g["n1"], "by": g["ny"], "bm": g["n2"]}))
+            span({"ay": g["ny"], "am": g["n1"], "by": g["ny"], "bm": g["n2"]})
         elif g["ymd2"]:
             first = {"first_day": True} if int(g["td"]) == 1 else {}
             put({"year": 2000 + int(g["ty"]), "month": int(g["tm"]), **first})
         elif g["qy"]:
             put({"year": 2000 + int(g["qy"]), "month": int(g["qm"])})
+        elif quarter := g["bq"] or g["aq"] or g["qa"]:
+            put({"year": 2000 + int(g["by2"] or g["ay2"] or g["qa2"]), "note": f"{quarter}Q"})
+        elif g["half"]:
+            half = "상반기" if g["half"] == "1" else "하반기"
+            put({"year": 2000 + int(g["hy2"]), "note": half})
         elif g["closing"]:
             put({"month": int(g["closing"])})
         elif g["date"]:
@@ -272,8 +282,13 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             else:
                 put({"note": note})
         elif g["basis"]:
-            if now.get("basis") != g["basis"]:  # '(연결) 2025년(연결)'은 한 열이다
-                put({"basis": g["basis"]})
+            if now.get("basis") == g["basis"]:
+                continue  # '(연결) 2025년(연결)'은 한 열이다
+            split = "basis" in now and not basis_first and "note" not in now
+            # '2025년 연결 별도'에서 해가 한 번만 적힌 '별도' 열에도 앞 열의 해를 준다
+            shared = {k: v for k, v in now.items() if k != "basis"} if split else {}
+            basis_first = basis_first or not (now or any(c.period for c in out))
+            put({"basis": g["basis"], **shared})
         elif g["note"] or g["word"]:
             flush()
             word = compact(g["word"] or "")
@@ -295,6 +310,13 @@ def scan_header(text: str) -> list[HeaderCell] | None:
     return out
 
 
+def is_out_of_order(cells: Iterable[HeaderCell]) -> bool:
+    """'2024년 추정 2025년'처럼 추정한 해보다 뒤의 해에 표시가 없는가. 어느 열이 추정인지 모른다."""
+    periods = [c.period for c in cells if c.period and c.period.year]
+    ahead = [p.year or 0 for p in periods if re.match(r"추정|예상|전망|[EF]$", p.note)]
+    return any((p.year or 0) > min(ahead) for p in periods if not p.note) if ahead else False
+
+
 def has_event_date(text: str) -> bool:
     """'2026.03.27'처럼 월초도 월말도 아닌 날짜가 있는가. 결산일이 아니라 총회일·등록일이다."""
     s = normalize(text)
@@ -306,7 +328,7 @@ def has_event_date(text: str) -> bool:
     )
 
 
-def _range(g: dict[str, str | None]) -> dict[str, int | str]:
+def _range(g: Mapping[str, str | None]) -> dict[str, int | str]:
     """'2025.1.1 ~ 2025.12.31' → 끝나는 해와 월. 한 해가 안 되면 개월 수를 표시한다."""
     values: dict[str, int | str] = {"year": int(g["by"] or 0)}
     if g["am"] and g["bm"]:

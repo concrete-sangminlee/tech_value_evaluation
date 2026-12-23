@@ -178,12 +178,40 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
 
 def _is_change_from_blank(header: Header, tokens: Sequence[str], found: Assigned) -> bool:
     """세 해 이상인 표에서 지난해가 비면 증감액이 올해 금액과 같다: '27.8 (빈 칸) 24.5 27.8 -'."""
-    written = [c for c in header.order() if c.kind != "note" and c.holds != "text"]
-    money = any(c.change and c.holds != "rate" for c in written)
-    amounts = [v for _, v in found]
-    if not money or len(amounts) < 3 or len(tokens) - header.has_note >= len(written):
+    order = header.order()
+    written = [c for c in order if c.kind != "note" and c.holds != "text"]
+    others = any(c.holds == "sum" or (c.change and c.holds != "rate") for c in written)
+    amounts = [v or 0 for _, v in found]
+    # 끝의 주석 번호도 숫자의 수에서 뺀다. 그대로 세면 칸이 모두 찬 행으로 보인다
+    first = next((n for n, c in enumerate(order) if c.period), 0)
+    end = any(c.kind == "note" or c.holds == "text" for c in order[first:]) and bool(
+        SMALL.match(tokens[-1])
+    )
+    if not others or len(amounts) < 3 or len(tokens) - header.has_note - end >= len(written):
         return False
-    return bool(amounts[0]) and amounts[0] == amounts[-1] and len(set(amounts)) > 1
+    *years, last = amounts
+    if not last or len(set(amounts)) < 2:
+        return False
+    if len(tokens) == len(written) and _is_full_row(written, tokens, found):
+        return False
+    unit = _unit(last)
+    pairs = [abs(a - b) for a, b in combinations(years, 2)]
+    known = [*pairs, sum(years), sum(years) / len(years)]
+    return amounts[0] == last or any(abs(abs(last) - abs(k)) <= unit for k in known)
+
+
+def _is_full_row(written: Sequence[HeaderCell], tokens: Sequence[str], found: Assigned) -> bool:
+    """주석 번호만 빈 행인가: 증감액이나 합계가 제자리에 있고 계산도 맞는다."""
+    at = next((n for n, c in enumerate(written) if c.holds == "sum" or c.change), 0)
+    value = parse_number(tokens[at])
+    years = [v or 0 for _, v in sorted(found, key=lambda f: f[0].year or 0)]
+    if not at or value is None:
+        return False
+    if written[at].holds == "sum":
+        fits = [sum(years), sum(years) / len(years)]
+    else:
+        fits = [years[-1] - years[-2]]
+    return any(abs(value - k) <= _unit(value) for k in fits)
 
 
 def _rate_for_year(written: Sequence[HeaderCell], tokens: Sequence[str], found: Assigned) -> str:

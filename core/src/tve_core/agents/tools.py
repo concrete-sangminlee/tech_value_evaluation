@@ -16,7 +16,13 @@ from tve_engine.models import CurrencyUnit
 
 from ..evidence.models import CitationStatus, Evidence, SourceType
 from ..evidence.verify import verify_quote
-from ..financials import extract_financials, merge_extracts, suggest_operating_inputs
+from ..financials import (
+    FinancialExtract,
+    OperatingSuggestions,
+    extract_financials,
+    merge_extracts,
+    suggest_operating_inputs,
+)
 from ..llm.types import ToolSpec
 from ..security import DataClass, highest
 from .context import AgentContext
@@ -178,6 +184,23 @@ class ReadDocument(Tool):
         )
 
 
+_TABLES_SHOWN = 6  # 도구 결과에 옮기는 표의 수
+
+
+def _read_under(fx: FinancialExtract, s: OperatingSuggestions) -> list[dict[str, Any]]:
+    """제안값에 쓴 값마다 그 표 위아래에 적힌 글."""
+    base = s.base_year_revenue
+    inputs = [*(base.inputs if base else []), *(v for r in s.ratios.values() for v in r.inputs)]
+    labels: dict[int, list[str]] = {}
+    for v in inputs:
+        if v.source is not None and v.label not in labels.setdefault(v.source, []):
+            labels[v.source].append(v.label)
+    return [
+        {"rows": rows, **{k: x for k, x in fx.sources[n].model_dump().items() if x}}
+        for n, rows in list(labels.items())[:_TABLES_SHOWN]
+    ]
+
+
 class ExtractFinancials(Tool):
     name = "extract_financials"
     description = (
@@ -254,6 +277,8 @@ class ExtractFinancials(Tool):
                 "period": s.period,
                 "suggestions": suggestions,
                 "missing": s.missing,
+                # 제안값을 읽은 표의 제목·단위·각주. 누구의 어느 기간 값인지 원문과 견주어 본다
+                "read_under": _read_under(fx, s),
                 "warnings": [*unread, *fx.warnings],
             },
             highest(d.data_class for d in docs),

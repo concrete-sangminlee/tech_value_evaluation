@@ -10,10 +10,10 @@ from ..evidence.verify import compact
 ACCOUNTS: dict[str, tuple[str, ...]] = {
     "revenue": ("매출액", "매출", "영업수익", "수익(매출액)", "매출수익"),
     "cogs": ("매출원가", "영업원가"),
-    "gross_profit": ("매출총이익", "매출총이익(손실)", "매출총손실"),
+    "gross_profit": ("매출총이익", "매출총이익(손실)", "매출총손실", "매출총손익"),
     "sga": ("판매비와관리비", "판매비및관리비", "판매관리비", "판관비"),
-    "operating_income": ("영업이익", "영업이익(손실)", "영업손실"),
-    "net_income": ("당기순이익", "당기순이익(손실)", "당기순손실"),
+    "operating_income": ("영업이익", "영업이익(손실)", "영업손실", "영업손익"),
+    "net_income": ("당기순이익", "당기순이익(손실)", "당기순손실", "당기순손익"),
     "depreciation": ("감가상각비",),
     "amortization": ("무형자산상각비",),
     "interest_expense": ("이자비용",),
@@ -54,8 +54,12 @@ _ALIAS_INDEX = {compact(alias): key for key, aliases in ACCOUNTS.items() for ali
 ENUM_PREFIX = re.compile(
     r"^(?:(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)]|\((?:\d{1,2}|[가-하])\)(?=.))"
 )
-_NOTE_REF = re.compile(r"\(주(?:석)?[\d,\s]*\)")
-_LAST_NOTE = re.compile(r"(?:(?:주석?)?\d[\d,~∼\-]*|,)+$")
+_NOTE_REF = re.compile(
+    r"\((?:주석?|註|Notes?)[\d,.\s]*\)|\(\*?\d{1,2}(?:,\d{1,2})*\)|\(\*\)|\[\d{1,2}\]",
+    re.IGNORECASE,
+)
+# '매출액 5,6', '매출액 주4', '매출액 4~5', '매출액 5.1.2', '재고자산 1)', '재고자산*'의 끝
+_LAST_NOTE = re.compile(r"(?:(?:주석?|註|[*†‡§]+)?\d[\d,.~∼\-]*\)?|,|[*†‡§]+\)?)+$")
 _SUM_WORD = re.compile(r"(?:합계|총계|계)$")
 # 괄호 안에 있어도 그 계정 전체를 뜻하는 말
 _WHOLE = re.compile(
@@ -67,7 +71,17 @@ _WHOLE = re.compile(
     re.IGNORECASE,
 )
 _WHOLE_OF = {"depreciation": {"유형자산"}, "amortization": {"무형자산"}}
-_NUMBER = re.compile(r"^[(]?[△▲−\-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[)]?$")
+# 여는 괄호 없이 닫기만 한 '1)'은 각주 번호이고, '0,000'과 '000'은 띄어쓰기로 잘린 조각이다
+_NUMBER = re.compile(
+    r"^(?:\(\s*[△▲−\-]?\s*(?P<in>\d[\d,]*)(?:\.\d+)?\)?|[△▲−\-]?\s*(?P<out>\d[\d,]*)(?:\.\d+)?)$"
+)
+_DIGITS = re.compile(r"\d{1,3}(?:,\d{3})+|\d+")
+_CUT = re.compile(r"0[\d,]")
+# 음수 표시로 쓰는 여러 글자: 그리스 문자 델타, 작은 세모, 내림 세모, 여러 길이의 줄표
+_NEGATIVE = str.maketrans("∆Δ▵▽▼", "△△△△△")
+_LONG_DASH = re.compile(r"[‐‑‒–—―－\u00ad](?=\s*\d)")  # PDF 글꼴에 따라 숨은 붙임표로 읽힌다
+_BRACKET_SIGN = re.compile(r"\(\s*[-−–△▲]\s*\)\s*(?=\d)")
+_FOOTNOTE = re.compile(r"(?<=[\d)])[*†‡]+$")
 
 
 def normalize_label(label: str) -> str:
@@ -83,6 +97,21 @@ def match_account(label: str) -> str | None:
         return _ALIAS_INDEX[s]
     stripped = re.sub(r"\(.*?\)|\[.*?\]", "", s)
     return _ALIAS_INDEX.get(stripped) or _ALIAS_INDEX.get(_SUM_WORD.sub("", stripped))
+
+
+def odd_account(label: str) -> tuple[str, str] | None:
+    """계정 이름에 모르는 표시가 붙은 이름이면 계정과 그 표시: '매출액 A', '매출원가 ※'.
+
+    '매출액 증가율'처럼 다른 말이 이어지면 그 계정이 아니다.
+    """
+    words = label.split()
+    for n in range(len(words) - 1, 0, -1):
+        rest = " ".join(words[n:])
+        if re.search(r"[가-힣]{2}|[%율률]|YoY|QoQ|CAGR", rest, re.IGNORECASE):
+            continue
+        if account := match_account(" ".join(words[:n])):
+            return account, rest
+    return None
 
 
 def label_part(label: str) -> str:
@@ -102,20 +131,25 @@ def label_part(label: str) -> str:
 
 
 def join_signs(text: str) -> str:
-    """'△ 50', '( 120 )'의 띄어쓰기를 없앤다. 홀로 쓴 '-'는 0이므로 붙이지 않는다."""
+    """'△ 50', '( 120 )'의 띄어쓰기를 없애고 '(-)50', '∆50', '–50'을 같은 음수 표시로 바꾼다.
+
+    홀로 쓴 '-'는 0이므로 붙이지 않는다.
+    """
+    text = _BRACKET_SIGN.sub("-", _LONG_DASH.sub("-", text.translate(_NEGATIVE)))
     text = re.sub(r"([△▲(])\s+(?=[△▲\d])", r"\1", text)
     return re.sub(r"(?<=\d)\s+\)", ")", text)
 
 
 def parse_number(token: str) -> float | None:
     t = join_signs(token.strip().replace("（", "(").replace("）", ")"))
-    if t in {"-", "−", "–"}:
+    if t in {"-", "−", "–", "—", "―"}:
         return 0.0
-    if not _NUMBER.match(t):
+    t = _FOOTNOTE.sub("", t)
+    m = _NUMBER.match(t)
+    written = (m["in"] or m["out"]) if m else ""
+    if not _DIGITS.fullmatch(written) or _CUT.match(written):
         return None
     negative = t.startswith(("(", "△", "▲", "-", "−"))
     digits = re.sub(r"[^\d.]", "", t)
-    if not digits or digits == ".":
-        return None
     value = float(digits)
     return -value if negative else value

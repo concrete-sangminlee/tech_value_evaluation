@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from itertools import groupby
 
@@ -20,9 +20,23 @@ from .accounts import (
     label_part,
     match_account,
     normalize_label,
+    odd_account,
     parse_number,
 )
-from .captions import Marks, dated_title, marks_of, read_caption, statement_title
+from .captions import (
+    COMPANY_CELL,
+    MAYBE_RATES,
+    SURE_RATES,
+    Marks,
+    dated_title,
+    foreign_word,
+    is_harmless,
+    is_known_group,
+    marks_of,
+    read_caption,
+    statement_title,
+    without_number,
+)
 from .columns import (
     MIXED_DOUBT,
     SMALL,
@@ -36,34 +50,45 @@ from .columns import (
     is_paired,
     spread,
 )
-from .headers import HeaderReader
+from .context import ContextReader
+from .dating import dated_period, year_finder
 from .layout import arranged
 from .lines import (
     LAST_NOTES,
+    is_note_word,
+    joined,
     plain_line,
     row_label,
     section_key,
     segments,
     split_line,
+    unread_pieces,
 )
-from .periods import Period, one_period, scan_header, title_texts
-from .state import Dropped, Row, Section
-from .titles import headed
-from .units import UnitMark, find_unit, split_unit_word, strip_unit
+from .notes import Note
+from .periods import Period, has_event_date, one_period, scan_header, title_texts
+from .state import Dropped, Row, Section, Source
+from .titles import EVENT_LABEL, headed, is_event
+from .units import UnitMark, find_unit, find_units, split_unit_word, strip_unit
 
 # CSV에서 따옴표 없이 쓴 '1,500,000'은 '1 | 500 | 000'으로 나뉜다. 0으로 시작하는 조각으로 알아본다
 _SPLIT_AMOUNT = re.compile(r"(?:^|\|)[(△▲\-]?\d{1,3}\|(?:\d{3}\|)*0\d\d\)?(?:\||$)")
 _TURNED = re.compile(r"(?:흑자|적자)\s?(?:전환|지속)\s*$")
 _CELL_SHARE = re.compile(r"(?<=[\d)])\s*\(\s*[\d.,]+\s*%\s*\)$")  # '1,500 (100%)'
+_FAR = 10_000  # 옆 해의 금액이 이보다 크면 두 자리 이하의 숫자는 주석 번호일 수 있다
 _COSTS = {"cogs", "sga", "depreciation", "amortization", "interest_expense"}
+_ACCOUNT_CODE = re.compile(r"\d{1,6}")
+_CUT_CELL = re.compile(r"\W*\d[\d,. ]*(?:,\s*\d{3}|\d{3},|\.\d{3}\.\d{3})\W*(?:[천백만억]*원)?\W*")
+_DOTTED = re.compile(r"\W?[1-9]\d{0,2}\.\d{3}\W?")  # 쉼표 대신 점을 찍은 '900.000'
+# 음수가 될 수 있는 계정
+_SIGNED = {"gross_profit", "operating_income", "net_income", "total_equity"}
 _NOTE_DOUBT = (
-    "첫 숫자가 주석 번호이고 한 해의 금액이 빈 행일 수 있습니다. 금액과 기간을 원문과 비교하세요"
+    "작은 숫자가 주석 번호이고 한 해의 금액이 빈 행일 수 있습니다. 금액과 기간을 원문과 비교하세요"
 )
 _COST_DOUBT = "비용을 빼는 금액의 표시(괄호나 △)로 적은 것으로 보고 양수로 읽었습니다. 확인하세요"
 _MIXED_COST_DOUBT = "비용에 음수와 양수가 섞여 있습니다. 부호와 금액을 원문과 비교하세요"
 
 
-class StatementReader(HeaderReader):
+class StatementReader(ContextReader):
     """문서를 위에서 아래로 읽으며 기간·단위를 적용한다."""
 
     def __init__(self, blocks: Sequence[Block], name: str = "") -> None:
@@ -74,7 +99,15 @@ class StatementReader(HeaderReader):
         self.dropped: list[Dropped] = []
         self.units: list[CurrencyUnit] = []
         self.warnings: list[str] = []
-        self._file = Marks(marks_of(name).basis, "추정" in name)
+        named = marks_of(name.rpartition(".")[0].replace("_", " "))
+        # 파일 이름의 '계획', '전망'은 문서의 이름일 뿐일 수 있어 '추정'만 믿는다
+        self._file = replace(named, forecast="추정" in name, plan=False)
+        self.sources: list[Source] = []
+        self._period_sources: list[int] = []
+        self._notes_above: list[Note] = []
+        self._company = ""
+        self._reading = -1
+        self._ruled = False
         self._flow = Section(sheet_marks=self._file)
         self._tables: dict[str, Section] = {}
         self._last_table: Section | None = None
@@ -82,6 +115,7 @@ class StatementReader(HeaderReader):
         self._unnamed = 0
         self._title_years: list[int | None] | None = None  # 한 해만 적은 표들의 해
         self._noted: list[Header] = []  # 제목에 없는 주석 번호가 붙은 행이 있는 표의 제목
+        self._doubtful: list[Block] = []  # 옆의 금액에 견주어 한 숫자만 아주 작은 행
         self._small: list[tuple[Header, Block]] = []  # 첫 금액이 주석 번호처럼 작은 행
         self._known: list[Period] = []  # 기수나 당기·전기와 해가 함께 적힌 제목의 기간
 
@@ -92,7 +126,10 @@ class StatementReader(HeaderReader):
                     self._block(i)
             else:
                 self._page(list(group))
+        self._drop_shares()
         self._settle_years()
+        self._apply_notes()
+        self._report_sources()
         self._report_doubts()
         return self
 
@@ -101,7 +138,8 @@ class StatementReader(HeaderReader):
         doubts: dict[str, list[str]] = {}
         for r in self.rows:
             doubt = r.doubt or (MIXED_DOUBT if r.paired in self._mixed else "")
-            if not doubt and any(b is r.block and h in self._noted for h, b in self._small):
+            noted = any(b is r.block and h in self._noted for h, b in self._small)
+            if not doubt and (noted or any(b is r.block for b in self._doubtful)):
                 doubt = _NOTE_DOUBT
             if doubt and r.block.text not in doubts.setdefault(doubt, []):
                 doubts[doubt].append(r.block.text)
@@ -129,8 +167,10 @@ class StatementReader(HeaderReader):
         after = self._flow
         for rows in tables.values():
             self._flow, self._last_table = self._state_of_table(rows, states, after), None
+            self._ruled = True
             for i in rows:
                 self._block(i)
+            self._ruled = False
         self._flow = after
         # 표에서 기간까지 읽은 행은 글줄로 다시 읽지 않는다. 빈 칸 때문에 다른 해의 값이 될 수 있다
         read = "\n".join(compact(r.block.text) for r in self.rows[before:] if not r.period.column)
@@ -146,21 +186,37 @@ class StatementReader(HeaderReader):
                 return replace(same[0])
         every = [s for group in states.values() for s in group]
         if any((s.unit, s.header) != (after.unit, after.header) for s in every if s.unit):
-            return Section(where=after.where)
-        return replace(after)
+            return Section(where=after.where, sheet_marks=after.sheet_marks)
+        return replace(after, source=-1)
 
     def _block(self, i: int) -> None:
         block = self.blocks[i]
         section = self._enter(block)
         text = normalize(block.text)
-        row_unit = self._read_unit(section, i, text)
         filled = [c for c in block.cells or () if c.strip()]
-        found = dated_title(title_texts([text])[0]) if len(filled) < 2 else None
+        row_unit = self._read_unit(section, i, text)
+        if self._read_note(section, block, text):
+            return
+        alone = len(filled) < 2
+        found = dated_title(title_texts([text])[0]) if alone else None
         if found is None and filled and statement_title(text) is not None:
             found = statement_title(text) or "", None
         if found is not None:
             self._start_statement(section, i, *found)
-        elif not self._read_header(section, i) and not self._read_caption(section, i, text):
+            self._pass_line(section, text)
+            return
+        if alone:
+            self._watch_span(section, text)
+        second = section.adjacent and section.source >= 0
+        if self._read_header(section, i):
+            titles = list(block.cells or (text,))
+            if second:
+                self._more_heading(section, titles)
+            else:
+                self._open_source(section, titles)
+        elif self._read_caption(section, i, text):
+            self._pass_line(section, text)
+        else:
             self._read_amounts(row_unit or section, section, block)
 
     def _enter(self, block: Block) -> Section:
@@ -178,6 +234,7 @@ class StatementReader(HeaderReader):
                 self._tables[key] = Section(
                     where=f"'{key[6:]}' 시트", sheet=True, sheet_marks=marks
                 )
+                self._add_doubt(self._tables[key], read_caption(key[6:]).doubt)
             else:
                 section = replace(self._flow)
                 last = self._last_table
@@ -187,6 +244,7 @@ class StatementReader(HeaderReader):
                     section.header, section.inherited = last.header, True
                 self._tables[key] = section
                 self._flow.unit_used, self._flow.pending = True, ""
+                self._flow.used, self._flow.above, self._flow.doubts = True, (), ()
                 if self._flow.unit_stale:
                     self._flow.unit, self._flow.unit_blocked = None, False
                     self._flow.not_money = ""
@@ -199,52 +257,107 @@ class StatementReader(HeaderReader):
         mark = find_unit(text)
         if period is not None:
             self._single_year(section, i, (0, period))
-        for s in (section,) if section.sheet else (section, self._flow):
+        before = section.where
+        for s in self._targets(section):
             sheet = re.match(r"'.*' 시트", s.where)
             s.where = f"{sheet[0]} {title}" if sheet else title
             if mark is None:
                 s.unit, s.unit_blocked, s.not_money = None, False, ""
             s.dates = (period,) if period else ()
+            again = title in before
             s.title, s.titled = marks_of(strip_unit(text)), True
-            s.pending = ""
+            if s.used and not again:
+                s.span = None
+            s.span = period or s.span
+            s.pending = text if s.header.known and not again and s.used else ""
+            s.pending_columns, s.rates = 0, ""
+            s.used = s.used and again
         self._last_table = None
 
     def _read_caption(self, section: Section, i: int, text: str) -> bool:
-        """숫자가 없는 줄. 연결·추정 표시와 새 표의 이름, 연도 없는 열 제목을 적어 둔다."""
+        """금액이 없는 줄. 누구의 어떤 값인지 알리는 표시, 새 표의 이름, 열 제목을 적어 둔다.
+
+        뜻을 모르는 줄도 적어 둔다. 그 아래에 새 제목 없이 금액이 오면 경고한다.
+        """
         cells = [c for c in self.blocks[i].cells or () if c.strip()]
         if len(cells) > 1:
-            if (self.blocks[i].cells or ("",))[0].strip() or amount_tokens(cells):
-                return False
-            if not section.adjacent and any(scan_header(c) is None for c in cells):
-                self._expect_header(section, " ".join(cells), len(cells))
-            return True
-        if split_line(text)[1]:
+            self._watch_company(section, text)
+            return self._text_row(section, i, text, cells)
+        if split_line(without_number(text))[1]:
             return False
         found = read_caption(text)
-        targets = (section,) if section.sheet else (section, self._flow)
-        for s in targets:
-            if found.marks.basis or found.title:
+        named = found.title or bool(found.marks.basis)
+        for s in self._targets(section):
+            if named:
                 basis = found.marks.basis or s.caption.basis
                 s.caption, s.title = replace(found.marks, basis=basis), Marks()
             if found.title:
-                s.unit_stale = s.unit_used
-            if found.title or found.columns:
+                s.unit_stale, s.doubts, s.rates = s.unit_used, (), found.rates
+                s.span, s.used = None if s.used else s.span, False
+            told = any(f"'{text[:40]}' 행" in w for w in self.warnings[-1:])
+            under = s.fresh and s.header.known  # 기간 제목 바로 아래의 '종업원 수 25명 21명', 'A B'
+            each = found.columns == len(s.header.periods) and not s.header.width
+            columns = found.columns and not (under and each)
+            unknown = found.unknown and not (s.pending or told or under)
+            if found.title or columns or unknown:
                 self._expect_header(s, text, found.columns)
-            if found.rates and "%" in text:
-                s.not_money, s.unit, s.unit_blocked = "%", None, True
+            if found.rates not in ("", SURE_RATES, MAYBE_RATES):
+                s.not_money, s.unit, s.unit_blocked = found.rates, None, True
                 s.unit_stale = False
+        self._watch_company(section, text)
+        self._add_doubt(section, found.doubt)
         return True
+
+    def _text_row(self, section: Section, i: int, text: str, cells: list[str]) -> bool:
+        """글만 적힌 표 행. 기간 열마다 다른 말이 있으면 새 열 제목일 수 있다."""
+        raw = [normalize(c) for c in self.blocks[i].cells or ()]
+        if amount_tokens(raw):
+            return False
+        if COMPANY_CELL.fullmatch(compact(raw[0])):
+            if foreign := foreign_word(text):
+                section.caption = replace(section.caption, foreign=foreign)
+            return True
+        if has_event_date(text) or is_event(raw[0]) or EVENT_LABEL.search(raw[0]):
+            return not raw[0]
+        if not raw[0]:
+            if not section.adjacent and any(scan_header(c) is None for c in cells):
+                self._expect_header(section, " ".join(cells), len(cells))
+            return True
+        columns = [raw[n] for n, _ in section.header.periods if n < len(raw) and raw[n]]
+        titled = len(columns) > 1 and len(set(columns)) > 1 and not section.adjacent
+        if titled and match_account(raw[0]) is None and not is_harmless(text):
+            self._expect_header(section, text, 0)
+        return False
 
     @staticmethod
     def _expect_header(section: Section, text: str, columns: int) -> None:
         section.pending, section.pending_columns = text, columns
+
+    def _drop_shares(self) -> None:
+        """비율만 적힌 표의 값을 버린다: 매출액이 모두 100이거나 비율 표에 작은 수만 있다."""
+        tables: dict[int, list[Row]] = {}
+        for r in self.rows:
+            tables.setdefault(r.source, []).append(r)
+        for source, rows in tables.items():
+            sales = [r for r in rows if r.account == "revenue"]
+            shared = bool(sales) and all(r.value == 100 for r in sales) and len(rows) > len(sales)
+            shared = shared and (len(sales) > 1 or "100.0" in sales[0].block.text)
+            rates = self.sources[source].rates if source >= 0 else ""
+            named = rates in ("%", SURE_RATES) or (rates == MAYBE_RATES and not sales)
+            if (shared or named) and all(abs(r.value) < 1000 for r in rows):
+                why = "매출액을 100으로 놓은 비율로 보여" if shared else "비율을 적은 표로 보여"
+                self.rows = [r for r in self.rows if r.source != source]
+                self.dropped.extend(
+                    Dropped(r.account, None, r.block.text, why, frozenset({abs(r.value)}), True)
+                    for r in rows
+                )
 
     # ----- 단위 ----------------------------------------------------------------
 
     def _read_unit(self, section: Section, i: int, text: str) -> Section | None:
         """단위 표시를 적용한다. 금액 행에 적힌 단위는 그 행에만 쓰도록 따로 돌려준다."""
         block = self.blocks[i]
-        mark = find_unit(text)
+        mark = find_unit(text) or self._unit_cells(block)
         if mark is None:
             return None
         rest = block.cells if block.cells is not None else text[mark.end :].split()
@@ -253,10 +366,34 @@ class StatementReader(HeaderReader):
             return self._row_unit(section, mark)
         if "주당" in text:
             return None  # '주당순이익 (단위: 원)'은 표 전체의 단위가 아니다
-        if mark.alone and label and not self._starts_table(i):
+        if mark.alone and label and not section.adjacent and not self._starts_table(i):
             return None  # 금액이 빈 '종업원 급여(원)' 행
+        others = {m.unit for m in find_units(text) if m.money}
+        if len(others) > 1:
+            self.warnings.append(
+                f"'{text[:60]}'에 금액 단위가 둘 이상 적혀 있어 그 아래 값의 단위를 정하지 "
+                "않았습니다. 단위를 원문에서 확인하세요"
+            )
+            for s in self._targets(section):
+                s.unit, s.unit_blocked, s.unit_text, s.not_money = None, True, "", ""
+                s.unit_used = s.unit_stale = False
+            return None
         self._set_unit(section, mark)
         return None
+
+    @staticmethod
+    def _unit_cells(block: Block) -> UnitMark | None:
+        """기간 제목 아래의 '백만원 | % | 백만원 | %' 행: 칸 전체가 단위인 칸."""
+        cells = [normalize(c) for c in block.cells or ()]
+        filled = [c for c in cells[1:] if c]
+        if amount_tokens(cells) or not filled:
+            return None
+        marks = [find_unit(f"({c})") for c in filled]
+        money = [m for m in marks if m and m.unit is not None]
+        others = [
+            c for c, m in zip(filled, marks, strict=True) if m is None and scan_header(c) is None
+        ]
+        return money[0] if money and not others else None
 
     @staticmethod
     def _row_unit(section: Section, mark: UnitMark) -> Section:
@@ -276,8 +413,8 @@ class StatementReader(HeaderReader):
         return False
 
     def _set_unit(self, section: Section, mark: UnitMark) -> None:
-        for s in (section,) if section.sheet else (section, self._flow):
-            s.unit, s.unit_blocked = mark.unit, mark.unit is None
+        for s in self._targets(section):
+            s.unit, s.unit_blocked, s.unit_text = mark.unit, mark.unit is None, mark.name
             s.not_money = "" if mark.money else mark.name
             s.unit_used = s.unit_stale = False
         if mark.unit is not None:
@@ -292,60 +429,89 @@ class StatementReader(HeaderReader):
     def _read_amounts(self, unit: Section, section: Section, block: Block) -> None:
         cells: list[str] | None = None
         titles = section.header.cells
+        listed = False
         if block.cells is not None:
-            cells = self._own_cells([_CELL_SHARE.sub("", normalize(c)) for c in block.cells])
+            cells = [joined(_CELL_SHARE.sub("", normalize(c))) for c in block.cells]
+            cells = self._own_cells(cells)
             label, tokens = row_label(cells), amount_tokens(cells)
+            broken = [c for c in cells[1:] if self._is_cut(c)]
         else:
             line = plain_line(block.text)
             if titles and titles[-1][1].kind == "note" and LAST_NOTES.search(line):
                 # 끝의 주석 열에 '17,23'처럼 번호가 여럿이면 금액과 섞이지 않는다
                 line, titles = LAST_NOTES.sub("", line), titles[:-1]
             label, tokens = split_line(line)
+            if any(c.holds == "code" for _, c in titles) and tokens:
+                # '과목 코드 2025년' 아래의 '매출원가 101'에서 101은 금액이 아니다
+                titles = tuple((n, c) for n, c in titles if c.holds != "code")
+                tokens = tokens[1:] if _ACCOUNT_CODE.fullmatch(tokens[0]) else tokens
+                if not tokens:
+                    return
             titles = self._without_rate(titles, tokens, line)
-        if all(parse_number(t) is None for t in tokens):
+            broken = unread_pieces(line)
+            if broken and not tokens:
+                label = line.partition(broken[0])[0]
+        if not broken and all(parse_number(t) is None for t in tokens):
             return
-        if section.pending and section.pending_columns:
-            years = sum(1 for _, c in titles if c.period)
-            if section.pending_columns == len(tokens) and len(tokens) != years + 1:
-                self._forget_header(section, section.pending)
-                titles, section.pending = (), ""
-            elif section.pending_columns != len(tokens):
-                section.pending = ""
-        section.adjacent = False
-        section.unit_used = True
         label, word = split_unit_word(strip_unit(label))
         if word is not None:
             unit = self._row_unit(section, word)
         account = match_account(label) if label else None
-        if account is None:
+        group = ""
+        if cells is not None:
+            account, label, group = self._grouped(section, cells, account, label)
+        odd = None if account or not label else odd_account(label)
+        if broken and not tokens and account is None:
+            return
+        self._first_amounts(section, titles, tokens)
+        if section.header.cells != titles and not section.header.known:
+            titles = ()
+        section.adjacent = False
+        section.unit_used = True
+        if account is None and odd is None:
             if label:
                 self.unmatched.append(block.text)
+                if cells is None and section.header.known and tokens:
+                    self._watch_unmatched(section.header, tokens, block)
             return
         section.fresh = False
-        if section.pending and section.header.known:
-            self.warnings.append(
-                f"'{section.pending[:40]}' 아래에 기간 제목이 없어 앞 표의 기간을 이어 썼습니다. "
-                "다른 표의 이름이나 제목이면 그 아래 값의 기간을 확인하세요"
-            )
-        section.pending = ""
+        self._enter_table(section)
         numbers = frozenset(abs(n) for t in tokens if (n := parse_number(t)))
+        if account is None:
+            account, rest = odd or ("", "")
+            reason = f"이름에 붙은 '{rest}'의 뜻을 알 수 없어"
+            self.dropped.append(Dropped(account, None, block.text, reason, numbers))
+            return
+        broken = broken or [t for t in tokens if _DOTTED.fullmatch(t)]
         if reason := self._not_whole(unit, section, label):
             self.dropped.append(Dropped(account, None, block.text, reason, numbers, quiet=True))
             return
-        self.periods.extend(
-            self._dated_period(section, c.period) for _, c in section.header.cells if c.period
-        )
+        if group:
+            reason = f"앞 칸에 '{group}'이 적혀 있어 회사 전체의 값인지 알 수 없어"
+            self.dropped.append(Dropped(account, None, block.text, reason, numbers))
+            return
+        for _, c in section.header.cells:
+            if c.period:
+                self._saw(section, self._dated_period(section, c.period))
+        if broken:
+            reason = f"'{broken[0]}'을 숫자로 읽지 못해"
+            self.dropped.append(Dropped(account, None, block.text, reason))
+            return
+        if cells is None and re.fullmatch(r"\(\d{1,2}\)", tokens[0]) and len(tokens) > 1:
+            # '재고자산 (1) 150,000'의 (1)은 주석 번호다. 손실일 수 있는 계정이면 알 수 없다
+            large = abs(parse_number(tokens[1]) or 0) >= 1000
+            if large and account in _SIGNED and len(tokens) <= len(section.header.periods):
+                reason = "첫 숫자가 주석 번호인지 음수 금액인지 알 수 없어"
+                self.dropped.append(Dropped(account, None, block.text, reason, numbers))
+                return
+            if large:
+                tokens, listed = tokens[1:], True
         parts = segments(block.text) if cells is None else []
         if len(parts) > 1:
-            both = "', '".join(split_line(part)[0] for part in parts)
-            reason = f"한 줄에 이름이 여럿('{both}') 적혀 있어"
-            for part in parts:
-                name = match_account(split_line(part)[0])
-                if name:
-                    own = frozenset(abs(parse_number(t) or 0) for t in split_line(part)[1])
-                    self.dropped.append(Dropped(name, None, part, reason, own))
+            self._drop_parts(parts)
             return
-        listed = cells is None and re.search(r"\d,?$", label) is not None  # '매출액 5, 6 1,200 900'
+        # '매출액 5, 6 1,200 900'
+        listed = listed or (cells is None and re.search(r"\d,?$", label) is not None)
         if cells is None and titles != section.header.cells and titles:
             fit = by_order(Header(cells=titles), tokens, listed)
         else:
@@ -356,6 +522,19 @@ class StatementReader(HeaderReader):
         if cells is None:
             self._report_dash(section.header, fit, tokens, block)
             self._watch_notes(section.header, fit, tokens, block)
+        self._keep_values(unit, section, block, account, label, fit, numbers)
+
+    def _keep_values(
+        self,
+        unit: Section,
+        section: Section,
+        block: Block,
+        account: str,
+        label: str,
+        fit: Fit,
+        numbers: frozenset[float],
+    ) -> None:
+        """기간에 맞춘 금액의 부호를 정해 읽은 값으로 적어 둔다."""
         loss = normalize_label(label) in LOSS_LABELS
         signs = {n > 0 for _, n in fit.amounts if n}
         if loss and len(signs) > 1:
@@ -378,7 +557,79 @@ class StatementReader(HeaderReader):
                 value = abs(number)
             row = (account, period, value, label, block)
             where = (unit.unit, unit.unit_blocked, section.where)
-            self.rows.append(Row(*row, *where, doubt, section.header if fit.paired else None))
+            paired = section.header if fit.paired else None
+            self.rows.append(Row(*row, *where, doubt, paired, section.source))
+
+    def _first_amounts(self, section: Section, titles: Cells, tokens: list[str]) -> None:
+        """연도 없는 열 제목 아래의 첫 금액. 열의 수가 숫자의 수와 같으면 앞 표의 기간을 버린다."""
+        if not (section.pending and section.pending_columns):
+            return
+        years = sum(1 for _, c in titles if c.period)
+        if section.pending_columns == len(tokens) and len(tokens) != years + 1:
+            self._forget_header(section, section.pending)
+
+    def _enter_table(self, section: Section) -> None:
+        """계정 행을 만났다. 그 위에 뜻을 모르는 줄이 있었으면 알리고 표의 글을 적어 둔다."""
+        if section.forgotten and not section.header.known:
+            text = section.forgotten[:40]
+            self._open_source(section, [section.forgotten])
+            why = "앞 표의 기간을 쓰지 않았습니다" if section.lost else "기간을 붙이지 않았습니다"
+            self.warnings.append(
+                f"'{text}' 행부터는 어느 기간의 값인지 알 수 없어 {why}. "
+                "그 아래 값은 원문을 보고 직접 입력하세요"
+            )
+            section.forgotten = ""
+        carried = ""
+        if section.pending and section.header.known:
+            carried = (
+                f"'{section.pending[:40]}' 아래에 기간 제목이 없어 앞 표의 기간을 이어 썼습니다. "
+                "다른 표의 이름이나 제목이면 그 아래 값의 기간을 확인하세요"
+            )
+        section.pending = ""
+        if carried or (section.doubts and section.source >= 0):
+            self._carry_on(section, carried)
+        self._use_source(section)
+
+    def _drop_parts(self, parts: list[str]) -> None:
+        both = "', '".join(split_line(part)[0] for part in parts)
+        reason = f"한 줄에 이름이 여럿('{both}') 적혀 있어"
+        for part in parts:
+            name = match_account(split_line(part)[0])
+            if name:
+                own = frozenset(abs(parse_number(t) or 0) for t in split_line(part)[1])
+                self.dropped.append(Dropped(name, None, part, reason, own))
+
+    @staticmethod
+    def _is_cut(cell: str) -> bool:
+        """금액의 일부로 보이지만 숫자로 읽지 못한 칸: '59,000원(주)', '905,'."""
+        if amount_tokens([cell]) or one_period(cell) or match_account(cell):
+            return False
+        return not is_note_word(cell) and _CUT_CELL.fullmatch(cell) is not None
+
+    @staticmethod
+    def _grouped(
+        section: Section, cells: list[str], account: str | None, label: str
+    ) -> tuple[str | None, str, str]:
+        """계정 이름 앞에 묶음 이름의 칸이 있는 행. 계정, 그 이름, 뜻을 모르는 묶음을 돌려준다."""
+        first = next((n for n, c in enumerate(cells) if parse_number(c) is not None), len(cells))
+        names = [(n, c) for n, c in enumerate(cells[:first]) if c]
+        if not names:
+            return account, label, ""
+        if names[0][0] == 0 and (account is None or len(names) == 1):
+            section.group = ""
+        if account is None and len(names) > 1:
+            at = next((i for i, (_, c) in enumerate(names) if i and match_account(c)), 0)
+            if at and match_account(names[0][1]) is None:
+                account, label = match_account(names[at][1]), names[at][1]
+                section.group = " ".join(dict.fromkeys(c for _, c in names[:at]))
+        group = section.group if names[-1][0] or len(names) > 1 else ""
+        return account, label, "" if not account or is_known_group(group) else group[:40]
+
+    def _watch_unmatched(self, header: Header, tokens: list[str], block: Block) -> None:
+        """이름을 모르는 행에도 주석 번호가 붙어 있으면 제목에 주석 열이 없는 표로 적어 둔다."""
+        fit = by_order(header, tokens)
+        if isinstance(fit, Fit):
+            self._watch_notes(header, fit, tokens, block)
 
     @staticmethod
     def _without_rate(titles: Cells, tokens: list[str], line: str) -> Cells:
@@ -425,12 +676,20 @@ class StatementReader(HeaderReader):
 
         그런 표의 '이자비용 17 3,200'은 첫 숫자가 주석 번호이고 한 해가 빈 행일 수 있다.
         """
+        amounts = [abs(v or 0) for _, v in fit.amounts]
+        last = parse_number(tokens[-1])
+        ends = header.known and header.order()[-1].period is not None
+        small = ends and len(amounts) > 1 and SMALL.match(tokens[-1]) and last
+        if small and amounts[-1] == last and amounts[-2] >= _FAR:
+            self._doubtful.append(block)  # '감가상각비 12,000 5'의 5는 주석 번호일 수 있다
         if header.has_note or not fit.amounts or not SMALL.match(tokens[0]):
             return
         first = parse_number(tokens[0])
+        if len(amounts) > 1 and first and amounts[0] == first and amounts[1] >= _FAR:
+            self._doubtful.append(block)
         if fit.amounts[0][1] != first:
             self._noted.append(header)
-        elif len(fit.amounts) > 1 and abs(fit.amounts[1][1] or 0) >= 100:
+        elif len(fit.amounts) == 1 or abs(fit.amounts[1][1] or 0) >= 100:
             self._small.append((header, block))
 
     def _report_dash(self, header: Header, fit: Fit, tokens: list[str], block: Block) -> None:
@@ -449,19 +708,14 @@ class StatementReader(HeaderReader):
     # ----- 기간에 표시와 해를 더하기 ------------------------------------------------
 
     def _dated_period(self, section: Section, p: Period) -> Period:
-        """표 위에 적힌 연결·별도, 추정 표시와 날짜를 제목의 기간에 더한다."""
-        if p.column:
-            return p
-        marks, own = section.marks, [c for _, c in section.header.periods]
-        year = {} if p.year is not None else _year_from(p, own, section.dates)
-        p = p.model_copy(update={**year, "basis": p.basis or marks.basis})
-        note = p.note
-        if not note and not any(c.note for c in own):
-            note = "추정" if marks.forecast else marks.partial if p.month is None else ""
-        p = p.model_copy(update={"note": note})
+        p = dated_period(section, p)
         if p.year is not None and (p.term is not None or p.relative is not None):
             self._known.append(p)
         return p
+
+    def _saw(self, section: Section, period: Period) -> None:
+        self.periods.append(period)
+        self._period_sources.append(section.source)
 
     def _settle_years(self) -> None:
         """해 없이 '당기', '제10기'로만 적힌 값에, 문서의 다른 제목에서 알게 된 해를 붙인다."""
@@ -519,46 +773,6 @@ class StatementReader(HeaderReader):
         for n, token in numbered:
             if (number := parse_number(token)) is not None:
                 period = Period(column=f"{section.prefix}열{n}")
-                self.periods.append(period)
+                self._saw(section, period)
                 out.append((period, number))
         return Fit(out)
-
-
-def _year_from(p: Period, own: Sequence[Period], dates: Sequence[Period]) -> dict[str, object]:
-    """'당기 | 전기' 위에 적힌 '2025년 1월 1일부터 …'에서 그 열의 해를 정한다."""
-    dates = [d for d in dates if d.year is not None]
-    if not dates or p.undated:
-        return {}
-    newest = max(dates, key=lambda d: d.year or 0)
-    terms = [c.term for c in own if c.term is not None]
-    if p.term is not None and newest.term is not None:
-        back = newest.term - p.term
-    elif p.relative is not None and (newest.relative or any(c.relative == 0 for c in own)):
-        back = p.relative - (newest.relative or 0)
-    elif p.term is not None and p.relative is None and len(terms) == len(own):
-        back = max(terms) - p.term
-    else:
-        return {}
-    note = p.note or newest.note
-    return {"year": (newest.year or 0) - back, "month": newest.month, "note": note}
-
-
-def year_finder(known: Iterable[Period]) -> Callable[[Period], Period]:
-    """기수와 당기·전기를 해로 바꾸는 함수. 문서 안에서 하나로 정해질 때만 바꾼다."""
-    known = list(known)
-    first = {p.year - (p.term or 0) for p in known if p.year and p.term is not None}
-    current = {p.year + p.relative for p in known if p.year and p.relative is not None}
-    months = {p.month for p in known if p.month}
-
-    def settled(p: Period) -> Period:
-        year = None
-        if p.year is None and p.term is not None and len(first) == 1:
-            year = min(first) + p.term
-        elif p.year is None and p.relative is not None and len(current) == 1:
-            year = min(current) - p.relative
-        if year is None:
-            return p
-        month = p.month or (min(months) if len(months) == 1 and not p.note else None)
-        return p.model_copy(update={"year": year, "month": month})
-
-    return settled
