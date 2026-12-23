@@ -36,7 +36,7 @@ class Header:
 
     cells: Cells = ()
     width: int = 0  # 제목 행의 칸 수. 0이면 글줄
-    shifted: bool = False  # 제목이 합계 칸 위에만 있어 금액 칸과 위치가 어긋난다
+    shifted: str = ""  # 기간 제목이 금액 칸과 맞지 않으면 그 까닭
 
     @property
     def known(self) -> bool:
@@ -101,6 +101,7 @@ _PAIR_DOUBT = (
 )
 
 
+_BLANK_CHANGE = "한 해의 금액이 비고 증감액이 그 자리에 온 것으로 보여"
 MIXED_DOUBT = (
     "한 기간의 숫자 둘 중 오른쪽을 합계로 읽었습니다. 왼쪽이 더 큰 행도 있어 다른 열일 수 있으니 "
     "금액을 원문과 비교하세요"
@@ -158,15 +159,59 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
     notes = _leading_notes(tokens, header.has_note or noted, dotted=header.has_note)
     confirmed = _by_change(written, tokens, notes)
     if confirmed is not None:
+        if _is_change_from_blank(header, tokens, confirmed):
+            return _BLANK_CHANGE
         return Fit(confirmed)
     if any(c.holds == "unknown" for c in written):
         return "제목에 뜻을 모르는 열이 있고 증감을 계산해 보아도 맞는 자리가 없어"
     if _is_blank_year(written, tokens, notes):
-        return "한 해의 금액이 비고 증감액이 그 자리에 온 것으로 보여"
+        return _BLANK_CHANGE
     found = _by_position(header, tokens, notes, noted)
     if isinstance(found, str):
         return found
+    if _is_change_from_blank(header, tokens, found):
+        return _BLANK_CHANGE
+    if reason := _rate_for_year(written, tokens, found):
+        return reason
     return _doubted(header, tokens, notes, found, noted)
+
+
+def _is_change_from_blank(header: Header, tokens: Sequence[str], found: Assigned) -> bool:
+    """세 해 이상인 표에서 지난해가 비면 증감액이 올해 금액과 같다: '27.8 (빈 칸) 24.5 27.8 -'."""
+    written = [c for c in header.order() if c.kind != "note" and c.holds != "text"]
+    money = any(c.change and c.holds != "rate" for c in written)
+    amounts = [v for _, v in found]
+    if not money or len(amounts) < 3 or len(tokens) - header.has_note >= len(written):
+        return False
+    return bool(amounts[0]) and amounts[0] == amounts[-1] and len(set(amounts)) > 1
+
+
+def _rate_for_year(written: Sequence[HeaderCell], tokens: Sequence[str], found: Assigned) -> str:
+    """한 해가 비어 증감률이 마지막 해의 금액 자리에 온 것으로 보이면 그 까닭.
+
+    '재고자산 150,000 △100'은 올해가 비고 지난해가 150,000인 행이다.
+    """
+    rates = any(c.change and c.holds == "rate" for c in written)
+    amounts = [v for _, v in found if v is not None]
+    full = sum(1 for c in written if c.kind != "note" and c.holds != "text")
+    if not any(c.change for c in written) or len(amounts) < 2:
+        return ""
+    if any(PERCENT.match(t) for t in tokens):
+        return ""
+    *others, last = amounts
+    if len(tokens) >= full or last != parse_number(tokens[-1]) or not last or "," in tokens[-1]:
+        return ""
+    reason = "한 해의 금액이 비고 증감률이 그 자리에 온 것으로 보여"
+    if rates and abs(last) == 100:
+        return reason
+    pairs = [(a, b) for x, y in combinations(others, 2) for a, b in ((x, y), (y, x)) if b]
+    fits = [abs((a / b - 1) * 100 - last) <= 0.51 for a, b in pairs]
+    if len(others) > 1:  # 여러 해의 연평균 증가율
+        ends = ((others[0], others[-1]), (others[-1], others[0]))
+        fits += [_is_compound(tokens[-1], a, b, len(others)) for a, b in ends]
+    large = max(abs(v) for v in others) >= 1000 > abs(last)
+    turned = others[0] > 0 > last  # 흑자·적자가 바뀌면 증감률을 적지 않기도 한다
+    return reason if any(fits) or (rates and large and not turned) else ""
 
 
 def _leading_notes(tokens: Sequence[str], declared: bool, *, dotted: bool) -> list[int]:
@@ -250,7 +295,10 @@ def _doubted(
     if len(found) > 1 and values[-1] == parse_number(tokens[-1]):
         if written[-1].kind == "note" and _NOTE_DOT.match(tokens[-1]):
             return Fit(found, _LAST_NOTE_DOUBT)
-        if any(c.change and c.holds == "rate" for c in written) and _DECIMAL.fullmatch(tokens[-1]):
+        full = sum(1 for c in written if c.kind != "note" and c.holds != "text")
+        rates = any(c.change and c.holds == "rate" for c in written) and len(tokens) < full
+        small = "," not in tokens[-1] and 0 < abs(values[-1] or 0) < 1000
+        if rates and (small or _DECIMAL.fullmatch(tokens[-1])):
             return Fit(found, _RATE_DOUBT)
     pairs = all(c.period for c in written) and len(tokens) >= 2 * len(written) > 2
     if pairs and not any(PERCENT.match(t) for t in tokens):

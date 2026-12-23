@@ -7,7 +7,15 @@ from collections.abc import Sequence
 
 from ..evidence.verify import compact
 from .columns import Cells
-from .periods import HeaderCell, Period, is_lead_word, looks_like_period, scan_header
+from .periods import (
+    HeaderCell,
+    Period,
+    is_lead_word,
+    lead_word,
+    looks_like_period,
+    scan_header,
+)
+from .units import strip_unit
 
 # 표 이름이 아니라 날짜나 기간을 적은 행의 이름. '결산일'만은 새 표의 제목일 수도 있다
 EVENT_LABEL = re.compile(
@@ -25,6 +33,11 @@ _EVENT_WORD = re.compile(
     r"(?:출시|준공|완공|착공|출원|등록|인증|취득|획득|유치|개발|설립|수상|선정|발행|체결|계약|인수"
     r"|합병|투자|증자|상장|이전|개시|도입|완료|예정)$"
 )
+# 한 해 아래의 여러 열 가운데 회사 전체의 한 해 금액을 적는 열
+_WHOLE_COLUMN = re.compile(
+    r"합계|계|총계|총액|전체|세부|연간|통기|당사|자사|회사|회사전체|(?:수정|조정|감사|결산)후|최종|확정"
+)
+_RATE_COLUMN = re.compile(r".*(?:율|률|비|비중|차이|차액|증감|대비)$")
 _ADJACENT_YEARS = re.compile(
     r"(?<!\d)((?:19|20)\d{2})\s*(?:년도?)?\s+((?:19|20)\d{2})(?!\d)\s*(?:년도?)?"
 )
@@ -58,6 +71,18 @@ def headed(text: str) -> tuple[str, list[HeaderCell] | None]:
             if columns and not re.search(r"\d", " ".join(words[start + 2 :])):
                 return " ".join(words[:start]), columns
     return "", None
+
+
+def led(text: str) -> list[HeaderCell] | None:
+    """'과목 주기번호 2025년 2024년'처럼 이름 열과 기간 사이에 모르는 말이 있는 제목의 열.
+
+    모르는 말은 주석 열처럼 본다. 칸이 빈 행에서 그 열의 숫자가 금액이 되지 않게 한다.
+    """
+    lead = lead_word(text)
+    between, columns = headed(text[len(lead) :].strip()) if lead else ("", None)
+    if columns is None or not between or re.search(r"\d", between) or len(between.split()) > 3:
+        return None
+    return [HeaderCell(kind="word", holds="label"), HeaderCell(kind="note"), *columns]
 
 
 def tailed(text: str) -> list[HeaderCell] | None:
@@ -99,10 +124,43 @@ def overlaid(column: HeaderCell, below: Period, *, closing: bool) -> HeaderCell:
         below = below.model_copy(update={"month": int(month[1]), "note": ""})
     marks = {
         "month": column.period.month or below.month,
-        "note": " ".join(x for x in (column.period.note, below.note) if x),
+        "note": " ".join(dict.fromkeys(x for x in (column.period.note, below.note) if x)),
         "basis": column.period.basis or below.basis,
     }
     return HeaderCell(period=column.period.model_copy(update=marks))
+
+
+def marked_columns(words: Sequence[str], period: Period) -> list[HeaderCell]:
+    """한 해 아래에 다시 나뉜 열들. '당사 | 업종평균', '상반기 | 하반기 | 합계', '금액 | 구성비'.
+
+    회사 전체의 한 해 금액인 열만 그 해의 이름을 갖고, 뜻을 모르는 열은 그 말을 표시로 남긴다.
+    """
+    return [_marked(HeaderCell(period=period), w) for w in words]
+
+
+def is_whole_column(word: str) -> bool:
+    """'당사', '합계', '연간'처럼 회사 전체의 한 해 금액을 적는 열의 이름인가."""
+    return _WHOLE_COLUMN.fullmatch(compact(word)) is not None
+
+
+def _marked(column: HeaderCell, word: str) -> HeaderCell:
+    text = strip_unit(word)
+    bare = compact(text).strip("()[]")
+    scanned = scan_header(text)
+    if not bare or _WHOLE_COLUMN.fullmatch(bare) or scanned == []:
+        return column
+    if scanned and len(scanned) == 1:
+        (c,) = scanned
+        if c.period is None:
+            return column if c.kind == "word" else c
+        if c.period.only_basis:
+            return noted(column, c)
+        return overlaid(column, c.period, closing=False) if c.period.undated else column
+    if _RATE_COLUMN.fullmatch(bare):
+        return HeaderCell(kind="skip", holds="rate")
+    if column.period is None or column.period.note == bare:
+        return column
+    return noted(column, HeaderCell(period=Period(note=bare[:12])))
 
 
 def openings(cells: Cells) -> Cells:

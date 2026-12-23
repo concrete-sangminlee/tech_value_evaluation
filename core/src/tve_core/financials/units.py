@@ -1,0 +1,90 @@
+"""금액 단위 표시 읽기: '(단위: 천원)', '(단 위 : 백만원)', '(백만원)', '(단위: %)'."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from tve_engine.models import CurrencyUnit
+
+from ..evidence.verify import compact
+
+_WON = r"(?:십\s*억|백\s*만|천\s*만|천|만|억|조|K|M)?\s*(?:원|₩|￦|KRW)(?![가-힣])"
+_SHORT = r"(?:십\s*억|백\s*만|천|억)(?=\s*(?:[)\],/]|$))"  # '(단위: 백만)'
+_FOREIGN = (
+    r"[천백만십억]*\s*(?:미국)?\s*(?:달러|불|엔|위안|유로)|(?:천|백만)?\s*(?:USD|US\$|JPY|EUR|CNY)"
+)
+_COUNT = r"%p?|퍼센트|[가-힣A-Za-z㎡]{1,4}"
+_ITEM = rf"(?:{_WON}|{_SHORT}|{_FOREIGN}|{_COUNT})"
+_WRITTEN = re.compile(
+    rf"(?:금액\s*)?(?:단\s*위|單\s*位|Unit)\s*(?P<sep>[:：;=\-–]?)\s*"
+    rf"(?P<items>{_ITEM}(?:\s*[,/·]\s*{_ITEM})*)",
+    re.IGNORECASE,
+)
+_BRACKET = re.compile(r"[(\[]([^()\[\]]{1,24})[)\]]")
+_ALONE = re.compile(
+    r"(?:(?:기준|금액|통화)\s*[:：]?\s*)?(원|천\s*원|백\s*만\s*원|억\s*원)(?:\s*단위)?"
+)
+_WORD = re.compile(r"\s(원|천\s?원|백만\s?원|억\s?원|십억\s?원|%|명|개|건|주|배|회)$")
+_NAMES = {u.value: u for u in CurrencyUnit} | {
+    "₩": CurrencyUnit("원"),
+    "￦": CurrencyUnit("원"),
+    "KRW": CurrencyUnit("원"),
+    "천": CurrencyUnit("천원"),
+    "백만": CurrencyUnit("백만원"),
+    "억": CurrencyUnit("억원"),
+}
+
+
+@dataclass(frozen=True)
+class UnitMark:
+    """글에 적힌 단위 표시 하나."""
+
+    name: str  # 적힌 대로의 이름
+    start: int
+    end: int
+    unit: CurrencyUnit | None  # 다루지 않는 단위이거나 금액이 아니면 None
+    money: bool = True  # False면 %, 명처럼 금액이 아닌 단위만 적혀 있다
+    alone: bool = False  # '단위'라는 말 없이 괄호 안에 단위만 적혀 있다
+
+
+def find_unit(text: str) -> UnitMark | None:
+    """'단위'라고 적은 표시를 먼저 찾고, 없으면 괄호 안에 금액 단위만 적은 표시를 찾는다."""
+    for m in _WRITTEN.finditer(text):
+        items = [compact(x) for x in re.split(r"[,/·]", m["items"])]
+        found = next((x for x in items if x in _NAMES), None)
+        if found:
+            return UnitMark(found, m.start(), m.end(), _NAMES[found])
+        other = next((x for x in items if re.fullmatch(rf"{_WON}|{_SHORT}|{_FOREIGN}", x)), None)
+        if other:
+            return UnitMark(other, m.start(), m.end(), None)
+        # '단위 사업부'처럼 단위 표시가 아닌 말을 거르려고 ':'이나 '%'가 있을 때만 믿는다
+        if m["sep"] or "%" in items[0]:
+            return UnitMark(items[0], m.start(), m.end(), None, money=False)
+    for m in _BRACKET.finditer(text):
+        for item in re.split(r"[,/·]", m[1]):
+            if alone := _ALONE.fullmatch(item.strip()):
+                name = compact(alone[1])
+                return UnitMark(name, m.start(), m.end(), _NAMES[name], alone=True)
+    return None
+
+
+def strip_unit(text: str) -> str:
+    """단위 표시와 그것을 감싼 괄호를 뺀 글."""
+    bare = text
+    while (m := find_unit(bare)) is not None:
+        bare = bare[: m.start] + bare[m.end :]
+    if bare == text:
+        return text
+    return re.sub(r"\s{2,}", " ", re.sub(r"[(\[][\s,/·]*[)\]]", "", bare)).strip()
+
+
+def split_unit_word(label: str) -> tuple[str, UnitMark | None]:
+    """단위 열이 따로 있는 표의 '매출액 백만원'을 이름과 단위로 나눈다."""
+    m = _WORD.search(label)
+    if m is None:
+        return label, None
+    name = compact(m[1])
+    unit = _NAMES.get(name)
+    mark = UnitMark(name, m.start(), m.end(), unit, money=name.endswith("원"))
+    return label[: m.start()], mark

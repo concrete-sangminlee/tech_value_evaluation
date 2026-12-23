@@ -1,0 +1,137 @@
+"""한 줄에 두 표가 나란하거나 행과 열이 바뀐 표를 위에서 아래로 읽는 차례로 고쳐 놓는다.
+
+'과목 | 2025년 | 2024년 | 과목 | 2025년 | 2024년'은 왼쪽 표와 오른쪽 표로 나누고, '연도 | 매출액 |
+매출원가'처럼 해마다 한 행인 표는 해마다 한 표로 바꾼다. 원문 위치와 행 원문은 그대로 둔다.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from itertools import groupby
+
+from ..documents.models import Block
+from ..evidence.verify import compact, normalize
+from .accounts import label_part, match_account, parse_number
+from .captions import statement_title
+from .lines import as_period, section_key, segments
+from .periods import is_lead_word, scan_header
+
+_SIDE = re.compile(r"(?:계정)?과목|구분|항목|계정|자산|부채|자본|부채(?:및|와|·)자본|차변|대변")
+_SIDE_WORD = (
+    r"(?:(?:계\s*정\s*)?과\s*목|구\s*분|항\s*목|자\s*산|부\s*채(?:\s*(?:및|와)\s*자\s*본)?|자\s*본)"
+)
+_TEXT_SIDES = re.compile(rf"({_SIDE_WORD})\s+(\S.*?)\s+({_SIDE_WORD})\s+(\S.*)")
+
+
+def arranged(blocks: Sequence[Block]) -> list[Block]:
+    """읽기 쉬운 차례로 고친 블록."""
+    out: list[Block] = []
+    for key, group in groupby(blocks, section_key):
+        rows = list(group)
+        out.extend(_tables(rows) if key else _lines(rows))
+    return out
+
+
+# ----- 좌우로 놓인 두 표 -----
+
+
+def _tables(rows: list[Block]) -> list[Block]:
+    out: list[Block] = []
+    right: list[Block] = []
+    at = 0
+    accounts: dict[int, str] = {}
+    for i, row in enumerate(rows):
+        cells = row.cells or ()
+        filled = [n for n, c in enumerate(cells) if c.strip()]
+        if accounts and (year := _one_year(row, accounts)):
+            out.extend(year)
+            continue
+        accounts = _account_columns(cells)
+        if accounts and i + 1 < len(rows) and _one_year(rows[i + 1], accounts):
+            continue  # 해마다 한 행인 표의 제목
+        accounts = {}
+        found = _side(rows, i)
+        header = bool(found) or _is_header(cells)
+        if header or (len(filled) == 1 and statement_title(row.text)):
+            out, right, at = [*out, *right], [], found
+        if at and len(filled) > 1:
+            out.append(row.model_copy(update={"cells": cells[:at]}))
+            if any(c.strip() for c in cells[at:]):
+                title = ("과목", *cells[at + 1 :]) if header else cells[at:]
+                right.append(row.model_copy(update={"cells": title}))
+        else:
+            out.append(row)
+    return [*out, *right]
+
+
+def _is_header(cells: Sequence[str]) -> bool:
+    return any(as_period(c) for c in cells[1:]) and is_lead_word(cells[0])
+
+
+def _side(rows: list[Block], i: int) -> int:
+    """오른쪽 표가 시작하는 열. 같은 열 제목이 이름 열을 사이에 두고 되풀이될 때만 준다."""
+    cells = [compact(c) for c in rows[i].cells or ()]
+    if any(match_account(c) for c in cells):
+        return 0
+    for at in range(2, len(cells) - 1):
+        left = [c for c in cells[1:at] if c]
+        if not left or left != [c for c in cells[at + 1 :] if c][: len(left)]:
+            continue
+        if not any(as_period(c) or c == "금액" for c in left):
+            continue
+        if _SIDE.fullmatch(cells[at]) or statement_title(cells[at]):
+            return at
+        names = [(b.cells or ())[at : at + 1] for b in rows[i + 1 : i + 8]]
+        if (not cells[at] or scan_header(cells[at]) is None) and (
+            sum(1 for n in names if n and match_account(n[0])) > 0
+        ):
+            return at
+    return 0
+
+
+# ----- 해마다 한 행인 표 -----
+
+
+def _account_columns(cells: Sequence[str]) -> dict[int, str]:
+    """'연도 | 매출액 | 매출원가' 제목이면 열마다의 계정 이름."""
+    names = {n: c for n, c in enumerate(cells) if n and match_account(c) and not label_part(c)}
+    numbers = any(parse_number(c) is not None for c in cells)
+    return names if len(names) > 1 and not numbers else {}
+
+
+def _one_year(row: Block, accounts: dict[int, str]) -> list[Block]:
+    """한 해의 행을 '과목 | 2025년'과 '매출액 | 1,500' 행들로 바꾼다."""
+    cells = row.cells or ()
+    lead = [c for c in cells[: min(accounts)] if c.strip()]
+    years = [c for c in lead if (p := as_period(c)) and p.year is not None]
+    others = {compact(c) for c in lead} - {compact(y) for y in years} - {"당사"}
+    if len(years) != 1 or others:
+        return []
+    pairs = [("과목", years[0])] + [
+        (name, cells[n]) for n, name in accounts.items() if n < len(cells) and cells[n].strip()
+    ]
+    return [row.model_copy(update={"cells": pair}) for pair in pairs]
+
+
+# ----- 글줄 -----
+
+
+def _lines(rows: list[Block]) -> list[Block]:
+    out: list[Block] = []
+    sides = False
+    for row in rows:
+        text = normalize(row.text)
+        m = _TEXT_SIDES.fullmatch(text)
+        if m and compact(m[2]) == compact(m[4]) and scan_header(m[2]):
+            sides = True
+            out.append(row.model_copy(update={"text": f"과목 {m[2]}"}))
+            continue
+        if statement_title(text) or (scan_header(text) and is_lead_word(text.split()[0])):
+            sides = False
+        parts = segments(text) if sides else []
+        if len(parts) > 1:
+            out.extend(row.model_copy(update={"text": p}) for p in parts)
+        else:
+            out.append(row)
+    return out

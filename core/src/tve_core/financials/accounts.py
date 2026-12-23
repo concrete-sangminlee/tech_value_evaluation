@@ -51,8 +51,22 @@ ACCOUNT_LABELS = {
 LOSS_LABELS = {"영업손실", "당기순손실", "매출총손실"}
 
 _ALIAS_INDEX = {compact(alias): key for key, aliases in ACCOUNTS.items() for alias in aliases}
-ENUM_PREFIX = re.compile(r"^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)]")
+ENUM_PREFIX = re.compile(
+    r"^(?:(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)]|\((?:\d{1,2}|[가-하])\)(?=.))"
+)
 _NOTE_REF = re.compile(r"\(주(?:석)?[\d,\s]*\)")
+_LAST_NOTE = re.compile(r"(?:(?:주석?)?\d[\d,~∼\-]*|,)+$")
+_SUM_WORD = re.compile(r"(?:합계|총계|계)$")
+# 괄호 안에 있어도 그 계정 전체를 뜻하는 말
+_WHOLE = re.compile(
+    r"합계|총계|계|전체|전사|회사전체|당사|순액|연간|[A-Z]|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX]+|[\d+\-=*/A-ZⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+"
+    r"|.*(?:손실|이익|수익|손익|포함|차감후|\+.*)|K?-?IFRS|K-?GAAP|부가세별도|VAT별도|연결|별도|개별"
+    r"|sales|(?:net)?revenues?|turnover|cogs|costof(?:sales|goodssold|revenue)|sg&?a|gross(?:profit|margin)"
+    r"|operating(?:income|profit)(?:\(loss\))?|net(?:income|profit)|ebit|d&?a|depreciation|amortization"
+    r"|interestexpenses?|(?:accounts|trade)?(?:receivables?|payables?)|inventor(?:y|ies)",
+    re.IGNORECASE,
+)
+_WHOLE_OF = {"depreciation": {"유형자산"}, "amortization": {"무형자산"}}
 _NUMBER = re.compile(r"^[(]?[△▲−\-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[)]?$")
 
 
@@ -60,15 +74,31 @@ def normalize_label(label: str) -> str:
     s = compact(label)
     s = ENUM_PREFIX.sub("", s)
     s = _NOTE_REF.sub("", s)
-    return re.sub(r"[\d,]+$", "", s)  # '매출액 5,6'처럼 붙어 온 주석 번호
+    return _LAST_NOTE.sub("", s)  # '매출액 5,6', '매출액 주4', '매출액 4~5'처럼 붙어 온 주석 번호
 
 
 def match_account(label: str) -> str | None:
     s = normalize_label(label)
     if s in _ALIAS_INDEX:
         return _ALIAS_INDEX[s]
-    stripped = re.sub(r"\(.*?\)", "", s)
-    return _ALIAS_INDEX.get(stripped)
+    stripped = re.sub(r"\(.*?\)|\[.*?\]", "", s)
+    return _ALIAS_INDEX.get(stripped) or _ALIAS_INDEX.get(_SUM_WORD.sub("", stripped))
+
+
+def label_part(label: str) -> str:
+    """'매출액(내수)'의 '내수'처럼 계정의 일부나 다른 뜻을 가리키는 괄호 안의 말. 없으면 빈 글.
+
+    괄호를 무시하고 읽으면 내수 매출이나 증가율이 회사 전체의 매출액이 된다.
+    """
+    s = normalize_label(label)
+    if s in _ALIAS_INDEX:
+        return ""
+    account = match_account(label)
+    for word in re.findall(r"[(\[](.*?)[)\]]", s):
+        same = _ALIAS_INDEX.get(word) == account or word in _WHOLE_OF.get(account or "", ())
+        if word and not same and not _WHOLE.fullmatch(word):
+            return str(word)
+    return ""
 
 
 def join_signs(text: str) -> str:

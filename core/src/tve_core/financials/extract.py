@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from tve_engine.models import CurrencyUnit
 
 from ..documents.models import Anchor, Block, Document
+from ..evidence.verify import normalize
+from .accounts import ACCOUNT_LABELS, match_account
 from .periods import (
     Period,
     latest_full_year,
@@ -24,7 +26,8 @@ from .periods import (
     period_namer,
     period_warnings,
 )
-from .reader import Row, StatementReader
+from .reader import StatementReader, year_finder
+from .state import Dropped, Row
 
 # models.HIDDEN_SHEET_MARK와 같은 표시. 숨은 시트에서 읽은 블록의 시트 이름 끝에 붙는다
 _HIDDEN_SHEET = re.compile(r"^sheet:.*\(숨은 시트\)!")
@@ -95,40 +98,37 @@ def extract_financials(document: Document) -> FinancialExtract:
     hidden: list[Block] = []
     for b in document.blocks:
         (hidden if _HIDDEN_SHEET.match(b.anchor.locator) else visible).append(b)
-    reader = StatementReader(visible)
+    reader = StatementReader(visible, document.filename)
     reader.read()
     if hidden:
-        _add_hidden_sheets(reader, StatementReader(hidden).read())
+        _add_hidden_sheets(reader, StatementReader(hidden, document.filename).read())
 
-    warnings = list(reader.warnings)
+    warnings = [*document.warnings, *reader.warnings]
     rows = _apply_only_unit(reader, warnings)
     columns = _named(reader.periods)
     name = period_namer(reader.periods)
-    values: dict[tuple[str, str], FinancialValue] = {}
-    for r in rows:
-        period = name(r.period)
-        values.setdefault(  # 같은 값이 표와 글줄에 두 번 나오면 먼저 읽은 것을 쓴다
-            (r.account, period),
-            FinancialValue(
-                account=r.account,
-                period=period,
-                value=r.value,
-                label=r.label,
-                row_text=r.block.text,
-                document_id=document.id,
-                anchor=r.block.anchor,
-                unit=r.unit,
-            ),
+    values, conflicts = _first_values(
+        FinancialValue(
+            account=r.account,
+            period=name(r.period),
+            value=r.value,
+            label=r.label,
+            row_text=r.block.text,
+            document_id=document.id,
+            anchor=r.block.anchor,
+            unit=r.unit,
         )
-    accounts = {account for account, _ in values}
+        for r in sorted(rows, key=lambda r: bool(r.doubt))  # 의심이 남은 값은 다른 값이 없을 때만
+    )
+    warnings.extend(conflicts)
     for d in reader.dropped:
-        read = (d.account, name(d.period)) in values if d.period else (d.account in accounts)
-        if not read:
+        if not _is_read(d, values, name(d.period) if d.period else None):
             warnings.append(
                 f"'{d.text[:60]}' 행은 {d.reason} 값을 쓰지 않았습니다. 원문을 보고 직접 입력하세요"
             )
     if not values:
-        warnings.append("재무제표 계정을 찾지 못했습니다")
+        if not reader.dropped:
+            warnings.append(_nothing_read(document))
     else:
         warnings.extend(period_warnings(list(columns), columns))
     units = {v.unit for v in values.values()} or set(reader.units)
@@ -141,6 +141,60 @@ def extract_financials(document: Document) -> FinancialExtract:
         warnings=list(dict.fromkeys(warnings)),
         columns=columns,
     )
+
+
+def _first_values(
+    found: Iterable[FinancialValue],
+) -> tuple[dict[tuple[str, str], FinancialValue], list[str]]:
+    """같은 계정·기간의 값은 먼저 나온 것을 쓴다. 뒤의 값이 다르면 어느 표가 맞는지 묻는다."""
+    values: dict[tuple[str, str], FinancialValue] = {}
+    others: dict[tuple[str, str], FinancialValue] = {}
+    for v in found:
+        first = values.setdefault((v.account, v.period), v)
+        if not _is_same(first, v):
+            others.setdefault((v.account, v.period), v)
+    warnings = []
+    for key, other in others.items():
+        first = values[key]
+        warnings.append(
+            f"{first.period} {ACCOUNT_LABELS[first.account]} 금액이 두 곳에서 다릅니다: "
+            f"'{first.row_text[:50]}'의 {first.value:,.10g}{_unit_name(first)}, "
+            f"'{other.row_text[:50]}'의 {other.value:,.10g}{_unit_name(other)}. "
+            "앞의 값을 썼으니 회사 전체의 값이 맞는지 확인하세요"
+        )
+    return values, warnings
+
+
+def _unit_name(v: FinancialValue) -> str:
+    return v.unit.value if v.unit else ""
+
+
+def _is_same(a: FinancialValue, b: FinancialValue) -> bool:
+    """단위를 맞추어 같은 금액인가. 큰 단위로 반올림한 차이는 같은 것으로 본다."""
+    if a.unit is None or b.unit is None or a.unit == b.unit:
+        return abs(a.value - b.value) <= 1e-6 * max(1.0, abs(a.value))
+    scales = a.unit.won_multiplier, b.unit.won_multiplier
+    return abs(a.value * scales[0] - b.value * scales[1]) <= max(scales)
+
+
+def _is_read(d: Dropped, values: dict[tuple[str, str], FinancialValue], period: str | None) -> bool:
+    """버린 행의 값을 다른 곳에서 읽었는가. 숫자가 다르면 다른 표의 값이므로 따로 알린다."""
+    if period is not None:
+        return (d.account, period) in values
+    found = {abs(v.value) for (account, _), v in values.items() if account == d.account}
+    return bool(found) and (d.quiet or not d.numbers or bool(found & d.numbers))
+
+
+def _nothing_read(document: Document) -> str:
+    """값을 하나도 읽지 못한 까닭. 계정 이름이 있는데 못 읽었으면 그렇게 적는다."""
+    for b in document.blocks:
+        words = normalize(b.text).split()
+        if any(match_account(w) for w in [*(b.cells or ()), *words]) and re.search(r"\d", b.text):
+            return (
+                f"'{b.text[:60]}'처럼 재무제표 계정은 있지만 금액을 읽을 수 없는 표 모양입니다. "
+                "원문을 보고 직접 입력하세요"
+            )
+    return "재무제표 계정을 찾지 못했습니다"
 
 
 def _named(periods: Iterable[Period]) -> dict[str, Period]:
@@ -210,6 +264,33 @@ def _apply_only_unit(reader: StatementReader, warnings: list[str]) -> list[Row]:
     ]
 
 
+def _with_years(
+    documents: Sequence[dict[str, Period]], warnings: list[str]
+) -> list[dict[str, Period]]:
+    """해 없이 '당기'로만 적힌 문서에, 다른 문서들에서 하나로 정해지는 해를 붙인다."""
+    settled = year_finder(p for columns in documents for p in columns.values())
+    out = [{n: settled(p) for n, p in columns.items()} for columns in documents]
+    changed = [
+        f"{n} → {p.year}"
+        for before, after in zip(documents, out, strict=True)
+        for n, p in after.items()
+        if p.year != before[n].year and p.term is None
+    ]
+    if changed:
+        warnings.append(
+            f"해가 적혀 있지 않은 문서의 기간을 다른 문서에 맞추었습니다: {', '.join(changed)}. "
+            "같은 해의 자료인지 확인하세요"
+        )
+    dated = any(p.year for columns in out for p in columns.values())
+    left = [n for columns in out for n, p in columns.items() if p.year is None and not p.column]
+    if dated and left:
+        warnings.append(
+            f"어느 해인지 알 수 없는 기간이 있습니다: {', '.join(dict.fromkeys(left))}. "
+            "그 값은 다른 기간의 값과 함께 계산하지 않았으니 해를 확인하세요"
+        )
+    return out
+
+
 def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
     """여러 문서(재무상태표·손익계산서가 나뉜 경우)를 합친다. 먼저 나온 값이 우선.
 
@@ -224,17 +305,19 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
             {n: Period(column=f"문서{i} {n}") if p.column else p for n, p in columns.items()}
             for i, columns in enumerate(per_document, start=1)
         ]
+    warnings: list[str] = []
+    per_document = _with_years(per_document, warnings)
     every = [p for c in per_document for p in c.values()]
     columns, name = _named(every), period_namer(every)
-    values: dict[tuple[str, str], FinancialValue] = {}
-    warnings: list[str] = []
+    found: list[FinancialValue] = []
     for e, own in zip(extracts, per_document, strict=True):
         stale = period_warnings(e.periods, e.named_columns())
         warnings.extend(w for w in e.warnings if w not in stale)
         for v in e.values:
             period = name(own[v.period]) if v.period in own else v.period
-            renamed = v.model_copy(update={"period": period, "unit": v.unit or e.unit})
-            values.setdefault((v.account, period), renamed)
+            found.append(v.model_copy(update={"period": period, "unit": v.unit or e.unit}))
+    values, conflicts = _first_values(found)
+    warnings.extend(conflicts)
     if values:
         warnings.extend(period_warnings(list(columns), columns))
     units = {v.unit for v in values.values()} or {e.unit for e in extracts}

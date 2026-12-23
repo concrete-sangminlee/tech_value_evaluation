@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import calendar
+import datetime as dt
 import re
 from collections.abc import Callable, Iterable, Sequence
 
@@ -16,6 +17,16 @@ from pydantic import BaseModel, ConfigDict
 from ..evidence.verify import compact, normalize
 
 _RELATIVE = ("당기", "전기", "전전기")
+_RELATIVE_WORDS = {
+    "당": 0,
+    "당해": 0,
+    "금": 0,
+    "최근": 0,
+    "전": 1,
+    "직전": 1,
+    "전전": 2,
+    "직전전": 2,
+}
 
 
 class Period(BaseModel):
@@ -83,10 +94,10 @@ _VERSUS = (
     r"|직전\s*(?:연도|년도|년|기)\s*대비|대비|(?:YoY|QoQ)(?![A-Za-z])"
 )
 _CHANGE_RATE = (
-    _spaced("증감비율", "증감률", "증감율", "증가율", "증가률", "성장률", "성장율", "신장률")
+    _spaced("증감률", "증감율", "증가율", "증가률", "성장률", "성장율", "신장률")
     + "|"
     + _spaced("변동률", "변동율")
-    + r"|CAGR|(?:\d\s*개년\s*)?(?:연\s*)?평균\s*(?:성장률|증가율|증감률)"
+    + r"|증감비율|CAGR|(?:\d\s*개년\s*)?(?:연\s*)?평균\s*(?:성장률|증가율|증감률)"
 )
 _CHANGE_AMOUNT = _spaced("증감금액", "증감액", "증가액", "변동액", "증감")
 _AVERAGE = r"(?:\d\s*개년\s*)?(?:연\s*)?평균"
@@ -105,7 +116,7 @@ _TWO_THEN_VERSUS = re.compile(
     r"^((?:(?!전\s*[기년]).)*당\s*(?:기말?|해|년도?)\s+전\s*[기년]도?)\s+(?=대비|비\s)"
 )
 # 계산식을 적으려고 붙인 표시: '2025년 ①', '증감률 (B/A)', '증감 ((A-B)/B)'
-_CIRCLED = re.compile("[\u2460-\u2487\u24d0-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf]")
+CIRCLED = re.compile("[\u2460-\u2487\u24d0-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf]")
 _FORMULA = re.compile(
     r"\(\s*\(?\s*[A-Da-d]?\s*[-−/÷]\s*[A-Da-d]?\s*\)?(?:\s*[-−/÷]\s*[A-Da-d1]?)?\s*\)"
     r"(?:\s*[/÷]\s*[A-Da-d]?(?![A-Za-z]))?"
@@ -133,27 +144,36 @@ _TOKENS = re.compile(
     rf"|(?P<closing>{_MONTH})\s*월\s*(?:말|(?:2[89]|3[01])\s*일)"
     r"|제\s*(?P<term>\d{1,3})\s*(?:당|전전|전)?\s*기(?:말)?"
     r"|(?P<part_rel>당|전)\s*(?P<part>반기|\d?\s*분기)(?:말)?"
-    r"|(?P<rel>직전전|직전|전전|당해|당|전)\s*(?:기말?|연도|년도|년)(?P<same>\s*동기)?"
+    r"|(?P<rel>직전전|직전|전전|당해|당|전|금|최근)\s*(?:기말?|연도|년도|년)(?P<same>\s*동기)?"
+    r"|(?P<now>올해|작년)"
     r"|(?P<interim>[상하]?반기|[1-4]?\s*분기|[1-4]\s*Q|\d{1,2}\s*개월|누적|누계|\d{1,2}\s*월)"
     r"|(?P<forecast>(?:추정|예상|계획|전망|예산|목표|잠정)치?|재작성|기초|[EFP](?![A-Za-z]))"
     r"|(?P<plain>기말|말|현재|실적치?|결산|확정치?|사업연도|회계연도|A(?![A-Za-z])|연간|기준"
     r"|감사(?:\s*받은|\s*받지\s*않[은음])?|Current|Prior|\*+|주\s*\d{1,2}(?!\d))"
     r"|(?P<basis>연결|별도|개별)"
-    r"|(?P<note>(?:관련\s*)?주석(?:\s*번호)?|주(?![가-힣])|Note)"
+    r"|(?P<note>(?:비고\s*)?(?:(?:관련|참고)\s*)?주\s*[석기](?:\s*(?:번호|사항|No\.?))?|주(?![가-힣])"
+    r"|참조|Notes?(?![A-Za-z]))"
     rf"|(?P<average>{_AVERAGE})|(?P<share>구성비율?|비율|비중|%)|(?P<remark>비고)"
-    r"|(?P<word>계정\s*과목|과\s*목|구\s*분|계정명?|항\s*목|내\s*역|금\s*액|세\s*부|합\s*계|소\s*계"
+    r"|(?P<word>계정\s*과목|과\s*목|구\s*분|계정명?|항\s*목|내\s*역|단\s*위|금\s*액|세\s*부|합\s*계|소\s*계"
     r"|원(?![가-힣])|천원|백만원|억원)"
     r"|(?P<gap>[\s/·:,|~]+)",
     re.IGNORECASE,
 )
 _BRACKETS = str.maketrans("()[]〔〕<>", "        ")
 _PERIOD_HINT = re.compile(
-    r"(?<!\d)(?:19|20)\d{2}(?![\d,])|제\s*\d+.{0,4}기|\d{2}년|[FC]Y\s*'?\d{2}|당기|전기"
+    r"(?<!\d)(?:19|20)\d{2}(?![\d,])|제\s*\d+.{0,4}기|\d{2}년|[FC]Y\s*'?\d{2}|당기|전기|금기"
     rf"|{_SHORT_DATE}|'\d{{2}}[./]{_MONTH}"
     r"|(?<!\d)20\d{2}[01]\d[0-3]\d(?!\d)"
 )
 _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*(?:년도|년)")
 _LEAD_WORDS = {"과목", "계정과목", "구분", "계정", "계정명", "항목", "내역", "주석"}
+_SPACED_LEAD = re.compile(
+    r"(?:계\s*정\s*과\s*목|과\s*목|구\s*분|항\s*목|내\s*역|계\s*정(?:\s*명)?|주\s*석)(?=\s|$)"
+)
+# '2025년1)'처럼 연도 뒤에 붙은 각주 번호
+_YEAR_NOTE = re.compile(
+    r"(\d{4}\s*(?:년도?|[./\-]\s*\d{1,2}\s*[./\-]\s*\d{1,2}\s*)|기말?)\s*\d{1,2}\)"
+)
 
 
 def title_texts(cells: Sequence[str]) -> list[str]:
@@ -161,7 +181,8 @@ def title_texts(cells: Sequence[str]) -> list[str]:
 
     '①'은 정규화하면 숫자 1이 되어 '2025년 ①'이 2025년 1월로 읽힌다.
     """
-    texts = [normalize(_CIRCLED.sub(" ", c).replace("年", "년")) for c in cells]
+    texts = [normalize(CIRCLED.sub(" ", c).replace("年", "년")) for c in cells]
+    texts = [_YEAR_NOTE.sub(r"\1", t) if "(" not in t else t for t in texts]
     found = {m[2]: int(m[1]) for m in _MARKED_YEAR.finditer(" ".join(texts))}
     # '당기(A) | 전기(B) | 증감(A-B)'. 증감 열이 없으면 B가 지난해일 때만 예산(Budget)이 아니다
     if any(_FORMULA.search(t) for t in texts) or found.get("A", 0) > found.get("B", 9999):
@@ -239,8 +260,9 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             relative = 0 if g["part_rel"] == "당" else 1
             put({"relative": relative, "note": compact(g["part"])})
         elif g["rel"]:
-            relative = {"당": 0, "당해": 0, "전": 1, "직전": 1, "전전": 2, "직전전": 2}[g["rel"]]
-            put({"relative": relative, **({"note": "동기"} if g["same"] else {})})
+            put({"relative": _RELATIVE_WORDS[g["rel"]], **({"note": "동기"} if g["same"] else {})})
+        elif g["now"]:
+            put({"relative": 0 if g["now"] == "올해" else 1})
         elif g["interim"] or g["forecast"]:
             note = compact(g["interim"] or g["forecast"])
             if note == "12개월":
@@ -326,6 +348,12 @@ def is_lead_word(text: str) -> bool:
     return compact(text) in _LEAD_WORDS
 
 
+def lead_word(text: str) -> str:
+    """제목 줄 첫머리의 '과목', '과 목', '구 분'. 없으면 빈 글."""
+    m = _SPACED_LEAD.match(text)
+    return m[0] if m else ""
+
+
 def closing_month(periods: Iterable[Period]) -> int | None:
     """결산월. 날짜의 월이 서로 다르면 가장 오래된 열을 결산으로 본다(중간 결산은 최근에만 있다).
 
@@ -345,7 +373,13 @@ def closing_month(periods: Iterable[Period]) -> int | None:
 
 
 def is_full_year(p: Period, closing: int | None) -> bool:
-    return not p.note and (p.month is None or p.month == closing)
+    return not p.note and (p.month is None or p.month == closing) and not _is_ahead(p)
+
+
+def _is_ahead(p: Period) -> bool:
+    """아직 끝나지 않은 해인가. 추정이라고 적지 않은 앞날의 값을 결산으로 쓰지 않는다."""
+    today = dt.date.today()
+    return p.year is not None and (p.year, p.month or 0) > (today.year, today.month)
 
 
 def period_namer(periods: Iterable[Period]) -> Callable[[Period], str]:
@@ -412,10 +446,17 @@ def period_warnings(names: Sequence[str], columns: dict[str, Period]) -> list[st
     partial = [n for n in names if closing != 0 and not is_full_year(columns[n], closing)]
     if partial:
         out.append(
-            f"한 해 전체의 결산값이 아닌 열이 있습니다: {', '.join(partial)}. "
+            "한 해 전체의 결산값이 아닌 열이나 추정·일부·비교 대상의 열이 있습니다: "
+            f"{', '.join(partial)}. "
             "직전 연도 값으로는 쓰지 않았습니다"
         )
-    if names and latest_full_year(names, columns) is None:
+    latest = latest_full_year(names, columns)
+    if latest and columns[latest].month is None and columns[latest].year == dt.date.today().year:
+        out.append(
+            f"{latest}년은 아직 끝나지 않은 해일 수 있습니다. "
+            "결산한 값인지 추정한 값인지 확인하세요"
+        )
+    if names and latest is None:
         out.append(
             f"가장 최근 결산 기간을 정하지 못했습니다. 읽은 열: {', '.join(names)}. "
             "재무제표를 확인해 기간을 직접 지정하세요"
