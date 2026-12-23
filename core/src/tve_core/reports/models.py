@@ -112,6 +112,22 @@ class ReportDraft(BaseModel):
     def sentences(self) -> list[tuple[SectionDraft, Sentence]]:
         return [(s, x) for s in self.sections for x in s.sentences]
 
+    def make_ids_unique(self) -> None:
+        """문장 id가 겹치면 뒤의 것을 바꾼다. 예전에 다시 만든 초안에는 겹친 id가 남아 있다.
+
+        같은 초안은 언제 읽어도 같은 id가 나온다 (화면에 보인 주소로 고치고 지운다).
+        """
+        taken = {x.id for _, x in self.sentences()}
+        seen: set[str] = set()
+        for _, x in self.sentences():
+            if x.id in seen:
+                n = 2
+                while f"{x.id}-{n}" in taken:
+                    n += 1
+                x.id = f"{x.id}-{n}"
+                taken.add(x.id)
+            seen.add(x.id)
+
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
 M = TypeVar("M", bound=BaseModel)

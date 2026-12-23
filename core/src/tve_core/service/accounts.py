@@ -549,7 +549,7 @@ class AccountsLayer(ServiceBase):
                 if _utc(r.expires_at) >= current and _utc(r.last_seen_at) + idle >= current
             ]
 
-    def set_qualification(self, user: User, text: str, username: str | None = None) -> None:
+    def _set_qualification(self, user: User, text: str, username: str | None = None) -> None:
         """평가자 자격·경력 (보고서 '평가자의 적격성'). 본인이나 관리자가 적는다."""
         target = username or user.username
         if target != user.username:

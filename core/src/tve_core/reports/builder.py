@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterable, Sequence
 from itertools import count
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from tve_engine.models import ValuationInput, ValuationResult
 
 from ..agents.proposals import FINDING_TOPICS, Finding
 from ..audit import canonical_json
 from ..clock import kst
 from ..evidence.models import Evidence
-from ..llm.gateway import Gateway
+from ..llm.backends import BackendUnavailableError
+from ..llm.gateway import BudgetExceededError, Gateway, PolicyViolationError
 from ..llm.types import LlmRequest, Message, TextPart, ToolSpec
 from ..security import DataClass
 from .models import ReportDraft, SectionDraft, Sentence, TableBlock
@@ -30,6 +33,8 @@ from .tables import BUILDERS, evidence_table
 
 if TYPE_CHECKING:  # engagement가 reports.models를 쓰므로 순환을 피한다
     from ..engagement import Assessor, Engagement
+
+log = logging.getLogger("tve.reports")
 
 DRAFT_RULES = """\
 당신은 기술가치평가 보고서의 한 섹션 초안을 쓰는 보조자다. 평가자가 검토·수정한다.
@@ -117,19 +122,25 @@ def build_report(
                     f"'{sec.title}': 근거가 있는 분석이 없어 비어 있습니다 (평가자 작성 필요)"
                 )
             elif gateway is not None:
-                draft.sentences += _draft_with_llm(
-                    gateway, sec, relevant, ids, project_id, warnings
-                )
-            else:
-                draft.sentences += [
-                    Sentence(
-                        id=f"s{next(ids)}",
-                        text=f.text,
-                        evidence_ids=[e.id for e in f.evidence],
-                        origin="finding",
+                try:
+                    draft.sentences += _draft_with_llm(
+                        gateway, sec, relevant, ids, project_id, warnings
                     )
-                    for f in relevant
-                ]
+                except Exception as exc:
+                    reason = _model_failure(exc)
+                    if reason is None:
+                        raise  # 프로그램 오류는 감추지 않는다
+                    log.warning("report draft without model: %s", type(exc).__name__)
+                    # 나머지 섹션도 모델을 부르지 않는다: 섹션마다 시간 초과를 기다리게 된다
+                    gateway = None
+                    warnings.append(
+                        f"AI 모델을 쓰지 못해({reason}) '{sec.title}'부터는 AI 문장 없이 등록된 "
+                        "분석 문장을 그대로 넣었습니다. AI 문장이 필요하면 나중에 초안을 다시 "
+                        "만드세요"
+                    )
+                    draft.sentences += _finding_sentences(relevant, ids)
+            else:
+                draft.sentences += _finding_sentences(relevant, ids)
         for table_id in sec.tables:
             optional = table_id.endswith("?")  # "id?": 결과가 없으면 표를 넣지 않는다
             builder = BUILDERS.get(table_id.rstrip("?"))
@@ -173,6 +184,7 @@ def build_report(
 
 
 ENGAGEMENT_TABLE = "engagement"
+EVIDENCE_TABLE = "evidence"
 ASSESSOR_TABLE = "assessors"
 LIMITATIONS_SECTION = "limitations"
 
@@ -293,6 +305,60 @@ def evidence_numbers(draft: ReportDraft) -> dict[str, int]:
     return {eid: i for i, eid in enumerate(_citation_order(draft.sections), start=1)}
 
 
+def _numbered_evidence(draft: ReportDraft) -> list[tuple[int, Evidence]]:
+    numbers = evidence_numbers(draft)
+    return [(n, draft.evidence[eid]) for eid, n in numbers.items() if eid in draft.evidence]
+
+
+def refresh_evidence_table(draft: ReportDraft) -> bool:
+    """근거 목록 표를 지금 본문이 인용한 근거와 번호로 다시 만든다. 바뀌었는지 돌려준다."""
+    changed = False
+    for section in draft.sections:
+        for i, table in enumerate(section.tables):
+            if table.id == EVIDENCE_TABLE:
+                fresh = evidence_table(_numbered_evidence(draft))
+                if fresh != table:
+                    section.tables[i] = fresh
+                    changed = True
+    return changed
+
+
+def stale_evidence_section(draft: ReportDraft) -> str | None:
+    """근거 목록의 번호·인용이 본문과 어긋난 섹션 id. 맞으면 None."""
+    expected = [(r[0], r[-1]) for r in evidence_table(_numbered_evidence(draft)).rows]
+    for section in draft.sections:
+        for table in section.tables:
+            if table.id == EVIDENCE_TABLE and [(r[0], r[-1]) for r in table.rows] != expected:
+                return section.id
+    return None
+
+
+def _finding_sentences(findings: Sequence[Finding], ids: Any) -> list[Sentence]:
+    return [
+        Sentence(
+            id=f"s{next(ids)}",
+            text=f.text,
+            evidence_ids=[e.id for e in f.evidence],
+            origin="finding",
+        )
+        for f in findings
+    ]
+
+
+def _model_failure(exc: Exception) -> str | None:
+    """모델을 쓸 수 없어서 난 오류면 평가자에게 보일 이유, 아니면 None."""
+    if isinstance(exc, BudgetExceededError):
+        return "토큰 예산 초과"
+    if isinstance(exc, PolicyViolationError):
+        return "이 자료 등급을 보낼 수 있는 모델이 없음"
+    if isinstance(exc, BackendUnavailableError | httpx.HTTPError):
+        return "모델이 응답하지 않음"
+    # SDK는 선택 설치라 형을 가져오지 않고 이름으로 본다
+    if any(c.__module__.split(".")[0] == "anthropic" for c in type(exc).__mro__):
+        return "모델 호출 오류"
+    return None
+
+
 def _draft_with_llm(
     gateway: Gateway,
     sec: SectionSpec,
@@ -340,31 +406,28 @@ def _draft_with_llm(
         )
     )
     call = next((c for c in response.tool_calls() if c.name == "submit_section"), None)
-    if call is None or not isinstance(call.arguments.get("sentences"), list):
-        warnings.append(f"'{sec.title}': LLM 초안을 받지 못해 분석 문장으로 대신했습니다")
-        return [
-            Sentence(
-                id=f"s{next(ids)}",
-                text=f.text,
-                evidence_ids=[e.id for e in f.evidence],
-                origin="finding",
-            )
-            for f in findings
-        ]
+    items = call.arguments.get("sentences") if call is not None else None
+    if response.stop_reason in ("max_tokens", "refusal") or not isinstance(items, list):
+        items = []  # 중간에 끊긴 초안은 쓰지 않는다
     out = []
-    for item in call.arguments["sentences"]:
-        if not isinstance(item, dict) or not str(item.get("text", "")).strip():
+    for item in items:
+        text = item.get("text") if isinstance(item, dict) else None
+        if not isinstance(text, str) or not text.strip():
             continue
-        cited = [e for e in item.get("evidence_ids", []) if isinstance(e, str)]
+        listed = item.get("evidence_ids")
+        cited = [e for e in listed if isinstance(e, str)] if isinstance(listed, list) else []
         dropped = [e for e in cited if e not in allowed]
         if dropped:
             warnings.append(f"'{sec.title}': 허용되지 않은 근거 ID를 뺐습니다 {dropped}")
         out.append(
             Sentence(
                 id=f"s{next(ids)}",
-                text=str(item["text"]).strip(),
+                text=text.strip(),
                 evidence_ids=[e for e in cited if e in allowed],
                 origin="ai",
             )
         )
+    if not out:
+        warnings.append(f"'{sec.title}': LLM 초안을 받지 못해 분석 문장으로 대신했습니다")
+        return _finding_sentences(findings, ids)
     return out

@@ -23,6 +23,19 @@
     return { form: form, fields: fields, before: fields.map(state) };
   });
 
+  // 화면을 연 뒤 더해진 칸(static/report.js의 근거 목록)도 함께 살핀다
+  document.addEventListener("fieldsadded", function (event) {
+    var form = event.target.closest("form");
+    watched.forEach(function (w) {
+      if (w.form !== form) return;
+      list(event.target.querySelectorAll("input")).forEach(function (el) {
+        if (IGNORED.indexOf(el.type) >= 0 || w.fields.indexOf(el) >= 0) return;
+        w.fields.push(el);
+        w.before.push(state(el));
+      });
+    });
+  });
+
   function dirty(w) {
     return w.fields.some(function (el, i) { return state(el) !== w.before[i]; });
   }

@@ -29,6 +29,7 @@ from tve_core.pilot import (
 )
 from tve_core.quality import all_ok
 from tve_core.reports import ReportDraft
+from tve_core.reports.builder import refresh_evidence_table
 from tve_core.reports.models import Sentence
 from tve_core.service import ProjectService, StateError
 from tve_core.storage import ReportRow
@@ -62,6 +63,7 @@ def _inject(svc: ProjectService, pid: str) -> str:
         section.sentences.append(
             Sentence(id="fd0", text="분석 결과 문장이다.", origin="finding", evidence_ids=["ev_h"])
         )
+        refresh_evidence_table(draft)  # 저장할 때처럼 근거 목록도 본문과 맞춘다
         row.draft = draft.model_dump(mode="json")
     return section.id
 

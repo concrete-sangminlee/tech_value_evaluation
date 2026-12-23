@@ -401,7 +401,7 @@ class ProjectsLayer(OrganizationLayer):
         with self.db.session() as s:
             return list(self._row(s, user, pid).members or [])
 
-    def set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
+    def _set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
         """프로젝트 참여 평가자 추가·제거 (작성자 또는 관리자). 작성자는 뺄 수 없다."""
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
