@@ -4,10 +4,12 @@
 
 앵커 locator 형식:
     PDF        p.3:l12        (3쪽 12번째 줄),  p.3:t1r4 (3쪽 1번 표 4행)
-    DOCX       para:12,       table:2/r3
-    XLSX       sheet:손익계산서!A5:D5
-    HWPX       sec:0/para:7,  sec:0/table:1/r2
-    TXT        line:42
+    DOCX       para:12,       table:2/r3,  header:1/para:1,  footnote:2/para:1
+    XLSX       sheet:손익계산서!A5:D5,  sheet:구버전 (숨은 시트)!A5:D5
+    HWPX       sec:0/para:7,  sec:0/table:1/r2,  sec:0/para:7/footnote:1/para:1
+    TXT, CSV   line:42
+
+글상자·콘텐츠 컨트롤·표 안의 표는 자기가 놓인 곳을 앞에 붙인다 (table:1/r2/table:1/r1).
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..security import DataClass
+
+# 숨은 시트에서 읽은 블록은 위치의 시트 이름 끝에 이 표시가 붙는다
+HIDDEN_SHEET_MARK = "(숨은 시트)"
 
 
 class FileFormat(StrEnum):
