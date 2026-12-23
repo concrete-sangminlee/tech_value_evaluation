@@ -14,6 +14,7 @@ from ..evidence.verify import compact, normalize
 from .accounts import match_account
 from .captions import marks_of
 from .lines import split_line
+from .periods import scan_header
 
 _MARK = re.compile(
     r"\s*(\*+\d{0,2}\)?|※|†|(?:주|註)\s*\d{0,2}\s*[):.]|\((?:주\s*|\*)\d{1,2}\)|\d{1,2}\))\s*"
@@ -43,6 +44,7 @@ _DENIED = re.compile(r"아니|아님|않|제외|없음|확정치|확정된")
 _ABOUT_YEAR = re.compile(
     r"(?:20\d{2}|'?[1-4]\d)\s*년도?\s*(?:실적|금액|수치|자료|값|재무제표|손익)?\s*(?:은|는|의)\s"
 )
+_MONTH_DAY = re.compile(r"[(~∼]?\s*(0?[1-9]|1[0-2])[./](?:2[89]|3[01])\.?\s*\)?")  # '9.30'
 _HEAD_MARK = re.compile(
     r"(20\d{2})\s*(?:년도?)?[^\d*†]{0,8}?\s*(\*+\d{0,2}\)?|†|(?<!\()(?:주\s?)?(?<![\d(])\d{1,2}\))(?!\d)"
 )
@@ -111,6 +113,36 @@ def _kind(text: str) -> str:
         return "가결산"
     partial = _PARTIAL.search(text)
     return re.sub(r"(?:임|이다|입니다)$", "", compact(partial[0])) if partial else ""
+
+
+# 해마다의 값이 어떤 값인지 적는 행이나 열의 이름
+_STATE_LABEL = re.compile(
+    r"(?:(?:결산|자료|작성|회계|사업|실적|영업|감사|산출|집계|대상|제출|확정)?"
+    r"(?:구분|기준|기간|상태|여부|월수|개월수|형태|성격|종류|유형|출처|개월)|비고|참고|자료|적요|결산|감사"
+    r"|(?:실적|확정|결산)(?:[/·]|및)?(?:추정|예상|계획|잠정|가결산)(?:여부|구분)?)(?:\(.*\))?"
+)
+_COUNTED = re.compile(r"월수|개월")
+
+
+def is_state_label(label: str) -> bool:
+    """'결산구분', '개월수', '비고'처럼 값의 성격을 적는 행이나 열의 이름인가."""
+    return _STATE_LABEL.fullmatch(compact(label)) is not None
+
+
+def cell_mark(text: str, label: str = "") -> str:
+    """해 아래나 비고 칸에 적힌 '1~9월', '추정', '가결산'이 알려 주는 표시. 한 해 전체이면 빈 글."""
+    s = normalize(text).strip()
+    if not s or _FULL_YEAR.search(s) or _DENIED.search(s):
+        return ""
+    if _COUNTED.search(compact(label)) and re.fullmatch(r"\d{1,2}", s):
+        return "" if int(s) in (0, 12) else f"{int(s)}개월"
+    if day := _MONTH_DAY.fullmatch(s):
+        return "" if day[1] == "12" else f"{int(day[1])}월"
+    cells = [c.period for c in scan_header(s) or [] if c.period]
+    if len(cells) == 1 and cells[0].undated:
+        period = cells[0]
+        return period.note or (f"{period.month}월" if period.month not in (None, 12) else "")
+    return _kind(s) if len(s) <= 30 else ""
 
 
 def heading_marks(titles: Sequence[str]) -> dict[str, set[int]]:

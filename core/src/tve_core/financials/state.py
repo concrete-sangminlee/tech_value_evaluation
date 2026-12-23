@@ -43,6 +43,8 @@ class Section:
     header: Header = field(default_factory=Header)
     fresh: bool = False  # 제목을 읽은 뒤 아직 금액 행이 없다 (두 줄 제목인지 가린다)
     adjacent: bool = False  # 제목을 읽은 뒤 숫자가 적힌 행이 하나도 없다
+    unsure: str = ""  # 값을 읽은 뒤에 나온, 뜻을 모르는 줄. 바로 아래의 표에 경고를 붙인다
+    page: int | None = None  # 마지막으로 계정 행을 읽은 쪽
     inherited: bool = False  # 앞 표에서 이어받은 제목
     prefix: str | None = None  # 제목 없는 열 이름 앞에 붙여 다른 표의 열과 섞이지 않게 한다
     count: int = 0  # 제목 없는 글줄 표의 열 수
@@ -62,6 +64,8 @@ class Section:
     unit_stale: bool = False  # 그 뒤에 새 표의 이름이 나왔다
     not_money: str = ""  # '%'처럼 금액이 아닌 단위
     rates: str = ""  # '성장성 분석'처럼 비율일 수 있는 표의 이름
+    flow: str = ""  # '자산부채의 변동'처럼 잔액이 아니라 변동액을 적은 표의 이름
+    name_dates: tuple[Period, ...] = ()  # 시트 이름에 적힌 해. 표에 해가 없을 때만 쓴다
     unit_text: str = ""  # 지금 단위를 적은 글
     span: Period | None = None  # 표 위에 적힌 '2025년 1월 1일부터 9월 30일까지'
     used: bool = False  # 지금의 표 이름 아래에서 계정 행을 이미 읽었다

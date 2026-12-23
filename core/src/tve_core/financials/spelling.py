@@ -25,12 +25,20 @@ _RUNS = (
     (re.compile(r"(?<![\w.,'])'?(\d{2})(?=[AEFP](?![A-Za-z\d]))"), "20{0}"),
     (re.compile(r"(?<![제\w.,(])(?<!제\s)(\d{1,3})(?=\s*기(?![가-힣]))"), "제{0}"),
 )
-_SHORT_MONTHS = re.compile(r"'?(\d{2})\.(0[1-9]|1[0-2])")
+# '24.12', '25.6': 비율일 수도 있으므로 앞에 제목의 첫머리만 있고 해가 이어질 때 연도와 월로 본다
+_SHORT_MONTH = re.compile(r"'?([1-4]\d)[./](0?[1-9]|1[0-2])(?=월|말|\(|$)")
+_TITLE_LEAD = re.compile(
+    r"(?:계\s*정\s*)?(?:과\s*목|항\s*목|구\s*분|계\s*정(?:\s*명)?|내\s*역)?(?:\s*(?:주\s*석|비\s*고))?"
+    r"|(?:요\s*약|주\s*요)?\s*(?:손\s*익|재\s*무(?:\s*상\s*태)?|실\s*적)(?:\s*현\s*황|\s*계\s*산\s*서|\s*표)?"
+)
 _BARE_PAIR = re.compile(r"\d{2}(?:\s+\d{2})+")
+# 양쪽 맞춤으로 글자가 벌어진 '2 0 2 5 년', '제 1 0 기'
+_SPACED_YEAR = re.compile(r"(?<![\d.,])(2) (0) (\d) (\d)(?=\s*(?:년|$|2 0 \d \d|[.(]))")
+_SPACED_TERM = re.compile(r"(?<=제) (\d) (\d)(?=\s*기)")
 # 표기를 가리지 않고 기간 하나를 적은 것으로 보이는 조각
 _PERIOD_PIECE = re.compile(
     r"(?<![\d.,])(?:19|20)\d{2}(?![\d,])(?:\s*(?:년도?|[./\-]))?(?:\s*\d{1,2}\s*[월./\-])?"
-    r"|'\d{2}(?!\d)|(?<![\d.,])[1-4]\d\s*년|(?:제\s*)?(?<![\d.,])\d{1,3}\s*기(?![가-힣])"
+    r"|'\d{2}(?!\d)|(?<![\d.,'])[1-4]\d\.\s?\d{1,2}\.\s?\d{1,2}(?![\d,])|(?<![\d.,])[1-4]\d\s*년|(?:제\s*)?(?<![\d.,])\d{1,3}\s*기(?![가-힣])"
     r"|(?<!\d)\d{2}[.\s]?[1-4]\s?Q|[1-4]\s?Q\s?'?\d{2}|Q[1-4]\s?'?\d{2}|[12]\s?H\s?'?\d{2}"
     r"|[FC]Y\s*'?\d{2}|(?<![\d.,])\d{2}[AEFP](?![A-Za-z\d])"
     r"|(?<![가-힣])(?:당|전|전전)(?:기|분기|반기|년도?)(?![가-힣])|\b[YNDT](?:\s?-\s?\d)?\s?년?(?=\s|$)",
@@ -51,6 +59,8 @@ def title_texts(cells: Sequence[str]) -> list[str]:
     texts = [normalize(CIRCLED.sub(" ", c).replace("年", "년")) for c in cells]
     texts = [_YEAR_NOTE.sub(r"\1", t) if "(" not in t else t for t in texts]
     texts = [re.sub(r"[‘’`´′](?=\d{2}(?!\d))", "'", t) for t in texts]
+    texts = [re.sub(r"(?<![\w.,'])(\d{2})'(?=\s|$)", r"'\1", t) for t in texts]  # "24' 25'"
+    texts = [_SPACED_TERM.sub(r"\1\2", _SPACED_YEAR.sub(r"\1\2\3\4", t)) for t in texts]
     texts = [_TERM_BESIDE.sub(r"(제\1)", t) for t in texts]
     texts = _plain_lead(texts)
     for pattern, written in _RUNS:
@@ -82,14 +92,22 @@ def _written_out(texts: list[str], pattern: re.Pattern[str], written: str) -> li
 
 
 def _with_months(text: str) -> str:
-    """이름 없이 '25.06 24.12'만 적힌 줄의 해를 네 자리로 적는다."""
+    """'25.06 24.12', '구분 24.12 25.12 증감'에 적힌 해를 네 자리로 적는다."""
     words = text.split()
-    if len(words) < 2 or not all(_SHORT_MONTHS.fullmatch(w) for w in words):
+    at = [n for n, w in enumerate(words) if _SHORT_MONTH.match(w)]
+    if not at or any(re.search(r"\d", w) for n, w in enumerate(words) if n not in at):
         return text
-    years = [int(w.strip("'")[:2]) for w in words]
+    lead = " ".join(words[: at[0]])
+    if lead and not _TITLE_LEAD.fullmatch(lead):
+        return text
+    years = [int(words[n].strip("'")[:2]) for n in at]
+    if len(at) < 2 and not lead:
+        return text
     if not all(15 <= y <= 49 for y in years) or any(abs(a - b) > 1 for a, b in pairwise(years)):
         return text
-    return " ".join(_SHORT_MONTHS.sub(r"20\1.\2", w) for w in words)
+    for n in at:
+        words[n] = _SHORT_MONTH.sub(r"20\1.\2", words[n])
+    return " ".join(words)
 
 
 def period_count(text: str) -> int:

@@ -98,9 +98,11 @@ _CHANGE_RATE = (
     _spaced("증감률", "증감율", "증가율", "증가률", "성장률", "성장율", "신장률")
     + "|"
     + _spaced("변동률", "변동율")
-    + r"|증감비율|CAGR|(?:\d\s*개년\s*)?(?:연\s*)?평균\s*(?:성장률|증가율|증감률)"
+    + r"|증감비율|차이율|CAGR|(?:\d\s*개년\s*)?(?:연\s*)?평균\s*(?:성장률|증가율|증감률)"
 )
-_CHANGE_AMOUNT = _spaced("증감금액", "증감액", "증가액", "변동액", "증감추이", "증감")
+_CHANGE_AMOUNT = _spaced(
+    "증감금액", "증감액", "증가액", "변동액", "증감추이", "증감", "차이", "차액"
+)
 _AVERAGE = r"(?:\d\s*개년\s*)?(?:연\s*)?평균"
 # '증감률(%)'의 '(%)'는 따로 있는 열이 아니다. '증감액 %'는 두 열이다
 _RATE_UNIT = re.compile(
@@ -151,15 +153,20 @@ _TOKENS = re.compile(
     r"|(?P<part_rel>당|전)\s*(?P<part>반기|\d?\s*분기)(?:말)?"
     r"|(?P<rel>직전전|직전|전전|당해|당|전|금|최근)\s*(?:기말?|연도|년도|년)(?P<same>\s*동기)?"
     r"|(?P<now>올해|작년)"
-    r"|(?P<interim>[상하]?반기|[1-4]?\s*분기|[1-4]\s*Q|\d{1,2}\s*개월|누적|누계|\d{1,2}\s*월)"
-    r"|(?P<forecast>(?:추정|예상|계획|전망|예산|목표|잠정)치?|가결산|가마감|미확정|재작성|기초|[EFP](?![A-Za-z]))"
-    r"|(?P<plain>기말|말|현재|실적치?|결산|확정치?|사업연도|회계연도|A(?![A-Za-z])|연간|기준"
+    # 해 없이 적힌 기간: '1~9월', '1.1~9.30', '1~3분기', '~9월'
+    rf"|(?P<spare>(?<![\d.])(?P<s1>{_MONTH})\s*(?:월(?:\s*{_DAY}\s*일)?|[./]\s*{_DAY}\.?)?\s*[~∼〜\-]\s*"
+    rf"(?P<s2>{_MONTH})\s*(?:월(?:\s*{_DAY}\s*일|\s*말)?|[./]\s*{_DAY}\.?)(?:\s*까지)?)"
+    r"|(?P<quarters>1\s*[~∼〜\-]\s*(?P<lastq>[1-4])\s*(?:분기|Q))"
+    r"|(?P<interim>[상하]?반기|[1-4]?\s*분기|[1-4]\s*Q|\d{1,2}\s*개월|누적|누계|YTD|\d{1,2}\s*월)"
+    r"|(?P<forecast>(?:추정|예상|계획|전망|예산|목표|잠정)치?|가결산|가마감|가집계|미확정|재작성|기초|Forecast|Fcst|Target|Budget|F\s?/\s?C"
+    r"|[EFP](?![A-Za-z]))"
+    r"|(?P<plain>기말|말|현재|실적치?|결산|확정치?|사업연도|회계연도|A(?![A-Za-z])|연간|기준|까지"
     r"|(?:감사|검토)(?:\s*받은|\s*받지\s*(?:않|아니)[은음한]?|[전후])?|미(?:감사|검토)"
     r"|K-?(?:IFRS|GAAP)|IFRS|Current|Prior|\*+|주\s*\d{1,2}(?!\d))"
     r"|(?P<basis>연결|별도|개별)"
     r"|(?P<note>(?:비고\s*)?(?:(?:관련|참고)\s*)?주\s*[석기](?:\s*(?:번호|사항|No\.?))?|주(?![가-힣])"
     r"|참조|Notes?(?![A-Za-z]))"
-    rf"|(?P<average>{_AVERAGE})|(?P<share>구성비율?|비율|비중|%)|(?P<remark>비고)"
+    rf"|(?P<average>{_AVERAGE})|(?P<share>구성비율?|비율|비중|%)|(?P<remark>비\s*고)"
     r"|(?P<word>계정\s*과목|과\s*목|구\s*분|계정명?|항\s*목|내\s*역|단\s*위|금\s*액|세\s*부|합\s*계|소\s*계"
     r"|원(?![가-힣])|천원|백만원|억원)"
     r"|(?P<gap>[\s/·:,|~]+)",
@@ -273,6 +280,12 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             put({"relative": _RELATIVE_WORDS[g["rel"]], **({"note": "동기"} if g["same"] else {})})
         elif g["now"]:
             put({"relative": 0 if g["now"] == "올해" else 1})
+        elif g["spare"] or g["quarters"]:
+            months = int(g["lastq"]) * 3 if g["quarters"] else int(g["s2"]) - int(g["s1"]) + 1
+            if months == 12:
+                now.setdefault("month", 12)
+            else:
+                put({"note": f"{months}개월" if months > 0 else compact(g["spare"])})
         elif g["interim"] or g["forecast"]:
             note = compact(g["interim"] or g["forecast"])
             if note == "12개월":
@@ -313,7 +326,9 @@ def scan_header(text: str) -> list[HeaderCell] | None:
 def is_out_of_order(cells: Iterable[HeaderCell]) -> bool:
     """'2024년 추정 2025년'처럼 추정한 해보다 뒤의 해에 표시가 없는가. 어느 열이 추정인지 모른다."""
     periods = [c.period for c in cells if c.period and c.period.year]
-    ahead = [p.year or 0 for p in periods if re.match(r"추정|예상|전망|[EF]$", p.note)]
+    ahead = [
+        p.year or 0 for p in periods if re.match(r"추정|예상|전망|Forecast|Fcst|F/C|[EF]$", p.note)
+    ]
     return any((p.year or 0) > min(ahead) for p in periods if not p.note) if ahead else False
 
 

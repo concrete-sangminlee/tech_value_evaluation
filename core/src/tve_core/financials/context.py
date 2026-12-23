@@ -12,25 +12,42 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from ..documents.models import Block
-from ..evidence.verify import normalize
+from ..evidence.verify import compact, normalize
 from .captions import (
     company_name,
     foreign_word,
+    is_harmless,
     read_caption,
     statement_title,
     without_number,
 )
 from .dating import noted_period
 from .headers import HeaderReader
-from .notes import Note, heading_marks, read_note
-from .periods import has_event_date, one_period, title_texts
+from .notes import Note, cell_mark, heading_marks, is_state_label, read_note
+from .periods import (
+    HeaderCell,
+    Period,
+    has_event_date,
+    looks_like_period,
+    one_period,
+    title_texts,
+)
 from .state import Dropped, Row, Section, Source
+from .titles import noted
 from .units import strip_unit
+from .vocabulary import condition_word, strange_words
 
 _KEPT = 100  # 옮겨 적는 글 한 줄의 길이
 _SPAN_NAME = re.compile(
     r"^[(\[]?\s*(?:기\s?간|회계\s?기간|사업\s?연도|대상\s?기간|기준일?|결산일?|작성\s?기준일?)\s*[:：]?\s*"
 )
+
+
+def _state_doubt(text: str) -> str:
+    return (
+        f"표에 '{normalize(text)[:60]}'이 적혀 있습니다. 추정하거나 한 해의 일부만 더한 값일 수 "
+        "있으니 어느 해의 값인지 확인하세요"
+    )
 
 
 class ContextReader(HeaderReader):
@@ -43,8 +60,13 @@ class ContextReader(HeaderReader):
     _period_sources: list[int]
     _notes_above: list[Note]
     _company: str
+    _known_names: str  # 파일 이름과 첫 회사 이름. 여기에 있는 말은 신청 회사의 이름으로 본다
     _reading: int  # 마지막으로 계정 행을 읽은 표
     _ruled: bool  # 글줄로 이미 읽은 PDF 쪽을 표로 다시 읽는 중
+
+    @property
+    def company(self) -> str:
+        return self._company
 
     def _targets(self, section: Section) -> tuple[Section, ...]:
         return (section,) if section.sheet or section is self._flow else (section, self._flow)
@@ -61,12 +83,14 @@ class ContextReader(HeaderReader):
         source.starred = heading_marks(titles)
         source.years = {p.year for _, p in section.header.periods if p.year}
         source.rates = section.rates
+        if section.unsure and not source.doubts:
+            source.doubts.append(section.unsure)
         self.sources.append(source)
         for note in self._notes_above:
             self._add_note(source, note)
         self._notes_above = []
         for s in self._targets(section):
-            s.source, s.above, s.doubts = len(self.sources) - 1, (), ()
+            s.source, s.above, s.doubts, s.unsure = len(self.sources) - 1, (), (), ""
         self._doubt_plan(section, source)
 
     def _doubt_plan(self, section: Section, source: Source) -> None:
@@ -113,6 +137,46 @@ class ContextReader(HeaderReader):
         """제목도 금액도 아닌 줄을 아래 표의 글로 적어 둔다."""
         for s in self._targets(section):
             s.above = (*s.above, text)[-4:]
+
+    # ----- 표 안에 적힌 표시 ----------------------------------------------------------
+
+    def _read_state_row(self, section: Section, block: Block) -> bool:
+        """'결산구분 | 가결산 | 결산', '개월수 | 9 | 12' 행의 표시를 해에 붙인다."""
+        cells = [normalize(c) for c in block.cells or ()]
+        periods = section.header.periods
+        if len(cells) < 2 or not periods or not section.header.width or section.inherited:
+            return False
+        if not is_state_label(cells[0]):
+            return False
+        found = [(n, p, cell_mark(cells[n], cells[0])) for n, p in periods if n < len(cells)]
+        if not any(mark for _, _, mark in found):
+            return False
+        if section.adjacent:
+            marks = {n: Period(note=mark) for n, _, mark in found}
+            columns = tuple(
+                (n, noted(c, HeaderCell(period=marks[n])) if n in marks else c)
+                for n, c in section.header.cells
+            )
+            section.header = replace(section.header, cells=columns)
+            self._more_heading(section, block.cells or ())
+        elif section.source >= 0:
+            source = self.sources[section.source]
+            source.effects |= {p.year: mark for _, p, mark in found if mark and p.year}
+            source.notes = [*source.notes, normalize(block.text)[:_KEPT]][-4:]
+            if any(mark and not p.year for _, p, mark in found):
+                source.doubts.append(_state_doubt(block.text))
+        return True
+
+    def _watch_remark(self, section: Section, remark: str) -> None:
+        """계정 행의 비고에 적힌 '2025년은 9월 누적', '추정'. 해가 적혀 있으면 그 해에 붙인다."""
+        if not remark or section.source < 0:
+            return
+        note, source = read_note(f"※ {remark}"), self.sources[section.source]
+        if note and note.effects:
+            source.effects |= {y: k for y, k in note.effects if y in source.years}
+        elif len(remark) <= 20 and cell_mark(remark):
+            doubt = _state_doubt(remark)
+            source.doubts = [*source.doubts, *([] if doubt in source.doubts else [doubt])]
 
     # ----- 각주 ------------------------------------------------------------------
 
@@ -196,20 +260,42 @@ class ContextReader(HeaderReader):
                 continue  # 아래에 이어 적은 '제9기 2024년 …'
             s.span = period
 
-    def _watch_company(self, section: Section, text: str) -> None:
+    def _watch_company(self, section: Section, text: str, alone: bool = True) -> None:
         """앞의 표와 다른 회사의 이름이 나오면 아래 값에 경고를 붙인다."""
         name = company_name(text)
-        if not name or foreign_word(text):
+        if foreign_word(text) or condition_word(text):
             return
         doubt = ""
-        if not self._company:
-            self._company = name
+        self._watch_unsure(section, text, alone)
+        if not name:
+            word = strange_words(without_number(strip_unit(text))) if alone else ""
+            if not word or compact(word) in self._known_names or compact(word) in self._company:
+                return
             if self.rows:
+                doubt = f"'{word}'의 뜻을 알 수 없으니 이 회사 전체의 값인지 확인하세요"
+            else:
+                self._known_names += " " + compact(word)  # 첫 표 앞의 이름은 신청 회사로 본다
+        elif not self._company:
+            self._company = name
+            if self.rows and compact(name) not in self._known_names:
                 doubt = "앞 표에는 없던 회사 이름이니 같은 회사의 값인지 확인하세요"
-        elif name not in self._company and self._company not in name:
+        elif compact(name) not in self._known_names and self._company not in name:
             doubt = f"앞에 적힌 '{self._company}'와 다른 회사일 수 있으니 누구의 값인지 확인하세요"
         if doubt:
             self._add_doubt(section, f"'{normalize(text)[:60]}' 아래의 값입니다. {doubt}")
+
+    def _watch_unsure(self, section: Section, text: str, alone: bool) -> None:
+        """'벤치마크 기업'처럼 뜻을 모르는 짧은 줄. 바로 아래에 재무제표가 오면 알린다."""
+        if not alone or is_harmless(text) or looks_like_period(text):
+            return
+        word = strange_words(without_number(strip_unit(text)), above=True)
+        fresh = word and self.rows and compact(word) not in self._known_names + self._company
+        doubt = (
+            f"'{normalize(text)[:60]}' 아래의 값입니다. '{word}'의 뜻을 알 수 없으니 이 회사 "
+            "전체의 값인지 확인하세요"
+        )
+        for s in self._targets(section):
+            s.unsure = doubt if fresh else ""
 
     def _add_doubt(self, section: Section, doubt: str) -> None:
         for s in self._targets(section):

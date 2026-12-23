@@ -17,6 +17,7 @@ from .periods import Period, one_period, scan_header
 from .spelling import period_count, title_texts
 from .titles import is_dated_event, is_event, is_table_name
 from .units import strip_unit
+from .vocabulary import condition_word
 
 _TITLE_WORDS = (
     r"요약|약식|비교|계속|연결|별도|개별|중간|반기|분기|추정|예상|예측|계획|향후|감사(?:받은|전|후)?"
@@ -54,14 +55,19 @@ _JOSA = r"(?=$|[^가-힣]|[의는은와과이가]|에\s)"
 _COMPETITOR = re.compile(
     r"경쟁\s?(?:사(?![항업])|업체|기업|회사|\(주\)|[A-Z](?![A-Za-z]))|동종\s?(?:업계|업종|업체|기업|회사|산업)"
     r"|(?<![가-힣])(?:업종|업계|산업)\s?평균|유사\s?(?:기업|회사|업체)|비교\s?(?:기업|회사|업체)"
-    r"|비교\s?대상(?:\s?(?:기업|회사|업체)|$)"
+    r"|비교\s?대상(?:\s?(?:기업|회사|업체)|$)|유사\s?상장\s?(?:기업|회사|사)|피어\s?(?:그룹|기업)?(?![가-힣])"
+    r"|(?:중소|대|중견|상장)\s?기업\s?평균|(?<![A-Za-z])Peers?(?![A-Za-z])"
     rf"|(?<![가-힣])(?:업계|타사){_JOSA}"
 )
 # 뒤에 '투자주식', '거래'가 오면 신청 회사 자신의 계정이나 거래다
 _RELATED = re.compile(
     r"(?<![가-힣])(?:자회사|종속\s?(?:회사|기업)|관계\s?(?:회사|기업|사)|모회사|지배\s?회사"
-    r"|계열\s?(?:회사|사)|특수\s?관계자|피투자\s?(?:회사|기업))"
-    r"(?=(?:별|의)?\s*(?:$|[:,]|\(주\)|주식회사|요약|재무|손익(?!에)|경영|실적|현황|매출|대차))"
+    r"|계열\s?(?:회사|사)|특수\s?관계자|피투자\s?(?:회사|기업)|피합병\s?(?:회사|법인)|(?:기술\s?)?(?:도입|이전|실시)\s?(?:기업|회사)"
+    r"|(?:해외|현지|합작|합자|종속|미국|중국|일본|베트남|인도|유럽|독일|홍콩|싱가포르|태국|멕시코)\s?법인)"
+    r"(?=(?:별|의|와의|에\s?대한)?\s*(?:$|[:,]|채권\S*채무|거래\s?(?:내역|현황)|\(주\)|주식회사|요약|재무|손익(?!에)|경영|실적|현황|매출|대차))"
+)
+_TRADED = re.compile(
+    r"(?:거래처|고객사|매출처|매입처|협력\s?(?:사|업체)|투자\s?(?:회사|기업|사))(?:의)?\s*(?:요약\s*)?(?:재무|손익|경영)"
 )
 _OWN = re.compile(
     r"(?<![가-힣])(?:당사|자사|본사|당\s?회사)|(?:평가|분석)\s?대상\s?(?:기업|회사)|신청\s?(?:기업|회사)"
@@ -85,6 +91,7 @@ _HARMLESS = re.compile(
     r"^[\W\d]*$|페이지|page|^\W*\d+\s*/\s*\d+\W*$|별첨|재무제표의\s*일부|주석\s*(?:은|참조)|참조$|계속"
     r"|대표\s?이사|대표자|회계법인|공인회계사|세무사|감사인|감사보고서|(?:작성|출력|인쇄|승인|보고)\s?일|감사\s?전(?![가-힣])"
     r"|K-?(?:IFRS|GAAP)|IFRS|회계\s?기준|(?:감사|검토)(?:받[은지]|\s?의견)|적정|재작성|이하\s?여백"
+    r"|보고서$|^(?:\(주\)|주식회사|유한회사)\s*\S+$|^\S+\s*(?:\(주\)|주식회사|유한회사)$"
     r"|주주총회|이사회|\d\s?명(?:\s|$)|(?:흑자|적자)\s?(?:전환|지속|축소|확대)|신규|없음$|신용\s?등급|단위",
     re.IGNORECASE,
 )
@@ -104,8 +111,15 @@ _RATES = re.compile(
 _MAYBE_RATES = re.compile(
     r"(?:성장성|수익성|안정성|활동성|성장|증감|대비)(?:지표|분석|표|추이|현황)*$"
 )
+# 잔액이 아니라 해마다의 변동액을 적은 표의 이름
+_FLOW = re.compile(
+    r"(?:자산|부채|자본|채권|채무|재고|항목|계정|잔액)\S*\s*(?:의\s*)?(?:순\s*)?(?:증감|변동|변화|증가|감소)(?!\s*[률율])"
+    r"|현금(?:의|흐름의)?\s*(?:유출|유입|조정)|활동으로\s*인한|활동\s?현금흐름"
+)
 _YEARLY_LEAD = re.compile(r"(?:사업|회계)?(?:연도|년도)\s|(?:계정)?과목\s|구분\s|항목\s")
-_PER_HEAD = re.compile(r"(?:1\s?인|직원|종업원|인|주|평|건|대)당(?![가-힣])|생산성")
+_PER_HEAD = re.compile(
+    r"(?:1\s?인|직원|종업원|인|주|평|건|대)당(?![가-힣])|생산성|회전\s?(?:기간|일수?|율|률)|(?<![가-힣])일수"
+)
 # 금액이 없는 계정이나 묶음의 이름은 이런 말로 끝난다: '유형 자산', '영업외 수익'
 _ACCOUNT_END = re.compile(
     r"(?:자산|부채|자본|잉여금|수익|비용|원가|손익|이익|손실|소득|활동|현금흐름|관리비|매출|채권|채무"
@@ -162,6 +176,7 @@ class Caption:
     rates: str = ""  # 금액이 아닌 값의 표이면 그 단위: '%', '1인당', 아니면 SURE_RATES, MAYBE_RATES
     unknown: bool = False  # 뜻을 모르는 줄. 아래 값이 앞 표에 이어지는 값인지 알 수 없다
     doubt: str = ""  # 아래 값에 붙일 경고
+    flow: str = ""  # 잔액이 아니라 변동액을 적은 표의 이름
 
 
 SURE_RATES, MAYBE_RATES = "비율", "비율이나 증감"  # 표의 이름으로만 짐작한 비율
@@ -179,7 +194,7 @@ def _spaced(text: str) -> str:
 def foreign_word(text: str) -> str:
     """'경쟁사', '업계 평균', '자회사'처럼 다른 회사를 가리키는 말. 없으면 빈 글."""
     s = _spaced(text)
-    found = _COMPETITOR.search(s) or _RELATED.search(s)
+    found = _COMPETITOR.search(s) or _RELATED.search(s) or _TRADED.search(s)
     return compact(found[0]) if found else ""
 
 
@@ -199,6 +214,39 @@ def marks_of(text: str) -> Marks:
         plan=bool(_PLAN.search(s)) and not _ACTUAL.search(s),
         year=max(years) if partial and years else None,
     )
+
+
+_NAME_YEAR = re.compile(
+    r"(?<![\d.])(?:(20\d{2})(?!\d)|'?([1-4]\d)(?=\s*년|\s*\.\s*\d{1,2}\s*월|\.[1-4]Q))"
+)
+_NAME_MONTH = re.compile(
+    r"(?<!\d)(?:20\d{2}|'?[1-4]\d)\s*(?:년도?|[.\-])\s*(?:0?1\s*월?\s*[~∼\-]\s*)?(0?[1-9]|1[0-2])"
+    r"(?!\d|\.\d)\s*(?:월\s*말?)?|(?<!\d)20\d{2}(0[1-9]|1[0-2])(?!\d)"
+)
+_MADE = re.compile(r"제출|작성|수정|출력|최종|송부|인쇄|업데이트|ver|v\d", re.IGNORECASE)
+
+
+def name_year(name: str) -> int | None:
+    """'손익계산서_2025', '손익(24년)'처럼 파일이나 시트 이름에 하나만 적힌 해."""
+    s = normalize(name.replace("_", " "))
+    if _MADE.search(s):
+        return None
+    years = {int(m[1] or f"20{m[2]}") for m in _NAME_YEAR.finditer(s)}
+    return years.pop() if len(years) == 1 else None
+
+
+def marks_in_name(name: str) -> Marks:
+    """시트나 파일 이름에 적힌 표시. '2025년 9월말', '손익계산서(2025.1~9)'의 달도 읽는다."""
+    s = normalize(name.replace("_", " "))
+    marks, month = marks_of(s), _NAME_MONTH.search(s)
+    if marks.partial or month is None or _MADE.search(s):
+        return marks
+    number = int(month[1] or month[2])
+    year = _NAME_YEAR.search(s) or re.search(r"(20\d{2})()", month[0])
+    if number == 12 or year is None:
+        return marks
+    written = int(year[1] or f"20{year[2]}")
+    return replace(marks, partial=f"{number}월", year=written)
 
 
 def without_number(text: str) -> str:
@@ -285,7 +333,16 @@ def read_caption(text: str) -> Caption:
         rates = ""  # '연도 매출액 증가율(%) 영업이익'은 해마다 한 행인 표의 제목이다
     if rates and not is_harmless(bare) and not match_account(bare):
         found = replace(found, rates=rates, title=True, columns=0)
+    if flow := flow_name(bare):
+        named = found.title or not is_harmless(bare)
+        found = replace(found, flow=flow, title=named, columns=0)
     return replace(found, doubt=_doubt(bare, marks))
+
+
+def flow_name(text: str) -> str:
+    """'영업활동으로 인한 자산부채의 변동', '현금흐름표'처럼 변동액을 적은 표의 이름."""
+    s = normalize(text)
+    return s[:40] if _FLOW.search(s) or _FLOW.search(compact(s)) else ""
 
 
 def _doubt(bare: str, marks: Marks) -> str:
@@ -297,6 +354,8 @@ def _doubt(bare: str, marks: Marks) -> str:
         return written + "글자로 가린 회사 이름이 있으니 누구의 값인지 확인하세요"
     if _PART.search(bare) and not is_dated_event(bare):
         return written + "회사 전체가 아니라 일부의 값일 수 있으니 확인하세요"
+    if word := condition_word(bare):
+        return written + f"'{word}'의 조건을 붙인 값이면 결산값이 아니니 확인하세요"
     if _PROVISIONAL.search(bare):
         return written + "확정하지 않은 결산값일 수 있으니 확인하세요"
     if _SENTENCE.search(bare) and not _ANNOUNCE.search(bare):
@@ -330,6 +389,8 @@ def _named(bare: str, marks: Marks) -> Caption:
         return Caption(columns=len(words))  # '계획 실적', '당사 경쟁사'
     if _TABLE_NAME.search(s) and not match_account(bare) and one_period(bare) is None:
         return Caption(marks, title=True)
+    if marks.foreign and re.search(r"채권|채무|거래", s) and match_account(bare) is None:
+        return Caption(marks, title=True)  # '특수관계자 채권채무'
     if is_harmless(bare):
         named = marks != Marks() and is_table_name(bare) and not match_account(bare)
         return Caption(marks, title=named) if named else Caption()

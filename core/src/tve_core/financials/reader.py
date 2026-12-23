@@ -16,23 +16,28 @@ from tve_engine.models import CurrencyUnit
 from ..documents.models import Block
 from ..evidence.verify import compact, normalize
 from .accounts import (
+    ACCOUNT_LABELS,
     LOSS_LABELS,
     label_part,
     match_account,
     normalize_label,
     odd_account,
     parse_number,
+    part_of,
 )
 from .captions import (
     COMPANY_CELL,
     MAYBE_RATES,
     SURE_RATES,
     Marks,
+    company_name,
     dated_title,
     foreign_word,
     is_harmless,
     is_known_group,
+    marks_in_name,
     marks_of,
+    name_year,
     read_caption,
     statement_title,
     without_number,
@@ -65,7 +70,15 @@ from .lines import (
     unread_pieces,
 )
 from .notes import Note
-from .periods import Period, has_event_date, one_period, scan_header, title_texts
+from .periods import (
+    Period,
+    has_event_date,
+    is_lead_word,
+    one_period,
+    scan_header,
+    title_texts,
+)
+from .signs import by_count, fit_signs
 from .state import Dropped, Row, Section, Source
 from .titles import EVENT_LABEL, headed, is_event
 from .units import UnitMark, find_unit, find_units, split_unit_word, strip_unit
@@ -81,11 +94,47 @@ _CUT_CELL = re.compile(r"\W*\d[\d,. ]*(?:,\s*\d{3}|\d{3},|\.\d{3}\.\d{3})\W*(?:[
 _DOTTED = re.compile(r"\W?[1-9]\d{0,2}\.\d{3}\W?")  # 쉼표 대신 점을 찍은 '900.000'
 # 음수가 될 수 있는 계정
 _SIGNED = {"gross_profit", "operating_income", "net_income", "total_equity"}
+_BALANCES = {
+    "total_assets",
+    "total_liabilities",
+    "current_assets",
+    "current_liabilities",
+    "receivables",
+    "inventories",
+    "payables",
+}
+_NEGATIVE_DOUBT = (
+    "음수로 적혀 있습니다. 잔액이나 한 해의 금액이 아니라 변동액이나 차감액이면 쓸 수 없으니 "
+    "확인하세요"
+)
 _NOTE_DOUBT = (
     "작은 숫자가 주석 번호이고 한 해의 금액이 빈 행일 수 있습니다. 금액과 기간을 원문과 비교하세요"
 )
 _COST_DOUBT = "비용을 빼는 금액의 표시(괄호나 △)로 적은 것으로 보고 양수로 읽었습니다. 확인하세요"
 _MIXED_COST_DOUBT = "비용에 음수와 양수가 섞여 있습니다. 부호와 금액을 원문과 비교하세요"
+
+
+def _running_lines(blocks: Sequence[Block]) -> dict[str, int]:
+    """여러 쪽의 맨 위나 맨 아래에 되풀이되는 줄과 처음 나온 쪽. 값의 뜻을 바꾸는 줄은 뺀다."""
+    pages: dict[int, list[str]] = {}
+    for b in blocks:
+        if b.anchor.page is not None and b.cells is None:
+            pages.setdefault(b.anchor.page, []).append(b.text)
+    seen: dict[str, list[int]] = {}
+    for page, lines in pages.items():
+        for text in dict.fromkeys([*lines[:2], *lines[-2:]]):
+            seen.setdefault(compact(text), []).append(page)
+    out: dict[str, int] = {}
+    for texts in pages.values():
+        for text in texts:
+            key = compact(text)
+            if len(seen.get(key, [])) < 2 or re.search(r"\d", key) or statement_title(text):
+                continue
+            found = read_caption(text)
+            named = found.marks != Marks() or found.title or found.doubt or found.rates
+            if not (named or is_lead_word(text) or find_unit(text)):
+                out[key] = min(seen[key])
+    return out
 
 
 class StatementReader(ContextReader):
@@ -99,13 +148,15 @@ class StatementReader(ContextReader):
         self.dropped: list[Dropped] = []
         self.units: list[CurrencyUnit] = []
         self.warnings: list[str] = []
-        named = marks_of(name.rpartition(".")[0].replace("_", " "))
+        named = marks_in_name(name.rpartition(".")[0])
         # 파일 이름의 '계획', '전망'은 문서의 이름일 뿐일 수 있어 '추정'만 믿는다
         self._file = replace(named, forecast="추정" in name, plan=False)
         self.sources: list[Source] = []
         self._period_sources: list[int] = []
         self._notes_above: list[Note] = []
-        self._company = ""
+        self._company = company_name(name.rpartition(".")[0].replace("_", " "))
+        self._known_names = compact(name)
+        self._running = _running_lines(self.blocks)
         self._reading = -1
         self._ruled = False
         self._flow = Section(sheet_marks=self._file)
@@ -127,6 +178,7 @@ class StatementReader(ContextReader):
             else:
                 self._page(list(group))
         self._drop_shares()
+        self._doubt_scale()
         self._settle_years()
         self._apply_notes()
         self._report_sources()
@@ -193,11 +245,15 @@ class StatementReader(ContextReader):
         block = self.blocks[i]
         section = self._enter(block)
         text = normalize(block.text)
+        if block.cells is None and self._is_running(block, text):
+            return
         filled = [c for c in block.cells or () if c.strip()]
         row_unit = self._read_unit(section, i, text)
         if self._read_note(section, block, text):
             return
         alone = len(filled) < 2
+        if alone and not strip_unit(text).strip("()[] "):
+            self._new_unit_line(section, block, text)
         found = dated_title(title_texts([text])[0]) if alone else None
         if found is None and filled and statement_title(text) is not None:
             found = statement_title(text) or "", None
@@ -207,8 +263,15 @@ class StatementReader(ContextReader):
             return
         if alone:
             self._watch_span(section, text)
+        if not alone and self._read_state_row(section, block):
+            return
         second = section.adjacent and section.source >= 0
-        if self._read_header(section, i):
+        # 금액을 읽은 표 뒤에 글이 있고 제목 줄이 다시 나오면 다른 표다. 앞 표의 단위를 잇지 않는다
+        stale, again = section.unit_stale, section.unit_used and section.used and section.above
+        section.unit_stale = stale or (bool(again) and not self._ruled)
+        header = self._read_header(section, i)
+        section.unit_stale &= stale
+        if header:
             titles = list(block.cells or (text,))
             if second:
                 self._more_heading(section, titles)
@@ -218,6 +281,19 @@ class StatementReader(ContextReader):
             self._pass_line(section, text)
         else:
             self._read_amounts(row_unit or section, section, block)
+
+    def _is_running(self, block: Block, text: str) -> bool:
+        """쪽마다 되풀이되는 머리글과 바닥글. 처음 나온 것만 읽는다."""
+        key = compact(text)
+        first = self._running.get(key)
+        return first is not None and block.anchor.page != first
+
+    def _new_unit_line(self, section: Section, block: Block, text: str) -> None:
+        """금액 행 뒤에 단위만 적힌 줄이 또 나오면 새 표다. 제목 없이 금액이 오면 알린다."""
+        for s in self._targets(section):
+            moved = block.anchor.page is not None and block.anchor.page != s.page
+            if s.used and s.header.known and not (s.pending or moved):
+                s.pending = text
 
     def _enter(self, block: Block) -> Section:
         key = section_key(block)
@@ -230,9 +306,13 @@ class StatementReader(ContextReader):
                     sheet=True, csv=True, split_amounts=split, sheet_marks=self._file
                 )
             elif key.startswith("sheet:"):
-                marks = marks_of(key[6:]).over(self._file)
+                marks = marks_in_name(key[6:]).over(self._file)
+                year = name_year(key[6:])
                 self._tables[key] = Section(
-                    where=f"'{key[6:]}' 시트", sheet=True, sheet_marks=marks
+                    where=f"'{key[6:]}' 시트",
+                    sheet=True,
+                    sheet_marks=marks,
+                    name_dates=(Period(year=year, relative=0),) if year else (),
                 )
                 self._add_doubt(self._tables[key], read_caption(key[6:]).doubt)
             else:
@@ -264,6 +344,7 @@ class StatementReader(ContextReader):
             if mark is None:
                 s.unit, s.unit_blocked, s.not_money = None, False, ""
             s.dates = (period,) if period else ()
+            s.flow = title if title == "현금흐름표" else ""
             again = title in before
             s.title, s.titled = marks_of(strip_unit(text)), True
             if s.used and not again:
@@ -281,9 +362,12 @@ class StatementReader(ContextReader):
         """
         cells = [c for c in self.blocks[i].cells or () if c.strip()]
         if len(cells) > 1:
-            self._watch_company(section, text)
+            self._watch_company(section, text, alone=False)
             return self._text_row(section, i, text, cells)
-        if split_line(without_number(text))[1]:
+        if tokens := split_line(without_number(text))[1]:
+            # '시나리오 1 (낙관)', '표 3 경쟁사 재무현황 2'의 숫자는 금액이 아니다
+            if all(re.fullmatch(r"\d{1,2}", t) for t in tokens) and not match_account(text):
+                self._add_doubt(section, read_caption(text).doubt)
             return False
         found = read_caption(text)
         named = found.title or bool(found.marks.basis)
@@ -291,6 +375,8 @@ class StatementReader(ContextReader):
             if named:
                 basis = found.marks.basis or s.caption.basis
                 s.caption, s.title = replace(found.marks, basis=basis), Marks()
+            if found.title or found.flow:
+                s.flow = found.flow
             if found.title:
                 s.unit_stale, s.doubts, s.rates = s.unit_used, (), found.rates
                 s.span, s.used = None if s.used else s.span, False
@@ -304,7 +390,7 @@ class StatementReader(ContextReader):
             if found.rates not in ("", SURE_RATES, MAYBE_RATES):
                 s.not_money, s.unit, s.unit_blocked = found.rates, None, True
                 s.unit_stale = False
-        self._watch_company(section, text)
+        self._watch_company(section, text, alone=not found.doubt)
         self._add_doubt(section, found.doubt)
         return True
 
@@ -333,6 +419,24 @@ class StatementReader(ContextReader):
     def _expect_header(section: Section, text: str, columns: int) -> None:
         section.pending, section.pending_columns = text, columns
 
+    def _doubt_scale(self) -> None:
+        """다른 표의 금액보다 훨씬 작은 수만 있는 표: 회전일수나 비율일 수 있다."""
+        largest: dict[int, float] = {}
+        count: dict[int, int] = {}
+        for r in self.rows:
+            if r.source >= 0 and r.value:
+                won = abs(r.value) * (r.unit.won_multiplier if r.unit else 1)
+                largest[r.source] = max(largest.get(r.source, 0), won)
+                count[r.source] = count.get(r.source, 0) + 1
+        top = max(largest.values(), default=0)
+        for n, won in largest.items():
+            small = [r for r in self.rows if r.source == n]
+            if count[n] > 1 and won * 5000 < top and all(abs(r.value) < 1000 for r in small):
+                self.sources[n].doubts.append(
+                    f"'{small[0].block.text[:40]}'이 있는 표의 숫자가 다른 표의 금액보다 매우 "
+                    "작습니다. 금액이 아니라 일수나 비율이면 쓸 수 없으니 단위를 확인하세요"
+                )
+
     def _drop_shares(self) -> None:
         """비율만 적힌 표의 값을 버린다: 매출액이 모두 100이거나 비율 표에 작은 수만 있다."""
         tables: dict[int, list[Row]] = {}
@@ -357,7 +461,8 @@ class StatementReader(ContextReader):
     def _read_unit(self, section: Section, i: int, text: str) -> Section | None:
         """단위 표시를 적용한다. 금액 행에 적힌 단위는 그 행에만 쓰도록 따로 돌려준다."""
         block = self.blocks[i]
-        mark = find_unit(text) or self._unit_cells(block)
+        first = (block.cells or ("",))[0]
+        mark = find_unit(text) or self._unit_cells(block) or find_unit(first)
         if mark is None:
             return None
         rest = block.cells if block.cells is not None else text[mark.end :].split()
@@ -469,13 +574,16 @@ class StatementReader(ContextReader):
         section.adjacent = False
         section.unit_used = True
         if account is None and odd is None:
+            if (part := part_of(label)) and section.header.known:
+                reason = f"'{part[1]}'만으로는 {ACCOUNT_LABELS[part[0]]}의 전부인지 알 수 없어"
+                self.dropped.append(Dropped(part[0], None, block.text, reason, quiet=True))
             if label:
                 self.unmatched.append(block.text)
                 if cells is None and section.header.known and tokens:
                     self._watch_unmatched(section.header, tokens, block)
             return
         section.fresh = False
-        self._enter_table(section)
+        self._enter_table(section, block.anchor.page)
         numbers = frozenset(abs(n) for t in tokens if (n := parse_number(t)))
         if account is None:
             account, rest = odd or ("", "")
@@ -483,7 +591,7 @@ class StatementReader(ContextReader):
             self.dropped.append(Dropped(account, None, block.text, reason, numbers))
             return
         broken = broken or [t for t in tokens if _DOTTED.fullmatch(t)]
-        if reason := self._not_whole(unit, section, label):
+        if reason := self._not_whole(unit, section, label, account):
             self.dropped.append(Dropped(account, None, block.text, reason, numbers, quiet=True))
             return
         if group:
@@ -512,10 +620,7 @@ class StatementReader(ContextReader):
             return
         # '매출액 5, 6 1,200 900'
         listed = listed or (cells is None and re.search(r"\d,?$", label) is not None)
-        if cells is None and titles != section.header.cells and titles:
-            fit = by_order(Header(cells=titles), tokens, listed)
-        else:
-            fit = self._assign(section, cells, tokens, listed)
+        fit, tokens = self._fit(section, titles, cells, tokens, listed, account)
         if isinstance(fit, str):
             self.dropped.append(Dropped(account, None, block.text, fit, numbers))
             return
@@ -523,6 +628,47 @@ class StatementReader(ContextReader):
             self._report_dash(section.header, fit, tokens, block)
             self._watch_notes(section.header, fit, tokens, block)
         self._keep_values(unit, section, block, account, label, fit, numbers)
+        self._watch_remark(section, self._remark(cells, block))
+
+    def _fit(
+        self,
+        section: Section,
+        titles: Cells,
+        cells: list[str] | None,
+        tokens: list[str],
+        listed: bool,
+        account: str,
+    ) -> tuple[Fit | str, list[str]]:
+        """행의 숫자를 기간에 맞춘 결과와 그때의 토큰."""
+        if cells is not None:
+            return self._assign(section, cells, tokens, listed), tokens
+        if not section.header.known:
+            tokens = list(by_count(tokens, section.count))
+            return self._assign(section, cells, tokens, listed), tokens
+
+        def fit(tried: Sequence[str]) -> Fit | str:
+            if titles and titles != section.header.cells:
+                return by_order(Header(cells=titles), tried, listed)
+            return self._assign(section, None, list(tried), listed)
+
+        if account not in _SIGNED | _COSTS:
+            return fit(tokens), tokens
+        columns = [c for _, c in titles]
+        notes = sum(1 for c in columns if c.kind == "note")
+        remarks = sum(1 for c in columns if c.holds == "text" or c.kind == "word")
+        count = len(columns) - notes - remarks
+        widths = {count, count + notes, count + notes + remarks}
+        found, used = fit_signs(tokens, fit, widths, signed=account in _SIGNED)
+        return found, list(used)
+
+    @staticmethod
+    def _remark(cells: list[str] | None, block: Block) -> str:
+        """금액 뒤에 글로 적힌 비고."""
+        if cells is None:
+            m = re.search(r"(?<=[\d)%\-])\s+((?:\d{4}\s*년|[가-힣(]).*)$", normalize(block.text))
+            return m[1] if m else ""
+        last = max((n for n, c in enumerate(cells) if parse_number(c) is not None), default=0)
+        return " ".join(c for c in cells[last + 1 :] if c)
 
     def _keep_values(
         self,
@@ -545,6 +691,8 @@ class StatementReader(ContextReader):
         named = all(not p.column for p, _ in fit.amounts)
         if account in _COSTS and False in signs and named:
             doubt = doubt or (_MIXED_COST_DOUBT if True in signs else _COST_DOUBT)
+        if False in signs and named and account in _BALANCES | {"revenue"}:
+            doubt = doubt or _NEGATIVE_DOUBT
         for written, number in fit.amounts:
             period = self._dated_period(section, written)
             if number is None:
@@ -568,11 +716,13 @@ class StatementReader(ContextReader):
         if section.pending_columns == len(tokens) and len(tokens) != years + 1:
             self._forget_header(section, section.pending)
 
-    def _enter_table(self, section: Section) -> None:
+    def _enter_table(self, section: Section, page: int | None) -> None:
         """계정 행을 만났다. 그 위에 뜻을 모르는 줄이 있었으면 알리고 표의 글을 적어 둔다."""
         if section.forgotten and not section.header.known:
             text = section.forgotten[:40]
-            self._open_source(section, [section.forgotten])
+            opened = section.source >= 0 and self.sources[section.source].heading
+            if not opened or compact(opened)[:20] != compact(section.forgotten)[:20]:
+                self._open_source(section, [section.forgotten])
             why = "앞 표의 기간을 쓰지 않았습니다" if section.lost else "기간을 붙이지 않았습니다"
             self.warnings.append(
                 f"'{text}' 행부터는 어느 기간의 값인지 알 수 없어 {why}. "
@@ -589,6 +739,8 @@ class StatementReader(ContextReader):
         if carried or (section.doubts and section.source >= 0):
             self._carry_on(section, carried)
         self._use_source(section)
+        for s in self._targets(section):
+            s.page = page
 
     def _drop_parts(self, parts: list[str]) -> None:
         both = "', '".join(split_line(part)[0] for part in parts)
@@ -661,12 +813,14 @@ class StatementReader(ContextReader):
         return cells
 
     @staticmethod
-    def _not_whole(unit: Section, section: Section, label: str) -> str:
+    def _not_whole(unit: Section, section: Section, label: str, account: str) -> str:
         """회사 전체의 금액이 아닌 행이면 그 까닭."""
         if unit.not_money:
             return f"금액이 아니라 '{unit.not_money}' 단위로 적혀 있어"
         if foreign := section.foreign or section.marks.foreign:
             return f"'{foreign}' 표시 아래에 있어 회사 자신의 값인지 알 수 없어"
+        if section.flow and account in _BALANCES:
+            return f"잔액이 아니라 변동액을 적은 '{section.flow}' 아래에 있어"
         if part := label_part(label):
             return f"이름에 붙은 '({part})'이 계정의 일부이거나 다른 뜻일 수 있어"
         return ""

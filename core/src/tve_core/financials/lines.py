@@ -25,6 +25,7 @@ _NOTE_WORD = re.compile(
 _CUT_AMOUNT = re.compile(r"\d{1,3},\d{3}|\d{3},$|^,\d|\d(?:원|천원|백만원|억원?)$|[₩￦\\]\d")
 LAST_NOTES = re.compile(r"(?<=\s)\d{1,2}(?:\s?,\s?\d{1,2})+$")
 _BULLET_NUMBER = re.compile(r"^(?:\(\d{1,2}\)|\d{1,2}\))\s*(?=[가-힣A-Z])")
+_DASHED_NAME = re.compile(r"^\s*[\-·•◦○●□■▶]\s*(?=[가-힣\[(])")  # '- 매출액 1,500,000'
 # 숫자 사이에 와도 다른 계정의 이름이 아닌 말
 _REMARK_WORD = re.compile(
     r"(?:흑자|적자)?(?:전환|지속|축소|확대)|신규|해당|없음|해당없음|순증|순감|증가|감소|변동|이상|미만"
@@ -59,7 +60,7 @@ def row_label(cells: Iterable[str]) -> str:
 
 def plain_line(text: str) -> str:
     """글줄 앞의 '①', '1)', '(1)'을 뗀 글. 그대로 두면 첫 금액으로 읽힌다."""
-    line = _BULLET_NUMBER.sub("", normalize(CIRCLED.sub(" ", text)))
+    line = _BULLET_NUMBER.sub("", _DASHED_NAME.sub("", normalize(CIRCLED.sub(" ", text))))
     return _CODE_FIRST.sub("", line)
 
 

@@ -13,6 +13,7 @@ from .accounts import ENUM_PREFIX, match_account, parse_number
 from .captions import Marks, foreign_word, marks_of, statement_title
 from .columns import SMALL, Cells, Header, amount_tokens
 from .lines import as_period, row_label, section_key, split_line
+from .notes import cell_mark, is_state_label
 from .periods import (
     HeaderCell,
     Period,
@@ -57,6 +58,8 @@ _BARE_YEAR = re.compile(r"'?\d{2}\s*년|\d{4}|\d{8}")
 _CODE = re.compile(r"코드|번호|No", re.IGNORECASE)
 # 표 전체의 기간을 적는 칸의 이름. '설립연도'는 아니다
 _FISCAL = re.compile(r"(?:사업|회계|결산|대상)?(?:연도|년도|기간)|기준(?:일|기간|연도)")
+_PLAIN_WORD = re.compile(r"[\W\d]*|\(?(?:실적치?|결산|확정|감사|연간|12개월|금액|단위.*)\)?")
+_END_DAY = re.compile(r"\(?\s*(\d{1,2})[./](?:2[89]|3[01]?)\s*\)?")  # '9.30'. 엑셀은 '9.3'
 _SENTENCE_END = re.compile(r"[가-힣](?:다|음|임|함|됨|며|고|요)[.。]?$")
 _SIGNED_YEAR = re.compile(r"[△▲▽∆]\s?(?:19|20)\d{2}(?![\d년])")
 _SPAN_WORD = re.compile(r"현재|까지|부터|[~∼〜]|기준|회계|사업연도|말")
@@ -71,6 +74,13 @@ def _beside(column: HeaderCell, above: HeaderCell) -> HeaderCell:
     old, new = above.period, column.period
     other = old and new and old.year and new.year and old.year != new.year
     return column if other else noted(column, above)
+
+
+def _is_plain(words: dict[int, str]) -> bool:
+    """'금액 | 비율', '주석 | (감사)'처럼 값의 뜻을 바꾸지 않는 말만 있는가."""
+    return all(
+        scan_header(w) is not None or _PLAIN_WORD.fullmatch(compact(w)) for w in words.values()
+    )
 
 
 class HeaderReader:
@@ -114,7 +124,9 @@ class HeaderReader:
 
         그 아래에 계정 행이 없으면 잃는 값도 없으므로, 알리는 일은 계정 행을 만났을 때 한다.
         """
-        if section.header.known or section.lost or period_count(text) or looks_like_period(text):
+        leads = bool(lead_word(text)) and re.search(r"\d", text) is not None
+        known = section.header.known or section.lost or leads
+        if known or period_count(text) or looks_like_period(text):
             section.forgotten = text
         lost = tuple(section.header.periods) or section.lost
         self._set_header(section, Header())
@@ -359,7 +371,7 @@ class HeaderReader:
         """
         if section.adjacent and section.header.known and not section.titled:
             return False
-        years = {d.year: d for d in section.dates}
+        years = {d.year: d for d in section.dates or section.name_dates}
         amounts = [n for n, c in columns if c.kind == "word" and c.holds == ""]
         if len(years) != 1 or len(amounts) != 1:
             if section.header.known:
@@ -387,12 +399,9 @@ class HeaderReader:
         if scanned and is_out_of_order(scanned):
             self._forget_header(section, text)
             return True
-        if scanned is None and lead:
-            several = period_count(text[len(lead_word(text)) :]) > 1
-            if looks_like_period(text) or several or not amount_tokens(text.split()):
-                self._forget_header(section, text)
-                return True
-            return False
+        if scanned is None and lead and compact(lead_word(text)) != "주석":  # '주석 3 참조'
+            self._forget_header(section, text)  # '과목'으로 시작하는 줄은 모르는 말이어도 제목이다
+            return True
         if scanned is None and _SIGNED_YEAR.search(text):
             return False  # '기타포괄손익 △2030 △1998'은 금액이다
         if scanned is None:
@@ -574,7 +583,7 @@ class HeaderReader:
         section.header = replace(section.header, cells=tuple(enumerate(columns)))
 
     def _cell_header(self, section: Section, i: int, raw: tuple[str, ...]) -> bool:
-        titles = title_texts(raw)
+        titles = title_texts(self._end_days(section, raw))
         cells = [strip_unit(c) for c in titles]
         filled = [n for n, c in enumerate(cells) if c]
         text = " ".join(c for c in cells if c)
@@ -620,6 +629,8 @@ class HeaderReader:
         if not periods:
             if len(filled) > 1 and lead:
                 return self._sub_header(section, cells)
+            if len(filled) == 1 and filled[0] and not looks_like_period(text):
+                return self._marks_below(section, cells)
             if len(filled) > 1 and self._unread_periods(text) and not amount_tokens(raw[1:]):
                 self._forget_header(section, text)
                 return True
@@ -695,6 +706,18 @@ class HeaderReader:
             )
         return True
 
+    @staticmethod
+    def _end_days(section: Section, raw: tuple[str, ...]) -> tuple[str, ...]:
+        """해가 적힌 제목 바로 아래의 '12.31 | 9.30'은 숫자가 아니라 결산일이다."""
+        filled = [c for c in raw[1:] if c.strip()]
+        days = [_END_DAY.fullmatch(c.strip()) for c in filled]
+        if not (section.adjacent and section.header.width and filled and all(days)):
+            return raw
+        return tuple(
+            f"{m[1]}월말" if (m := days[filled.index(c)] if c in filled else None) else c
+            for c in raw
+        )
+
     def _under_groups(self, i: int, found: list[tuple[int, HeaderCell]]) -> Cells:
         """'실적 | 추정', '연결 | 별도'처럼 연도 위에 병합된 제목을 그 아래의 모든 열에 적용한다."""
         above = self.blocks[i - 1] if i else None
@@ -710,6 +733,8 @@ class HeaderReader:
         for n, c in found:
             word = next((w for w in reversed(cells[1 : n + 1]) if w), "")
             known = scan_header(word) is not None
+            if c.period and (mark := cell_mark(word)) and not known:
+                c = noted(c, HeaderCell(period=Period(note=mark)))
             if c.period and word and (known or repeated):
                 (c,) = marked_columns([word], c.period)
             out.append((n, c))
@@ -783,7 +808,8 @@ class HeaderReader:
             return None
         if not section.fresh:
             return False if closing else None
-        if label and not (is_lead_word(label) or closing or SPAN_LABEL.search(compact(label))):
+        named = closing or SPAN_LABEL.search(compact(label)) or is_state_label(label)
+        if label and not (is_lead_word(label) or named):
             return False  # '보증 | 3개월 | 6개월'
         columns = dict(header.cells)
         for period, span in header.spans():
@@ -838,9 +864,10 @@ class HeaderReader:
         kinds = {n: s[0] for n, s in scans.items() if s and len(s) == 1}
         solved = len(kinds) == len(scans)
         if not solved and not cells[0] and not any(looks_like_period(c) for c in cells):
-            return False  # 라벨 없이 글만 있는 행
+            return self._marks_below(section, cells)  # 라벨 없이 글만 있는 행
         text = " ".join(c for c in cells if c)
-        if solved and (section.header.known or section.dates) and not section.inherited:
+        dated = section.header.known or section.dates or section.name_dates
+        if solved and dated and not section.inherited:
             named = [(n, c) for n, c in kinds.items() if n and c.holds != "label"]
             if is_lead_word(cells[0]) and self._one_year_header(section, named, len(cells), text):
                 return True
@@ -851,6 +878,35 @@ class HeaderReader:
         self._forget_header(section, text)
         self._set_header(section, Header(cells=columns, width=len(cells)))
         return True
+
+    def _marks_below(self, section: Section, cells: list[str]) -> bool:
+        """제목 아래 '회사제시 | 추정치 기준'에서 아는 표시는 열에 붙이고 모르는 말은 알린다."""
+        header = section.header
+        words = {n: cells[n] for n, _ in header.periods if n < len(cells) and cells[n]}
+        if not (section.adjacent and header.width and words) or section.inherited:
+            return False
+        marks = {n: cell_mark(w) for n, w in words.items()}
+        if any(marks.values()):
+            section.header = replace(
+                header,
+                cells=tuple(
+                    (n, noted(c, HeaderCell(period=Period(note=marks.get(n, "")))))
+                    for n, c in header.cells
+                ),
+            )
+        elif len({words.get(n, "") for n, _ in header.periods}) > 1 and not _is_plain(words):
+            text = " | ".join(words.values())
+            self._add_doubt(
+                section,
+                f"기간 제목 아래에 '{text[:60]}'이 적혀 있습니다. "
+                "열마다 누구의 어떤 값인지 확인하세요",
+            )
+        else:
+            return False
+        return True
+
+    def _add_doubt(self, section: Section, doubt: str) -> None:
+        raise NotImplementedError
 
     def _apply_sub_header(self, section: Section, kinds: dict[int, HeaderCell]) -> None:
         columns = dict(section.header.cells)

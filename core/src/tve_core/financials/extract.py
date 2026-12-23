@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from itertools import combinations
 
 from pydantic import BaseModel, ConfigDict, Field
 from tve_engine.models import CurrencyUnit
@@ -19,6 +20,7 @@ from tve_engine.models import CurrencyUnit
 from ..documents.models import Anchor, Block, Document
 from ..evidence.verify import normalize
 from .accounts import ACCOUNT_LABELS, match_account
+from .captions import name_year
 from .dating import year_finder
 from .periods import (
     Period,
@@ -80,6 +82,8 @@ class FinancialExtract(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     columns: dict[str, Period] = Field(default_factory=dict)  # 기간 이름 → 제목에서 읽은 내용
     sources: list[ValueSource] = Field(default_factory=list)  # 값을 읽은 표
+    name_year: int | None = None  # 파일 이름에 적힌 해
+    company: str = ""  # 문서에 적힌 회사 이름
 
     def get(self, account: str, period: str) -> FinancialValue | None:
         for v in self.values:
@@ -160,6 +164,8 @@ def extract_financials(document: Document) -> FinancialExtract:
         unmatched_rows=reader.unmatched,
         warnings=list(dict.fromkeys(warnings)),
         columns=columns,
+        name_year=name_year(document.filename.rpartition(".")[0]),
+        company=reader.company,
     )
 
 
@@ -235,6 +241,12 @@ def _nothing_read(document: Document) -> str:
         if any(match_account(w) for w in [*(b.cells or ()), *words]) and re.search(r"\d", b.text):
             return (
                 f"'{b.text[:60]}'처럼 재무제표 계정은 있지만 금액을 읽을 수 없는 표 모양입니다. "
+                "원문을 보고 직접 입력하세요"
+            )
+    for b in document.blocks:
+        if any(match_account(c) for c in b.cells or ()):
+            return (
+                f"'{b.text[:60]}'처럼 재무제표 계정은 있지만 그 금액을 찾지 못했습니다. "
                 "원문을 보고 직접 입력하세요"
             )
     return "재무제표 계정을 찾지 못했습니다"
@@ -338,6 +350,45 @@ def _with_years(
     return out
 
 
+def _years_from_names(
+    extracts: Sequence[FinancialExtract],
+    documents: Sequence[dict[str, Period]],
+    warnings: list[str],
+) -> list[dict[str, Period]]:
+    """'당기 | 전기'로만 적힌 파일들의 이름에 서로 다른 해가 있으면 같은 해로 합치지 않는다."""
+
+    def undated(columns: dict[str, Period]) -> bool:
+        periods = [p for p in columns.values() if not p.column]
+        return bool(periods) and all(p.year is None and p.relative is not None for p in periods)
+
+    known = [e.name_year if undated(c) else None for e, c in zip(extracts, documents, strict=True)]
+    if len({y for y in known if y}) < 2:
+        return list(documents)
+    warnings.append(
+        "기간이 '당기', '전기'로만 적힌 파일들의 이름에 적힌 해가 서로 다릅니다: "
+        f"{', '.join(str(y) for y in sorted({y for y in known if y}))}. "
+        "파일 이름의 해를 당기로 보고 나누었으니 해를 확인하세요"
+    )
+    return [
+        {
+            n: p.model_copy(update={"year": year - p.relative})
+            if year and p.relative is not None
+            else p
+            for n, p in columns.items()
+        }
+        for year, columns in zip(known, documents, strict=True)
+    ]
+
+
+def _compare_companies(extracts: Sequence[FinancialExtract], warnings: list[str]) -> None:
+    names = list(dict.fromkeys(e.company for e in extracts if e.company and e.values))
+    if any(a not in b and b not in a for a, b in combinations(names, 2)):
+        warnings.append(
+            f"문서마다 적힌 회사 이름이 다릅니다: {', '.join(names)}. "
+            "같은 회사의 재무제표가 아니면 함께 계산할 수 없으니 확인하세요"
+        )
+
+
 def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
     """여러 문서(재무상태표·손익계산서가 나뉜 경우)를 합친다. 먼저 나온 값이 우선.
 
@@ -353,7 +404,9 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
             for i, columns in enumerate(per_document, start=1)
         ]
     warnings: list[str] = []
+    per_document = _years_from_names(extracts, per_document, warnings)
     per_document = _with_years(per_document, warnings)
+    _compare_companies(extracts, warnings)
     every = [p for c in per_document for p in c.values()]
     columns, name = _named(every), period_namer(every)
     found: list[FinancialValue] = []

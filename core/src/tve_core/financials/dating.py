@@ -14,7 +14,10 @@ def dated_period(section: Section, p: Period) -> Period:
     if p.column:
         return p
     marks, own = section.marks, [c for _, c in section.header.periods]
-    year = {} if p.year is not None else _year_from(p, own, section.dates)
+    dates = section.dates
+    if section.name_dates and not any(d.year for d in dates):
+        dates = section.name_dates
+    year = {} if p.year is not None else _year_from(p, own, dates)
     p = p.model_copy(update={**year, "basis": p.basis or marks.basis})
     if p.note or any(c.note for c in own):
         return p

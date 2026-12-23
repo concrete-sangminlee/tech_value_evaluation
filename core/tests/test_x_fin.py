@@ -2232,3 +2232,237 @@ def test_code_column_in_text_is_not_an_amount() -> None:
 def test_line_right_under_the_heading_gives_no_warning(line: str) -> None:
     fx = read(pdf(K, TWO[0], line, f"{TWO[1]} 2025년 신규 계약 3건", TWO[2]))
     assert amounts(fx, "revenue") == BOTH and fx.warnings == []
+
+
+# ----- 풀지 못한 표시를 조용히 지나치지 않는다 --------------------------------------------
+
+BACK = ["매출액 1,200,000 1,500,000", "매출원가 720,000 900,000"]
+IS: Rows = [["매출액", 1200, 1500], ["매출원가", 720, 900]]
+TEXT_IS = [["매출액", "1,200", "1,500"], ["매출원가", "720", "900"]]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "구분 24.12 25.12",
+        "과목 24.12 25.12 증감",
+        "과목 주석 24.12 25.12",
+        "구분 2 0 2 4 년 2 0 2 5 년",
+        "24' 25'",
+    ],
+)
+def test_short_dates_in_a_later_text_heading_are_read(line: str) -> None:
+    fx = read(pdf(K, "과목 2025년 2024년", "매출채권 210,000 180,000", "손익", line, *BACK))
+    found = {p[:4]: v for p, v in amounts(fx, "revenue").items()}
+    assert found == {"2025": 1_500_000, "2024": 1_200_000}
+
+
+def test_quoted_dates_never_keep_the_years_above() -> None:
+    fx = read(pdf(K, *TWO, '"24.12.31 25.12.31"', "이자비용 2,000 3,000"))
+    assert amounts(fx, "interest_expense") != {"2025": 2000, "2024": 3000}
+
+
+def test_detached_minus_is_a_sign_not_a_zero_year() -> None:
+    three = "과목 2025년 2024년 2023년"
+    fx = read(pdf(K, "과목 2025년 2024년", "영업이익 - 59,000 - 80,000", "이자비용 - 2,000"))
+    assert amounts(fx, "operating_income") == {"2025": -59000, "2024": -80000}
+    assert amounts(fx, "interest_expense") == {"2025": 0, "2024": 2000}
+    fx = read(pdf(K, f"{three} 증감률(%)", "영업이익 100,000 80,000 - 20,000 25.0"))
+    assert not amounts(fx, "operating_income") and told(fx, "영업이익", "음수 표시")
+    fx = read(pdf(K, three, "영업이익 - 59,000 80,000"))
+    assert told(fx, "영업이익", "0으로 읽었습니다")
+
+
+@pytest.mark.parametrize("column", ["비 고", "차이", "차 이"])
+def test_heading_word_without_amounts_below_keeps_the_rows(column: str) -> None:
+    fx = read(pdf(K, f"과 목 2025년 2024년 {column}", *TWO[1:]))
+    assert amounts(fx, "revenue") == BOTH and fx.warnings == []
+
+
+def test_changes_of_balances_are_not_balances() -> None:
+    title = "영업활동으로 인한 자산부채의 변동"
+    fx = read(pdf(K, *TWO, title, "구분 2025년 2024년", "매출채권 (30,000) (5,000)"))
+    assert amounts(fx, "revenue") == BOTH and not amounts(fx, "receivables")
+    assert told(fx, "매출채권", "변동액")
+    fx = read(pdf(K, *TWO, "매출채권 (30,000) (5,000)"))
+    assert told(fx, "매출채권", "음수")
+
+
+@pytest.mark.parametrize("title", ["운전자본 회전기간", "회전일수(일)", "운전자본"])
+def test_turnover_days_are_not_money(title: str) -> None:
+    fx = read(pdf(K, *TWO, title, "구분 2025년 2024년", "매출채권 51 54", "재고자산 60 71"))
+    assert not amounts(fx, "receivables") or told(fx, "매출채권 51", "매우 작습니다")
+
+
+def test_repeated_page_heading_does_not_cut_the_statement() -> None:
+    top = "기술가치평가 보고서"
+    pages = [[top, K, TWO[0], TWO[1]], [top, TWO[2]]]
+    fx = read(ingest(make_pdf(pages), "재무제표.pdf"))
+    assert amounts(fx, "cogs") == {"2025": 900_000, "2024": 720_000} and fx.warnings == []
+
+
+@pytest.mark.parametrize("mark", ["추정", "전망", "(추정)", "계획", "1~9월", "3분기누적"])
+def test_word_table_with_a_merged_corner_and_marks_below(mark: str) -> None:
+    table = [["구분", "2024년", "2025년"], ["구분", "실적", mark], *TEXT_IS]
+    s = suggest(read(word("(단위: 백만원)", table)))
+    assert s.period == "2024" and s.base_year_revenue and s.base_year_revenue.value == 1200
+
+
+@pytest.mark.parametrize("words", [["감사", "감사"], ["결산", "결산"], ["확정", "확정"]])
+def test_plain_words_below_a_merged_corner_keep_the_years(words: list[str]) -> None:
+    fx = read(word("(단위: 백만원)", [["구분", "2024년", "2025년"], ["구분", *words], *TEXT_IS]))
+    assert amounts(fx, "revenue") == {"2024": 1200, "2025": 1500} and fx.warnings == []
+
+
+@pytest.mark.parametrize(
+    "mark",
+    ["1~9월", "1월~9월", "(1~9월)", "1.1~9.30", "1/1~9/30", "9월까지", "YTD", "Forecast", "F/C"],
+)
+@pytest.mark.parametrize("label", ["", "회계기간"])
+def test_part_year_or_forecast_in_its_own_row(mark: str, label: str) -> None:
+    whole = "1.1~12.31" if label else ""
+    fx = read(xlsx(a=[WON, ["구분", "2024년", "2025년"], [label, whole, mark], *IS]))
+    assert suggest(fx).period == "2024"
+    assert revenue(fx) == 1200
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ["결산구분", "결산", "가결산"],
+        ["실적/추정", "실적", "추정"],
+        ["개월수", 12, 9],
+        ["비고", "확정", "추정"],
+    ],
+)
+@pytest.mark.parametrize("last", [False, True])
+def test_labelled_row_tells_what_kind_of_year_it_is(row: list[object], last: bool) -> None:
+    body = [*IS, row] if last else [row, *IS]
+    fx = read(xlsx(a=[WON, ["구분", "2024년", "2025년"], *body]))
+    assert suggest(fx).period == "2024"
+
+
+@pytest.mark.parametrize("remark", ["추정", "6월말 누적", "9월 누적"])
+def test_remark_of_a_yearly_row_belongs_to_that_year(remark: str) -> None:
+    head = ["연도", "매출액", "매출원가", "비고"]
+    fx = read(xlsx(a=[WON, head, ["2024년", 1200, 720, "결산"], ["2025년", 1500, 900, remark]]))
+    assert suggest(fx).period == "2024"
+
+
+def test_remark_of_an_account_row_names_the_year() -> None:
+    head = ["과목", "2024년", "2025년", "비고"]
+    fx = read(xlsx(a=[WON, head, [*IS[0], "2025년 9월 누적"], [*IS[1], None]]))
+    assert suggest(fx).period == "2024"
+
+
+def test_unknown_word_below_the_years_is_told() -> None:
+    fx = read(xlsx(a=[WON, ["구분", "2024년", "2025년"], ["", "당사", "나라상사"], *IS]))
+    assert told(fx, "나라상사", "누구의")
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        ["연도", "매출액(백만원)", "매출원가(백만원)"],
+        ["연도", "종업원수", "매출액", "매출원가"],
+        ["순번", "연도", "매출액", "매출원가"],
+        ["연도", "구분", "매출액", "매출원가"],
+    ],
+)
+def test_yearly_rows_with_units_or_other_columns(head: list[str]) -> None:
+    extra = {"종업원수": 20, "순번": 1, "구분": "결산"}
+    rows = [
+        [{"연도": year}.get(h, extra.get(h, sales if "액" in h else cost)) for h in head]
+        for year, sales, cost in (("2024년", 1200, 720), ("2025년", 1500, 900))
+    ]
+    fx = read(xlsx(a=[*([] if "(" in head[1] else [WON]), head, *rows]))
+    assert amounts(fx, "revenue") == {"2024": 1200, "2025": 1500} and revenue(fx) == 1500
+
+
+UNDATED: Rows = [["과목", "당기", "전기"]]
+
+
+def test_files_of_different_years_are_not_merged_as_one_year() -> None:
+    income = ingest(make_xlsx({"a": [WON, *UNDATED, ["매출액", 1500, 1200]]}), "손익_2025.xlsx")
+    balance = ingest(
+        make_xlsx({"a": [WON, *UNDATED, ["매출채권", 180, 150]]}), "재무상태표_2024.xlsx"
+    )
+    fx = merge_extracts([read(income), read(balance)])
+    assert amounts(fx, "revenue") == {"2025": 1500, "2024": 1200}
+    assert amounts(fx, "receivables") == {"2024": 180, "2023": 150}
+    assert told(fx, "파일들의 이름", "2024, 2025")
+
+
+def test_files_of_different_companies_are_told() -> None:
+    first = xlsx(a=[["(주)가나다"], WON, ["과목", "2025년"], ["매출액", 1500]])
+    other = xlsx(a=[["(주)라마바"], WON, ["과목", "2025년"], ["매출채권", 210]])
+    assert told(merge_extracts([read(first), read(other)]), "회사 이름", "가나다, 라마바")
+    assert not told(merge_extracts([read(first), read(first)]), "회사 이름")
+
+
+FOREIGN = ["주요 거래처 재무현황", "기술도입기업 재무현황", "피어그룹 재무현황", "유사상장기업"]
+FOREIGN += ["중소기업 평균", "미국법인 재무현황", "합작법인 재무현황"]
+STRANGE = [
+    "한빛테크 재무현황",
+    "합병 전 재무현황",
+    "시나리오 1 (낙관)",
+    "벤치마크 기업",
+    "Pro-forma",
+]
+
+
+@pytest.mark.parametrize("caption", FOREIGN + STRANGE)
+def test_caption_of_another_company_or_condition(caption: str) -> None:
+    other: Rows = [[caption], WON, ["과목", "2025년"], ["매출채권", 210]]
+    fx = read(xlsx(a=[WON, ["과목", "2025년"], ["매출액", 1500], [], *other]))
+    assert "nwc_ratio" not in suggest(fx).ratios
+    assert "2025" not in amounts(fx, "receivables") or told(fx, caption[:4], "확인하세요")
+
+
+@pytest.mark.parametrize(
+    "caption", ["요약 재무상태표", "3. 재무 분석", "최근 3개년 재무현황", "당사 재무 현황"]
+)
+def test_ordinary_caption_gives_no_warning(caption: str) -> None:
+    other: Rows = [[caption], WON, ["과목", "2025년"], ["매출채권", 210]]
+    fx = read(xlsx(a=[WON, ["과목", "2025년"], ["매출액", 1500], [], *other]))
+    assert amounts(fx, "receivables") == {"2025": 210} and fx.warnings == []
+
+
+def test_month_in_a_sheet_or_file_name() -> None:
+    rows: Rows = [WON, ["과목", "2025년", "2024년"], ["매출액", 1500, 1200]]
+    for name in ("2025년 9월", "25.9월"):
+        assert "2025" not in amounts(read(xlsx(**{name: rows})), "revenue")
+    for name in ("2025년 9월말 재무제표.xlsx", "손익계산서(2025.1~9).xlsx"):
+        assert "2025" not in amounts(read(ingest(make_xlsx({"a": rows}), name)), "revenue")
+    for name in ("재무제표 2026.3월 제출.xlsx", "재무제표_2025.xlsx"):
+        fx = read(ingest(make_xlsx({"a": rows}), name))
+        assert amounts(fx, "revenue") == {"2025": 1500, "2024": 1200} and fx.warnings == []
+
+
+def test_year_in_a_sheet_name_dates_its_columns() -> None:
+    one: Rows = [WON, ["과목", "금액"], ["매출액", 1500]]
+    two: Rows = [WON, ["과목", "금액"], ["매출액", 1200]]
+    fx = read(xlsx(**{"2025": one, "2024": two}))
+    assert amounts(fx, "revenue") == {"2025": 1500, "2024": 1200}
+    fx = read(xlsx(**{"손익(25년)": [WON, *UNDATED, ["매출액", 1500, 1200]]}))
+    assert amounts(fx, "revenue") == {"2025": 1500, "2024": 1200}
+
+
+@pytest.mark.parametrize(
+    "name", ["ㆍ매출액", "[매출액]", "- 매출액", "①매출액", "Ⅰ 매출액", "1-1. 매출액", "A. 매출액"]
+)
+def test_bullets_and_numbers_before_the_name(name: str) -> None:
+    fx = read(xlsx(a=[WON, ["과목", "2025년"], [name, 1500], ["총자산", 3000]]))
+    assert amounts(fx, "revenue") == {"2025": 1500}
+    assert amounts(fx, "total_assets") == {"2025": 3000}
+
+
+def test_part_of_an_account_is_left_out_with_a_warning() -> None:
+    fx = read(xlsx(a=[WON, ["과목", "2025년"], ["매출액", 1500], ["외상매출금", 210]]))
+    assert not amounts(fx, "receivables") and told(fx, "외상매출금", "매출채권의 전부")
+
+
+def test_later_table_without_a_unit_does_not_take_the_unit_above() -> None:
+    later: Rows = [["재무상태"], ["과목", "2025년"], ["매출채권", 210_000_000]]
+    fx = read(xlsx(a=[WON, ["과목", "2025년"], ["매출액", 1500], [], *later]))
+    assert fx.warnings

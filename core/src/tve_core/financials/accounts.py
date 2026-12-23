@@ -8,18 +8,27 @@ from ..evidence.verify import compact
 
 # 표준 계정 → 별칭 (공백 제거 후 비교)
 ACCOUNTS: dict[str, tuple[str, ...]] = {
-    "revenue": ("매출액", "매출", "영업수익", "수익(매출액)", "매출수익"),
+    "revenue": ("매출액", "매출", "영업수익", "수익(매출액)", "매출수익", "순매출액"),
     "cogs": ("매출원가", "영업원가"),
     "gross_profit": ("매출총이익", "매출총이익(손실)", "매출총손실", "매출총손익"),
-    "sga": ("판매비와관리비", "판매비및관리비", "판매관리비", "판관비"),
+    "sga": (
+        "판매비와관리비",
+        "판매비및관리비",
+        "판매관리비",
+        "판관비",
+        "판매비와일반관리비",
+        "판매비및일반관리비",
+        "일반관리비및판매비",
+        "판매및관리비",
+    ),
     "operating_income": ("영업이익", "영업이익(손실)", "영업손실", "영업손익"),
     "net_income": ("당기순이익", "당기순이익(손실)", "당기순손실", "당기순손익"),
-    "depreciation": ("감가상각비",),
-    "amortization": ("무형자산상각비",),
+    "depreciation": ("감가상각비", "유형자산감가상각비", "유형자산상각비"),
+    "amortization": ("무형자산상각비", "무형고정자산상각비", "무형자산상각"),
     "interest_expense": ("이자비용",),
-    "total_assets": ("자산총계",),
-    "total_liabilities": ("부채총계",),
-    "total_equity": ("자본총계",),
+    "total_assets": ("자산총계", "총자산", "자산합계"),
+    "total_liabilities": ("부채총계", "총부채", "부채합계"),
+    "total_equity": ("자본총계", "자본합계", "순자산"),
     "current_assets": ("유동자산",),
     "current_liabilities": ("유동부채",),
     "receivables": ("매출채권", "매출채권및기타채권", "매출채권및기타유동채권"),
@@ -54,6 +63,23 @@ _ALIAS_INDEX = {compact(alias): key for key, aliases in ACCOUNTS.items() for ali
 ENUM_PREFIX = re.compile(
     r"^(?:(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)]|\((?:\d{1,2}|[가-하])\)(?=.))"
 )
+# 이름 앞의 글머리표와 번호: 'ㆍ매출채권', '①매출액', '1-1.매출액', 'A.매출액', 'Ⅰ매출액'
+CIRCLED_NAME = re.compile("^[\u2460-\u2487\u24d0-\u24ff\u2776-\u2793]")
+_BULLET = re.compile(
+    r"^(?:[·ㆍᆞ・•∙◦○●□■◇◆▶▷▪▫*※\-]+|[\u2460-\u2473]|\d{1,2}(?:-\d{1,2})+[.)]?|[A-Za-z][.)]"
+    r"|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX]+(?=[가-힣])|\d{1,2}(?=[가-힣])|[ivx]+[.)])(?=.)"
+)
+_FRAMED = re.compile(r"[\[<【「『\"]([^\[\]<>【】「」『』\"]+)[\]>】」』\"]")  # '[유동자산]'
+# 계정의 일부일 수 있는 이름. 그 계정으로 읽지 않고, 계정을 다른 곳에서 못 읽었을 때 알린다
+_PARTS = {
+    "총매출액": "revenue",
+    "매출총액": "revenue",
+    "일반관리비": "sga",
+    "외상매출금": "receivables",
+    "받을어음": "receivables",
+    "외상매입금": "payables",
+    "지급어음": "payables",
+}
 _NOTE_REF = re.compile(
     r"\((?:주석?|註|Notes?)[\d,.\s]*\)|\(\*?\d{1,2}(?:,\d{1,2})*\)|\(\*\)|\[\d{1,2}\]",
     re.IGNORECASE,
@@ -85,8 +111,10 @@ _FOOTNOTE = re.compile(r"(?<=[\d)])[*†‡]+$")
 
 
 def normalize_label(label: str) -> str:
-    s = compact(label)
-    s = ENUM_PREFIX.sub("", s)
+    s = compact(CIRCLED_NAME.sub("", label.strip()))
+    s = ENUM_PREFIX.sub("", _BULLET.sub("", s))
+    if framed := _FRAMED.fullmatch(s):
+        s = framed[1]
     s = _NOTE_REF.sub("", s)
     return _LAST_NOTE.sub("", s)  # '매출액 5,6', '매출액 주4', '매출액 4~5'처럼 붙어 온 주석 번호
 
@@ -104,6 +132,9 @@ def odd_account(label: str) -> tuple[str, str] | None:
 
     '매출액 증가율'처럼 다른 말이 이어지면 그 계정이 아니다.
     """
+    bare = re.sub(r"[^가-힣]", "", label)
+    if (account := _ALIAS_INDEX.get(bare)) and bare != compact(label):
+        return account, re.sub(r"[가-힣\s]", "", label) or label
     words = label.split()
     for n in range(len(words) - 1, 0, -1):
         rest = " ".join(words[n:])
@@ -112,6 +143,12 @@ def odd_account(label: str) -> tuple[str, str] | None:
         if account := match_account(" ".join(words[:n])):
             return account, rest
     return None
+
+
+def part_of(label: str) -> tuple[str, str] | None:
+    """'외상매출금'처럼 계정의 일부일 수 있는 이름이면 계정과 그 이름."""
+    s = normalize_label(label)
+    return (_PARTS[s], s) if s in _PARTS else None
 
 
 def label_part(label: str) -> str:

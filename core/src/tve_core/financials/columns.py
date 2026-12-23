@@ -83,6 +83,7 @@ class Fit:
     amounts: Assigned
     doubt: str = ""
     paired: bool = False  # 한 기간의 숫자 둘 중 오른쪽을 합계로 보았다
+    sure: bool = False  # 적힌 증감이 계산과 맞는다
 
 
 NOTE_DOUBT = (
@@ -161,7 +162,7 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
     if confirmed is not None:
         if _is_change_from_blank(header, tokens, confirmed):
             return _BLANK_CHANGE
-        return Fit(confirmed)
+        return Fit(confirmed, sure=True)
     if any(c.holds == "unknown" for c in written):
         return "제목에 뜻을 모르는 열이 있고 증감을 계산해 보아도 맞는 자리가 없어"
     if _is_blank_year(written, tokens, notes):
