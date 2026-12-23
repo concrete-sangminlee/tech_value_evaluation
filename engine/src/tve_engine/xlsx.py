@@ -19,6 +19,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from .models import (
     ConclusionResult,
+    CurrencyUnit,
     Methodology,
     MethodOutcome,
     OneWaySensitivity,
@@ -26,6 +27,7 @@ from .models import (
     ValuationInput,
     ValuationResult,
 )
+from .money import money_decimals
 from .rnpv import LAUNCH
 from .valuation import Evaluation, Resolved
 
@@ -154,12 +156,25 @@ def export_xlsx(evaluation: Evaluation, path: str | Path) -> Path:
         ws.column_dimensions["B"].width = 16
         ws.column_dimensions["D"].width = 16
 
+    _apply_money_decimals(wb, inp.meta.currency_unit)
     _neutralize_user_formulas(wb, inp, result)
     # openpyxl은 수식의 계산값을 저장하지 않는다: 열 때 다시 계산하게 해 빈 셀이 보이지 않게 한다
     wb.calculation.fullCalcOnLoad = True
     out = Path(path)
     wb.save(out)
     return out
+
+
+def _apply_money_decimals(wb: Workbook, unit: CurrencyUnit) -> None:
+    """금액 칸의 자릿수가 보고서보다 적지 않게 한다 (억원은 소수 셋째 자리)."""
+    if money_decimals(unit) <= 2:
+        return
+    fmt = "#,##0." + "0" * money_decimals(unit)
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.number_format == FMT_MONEY:
+                    cell.number_format = fmt
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -1013,6 +1028,7 @@ def _write_summary(
 ) -> None:
     unit = inp.meta.currency_unit.value
     ws.cell(1, 1, f"기술가치평가 요약 — {inp.meta.name}").font = TITLE_FONT
+    lead = result.economic_life.lead_years  # 입력 칸은 준비기간을 더한 추정기간이다
     first = 3
     recalculated_row, engine_row = first + 3, first + 4
     rows: list[tuple[str, object, str, str | None]] = [
@@ -1030,7 +1046,7 @@ def _write_summary(
         ("사업가치 (참고)", f"={totals['business_value']}", unit, FMT_MONEY),
         ("기술기여도", f"={refs['contribution']}", "비율", FMT_FACTOR),
         ("할인율", f"={refs['rate']}", "비율", FMT_RATIO),
-        ("경제적 수명", f"={refs['life']}", "년", FMT_YEARS),
+        ("경제적 수명", f"={refs['life']}" + (f"-{lead}" if lead else ""), "년", FMT_YEARS),
         ("엔진 버전", result.engine_version, "", None),
     ]
     if "royalty_value" in totals:

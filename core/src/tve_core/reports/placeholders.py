@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 from tve_engine.models import ValuationInput, ValuationResult
+from tve_engine.money import format_money
 
 from .josa import FOLLOWING, attach, particle
 from .models import ReportDraft
@@ -41,7 +42,7 @@ class UnresolvedPlaceholderError(KeyError):
 
 
 def fmt_money(value: float, unit: str) -> str:
-    return f"{value:,.1f}{unit}"
+    return f"{format_money(value, unit)}{unit}"
 
 
 def fmt_percent(value: float) -> str:
@@ -53,14 +54,22 @@ def fmt_number(value: float) -> str:
 
 
 def _life_text(r: ValuationResult) -> str:
-    """적용한 경제적 수명. 반올림·내림이면 추정 기간 수(산정값은 계산 추적 표에 있다)."""
+    """적용한 경제적 수명. 반올림·내림이면 추정 기간 수(산정값은 계산 추적 표에 있다).
+
+    추정 기간에는 사업화 준비기간이 들어 있으므로 빼고 적고, 준비기간은 괄호에 따로 밝힌다.
+    """
     life = r.economic_life
+    applied = len(life.periods) - life.lead_years
+    remarks = []
     if life.rounding == "prorate":
-        return f"{life.years:.2f}년"
-    applied = len(life.periods)
-    if abs(life.years - applied) < 1e-9:
-        return f"{applied}년"
-    return f"{applied}년(산정 {life.years:.2f}년)"
+        text = f"{life.years:.2f}년"
+    else:
+        text = f"{applied}년"
+        if abs(life.years - applied) >= 1e-9:
+            remarks.append(f"산정 {life.years:.2f}년")
+    if life.lead_years:
+        remarks.append(f"사업화 준비기간 {life.lead_years}년 별도")
+    return f"{text}({', '.join(remarks)})" if remarks else text
 
 
 AI_USED = (

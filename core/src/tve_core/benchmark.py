@@ -12,7 +12,8 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
-from tve_engine.models import ValuationResult
+from tve_engine.models import CurrencyUnit, ValuationResult
+from tve_engine.money import money_tolerance
 
 from .reports.models import strip_control
 
@@ -68,9 +69,8 @@ ITEMS: list[Item] = [
 ITEM_BY_KEY = {i.key: i for i in ITEMS}
 CASH_FLOW_HINT = "할인율·수명·기여도가 같다면 매출 추정·원가율·운전자본·법인세 기준표를 대조하세요"
 
-# 허용 오차: 금액은 0.1% 또는 보고서 표시 반올림(0.05 단위), 비율은 0.05%p, 수명은 0.05년
+# 허용 오차: 금액은 0.1% 또는 보고서 표시 반올림(0.05, 억원은 0.0005), 비율은 0.05%p, 수명은 0.05년
 MONEY_REL = 0.001
-MONEY_ABS = 0.05
 RATE_ABS = 0.0005
 YEARS_ABS = 0.05
 MAX_NOTE = 500
@@ -169,10 +169,10 @@ class Comparison(BaseModel):
         return out
 
 
-def _within(item: Item, expected: float, actual: float) -> bool:
+def _within(item: Item, expected: float, actual: float, unit: CurrencyUnit) -> bool:
     diff = abs(actual - expected)
     if item.kind == "money":
-        return diff <= max(MONEY_REL * abs(expected), MONEY_ABS) + 1e-9
+        return diff <= max(MONEY_REL * abs(expected), money_tolerance(unit)) + 1e-9
     if item.kind == "rate":
         return diff <= RATE_ABS + 1e-12
     return diff <= YEARS_ABS + 1e-9
@@ -195,13 +195,13 @@ def compare(benchmark: Benchmark | None, result: ValuationResult | None) -> Comp
             actual=actual,
             hint=item.hint,
         )
-        if actual is not None:
+        if actual is not None and result is not None:
             row.diff = actual - expected
             if item.kind == "rate":
                 row.diff_pct = (actual - expected) * 100  # %p
             elif expected:
                 row.diff_pct = (actual - expected) / abs(expected) * 100
-            row.match = _within(item, expected, actual)
+            row.match = _within(item, expected, actual, result.meta.currency_unit)
         rows.append(row)
     return Comparison(rows=rows)
 

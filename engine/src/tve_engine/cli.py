@@ -122,9 +122,11 @@ def _print_summary(r: ValuationResult) -> None:
     print(f"  기술기여도        {r.contribution.value:>16.4%}")
     print(f"  할인율            {r.discount_rate.rate:>16.4%}")
     override = " (평가자 합의값)" if life.evaluator_override else ""
-    applied = sum(p.length for p in life.periods)
+    applied = sum(p.length for p in life.periods) - life.lead_years
     if abs(applied - life.years) > 1e-9:
         override += f" → 적용 {applied:g}년 ({life.rounding})"
+    if life.lead_years:
+        override += f" · 사업화 준비기간 {life.lead_years}년 별도"
     print(f"  경제적 수명       {life.years:>15.2f}년{override}")
     if r.royalty is not None:
         print(f"  로열티공제법      {_money(r.royalty.value):>16} {unit}")

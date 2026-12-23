@@ -16,7 +16,15 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .models import ConclusionInput, ConclusionResult, MethodOutcome, Ratio, StrictModel
+from .models import (
+    ConclusionInput,
+    ConclusionResult,
+    CurrencyUnit,
+    MethodOutcome,
+    Ratio,
+    StrictModel,
+)
+from .money import format_money
 
 # ---------------------------------------------------------------------------
 # 복수 방법 조정
@@ -54,7 +62,9 @@ class ReconciliationResult(StrictModel):
     warnings: list[str]
 
 
-def reconcile(inp: ReconciliationInput) -> ReconciliationResult:
+def reconcile(
+    inp: ReconciliationInput, unit: CurrencyUnit = CurrencyUnit.MILLION_WON
+) -> ReconciliationResult:
     total = sum(m.weight for m in inp.methods)
     weights = {m.method: m.weight / total for m in inp.methods}
     value = sum(m.value * weights[m.method] for m in inp.methods)
@@ -66,7 +76,8 @@ def reconcile(inp: ReconciliationInput) -> ReconciliationResult:
         warnings.append("채택한 방법이 1개입니다. 복수 평가방법 병행 권고를 확인하세요")
     if value > 0 and (high - low) / value > inp.spread_warning:
         warnings.append(
-            f"방법 간 차이가 큽니다 (최소 {low:,.1f}, 최대 {high:,.1f}). "
+            f"방법 간 차이가 큽니다 (최소 {format_money(low, unit)}, "
+            f"최대 {format_money(high, unit)}). "
             "차이 원인을 보고서에 설명하세요"
         )
     for m in inp.methods:
@@ -123,7 +134,11 @@ def conclude(inp: ConclusionInput, engine_values: dict[str, float]) -> Conclusio
     )
 
 
-def conclusion_warnings(result: ConclusionResult, spread_warning: float = 0.5) -> list[str]:
+def conclusion_warnings(
+    result: ConclusionResult,
+    unit: CurrencyUnit = CurrencyUnit.MILLION_WON,
+    spread_warning: float = 0.5,
+) -> list[str]:
     warnings = []
     if len(result.outcomes) < 2:
         warnings.append("평가방법이 1개입니다. 복수 평가방법 권고(운영지침 제48조)를 확인하세요")
@@ -131,7 +146,8 @@ def conclusion_warnings(result: ConclusionResult, spread_warning: float = 0.5) -
         warnings.append("최종 평가액이 음수입니다. 채택한 방법과 가정을 확인하세요")
     if result.high - result.low > spread_warning * max(result.value, 0):
         warnings.append(
-            f"방법 간 차이가 큽니다 (최소 {result.low:,.1f}, 최대 {result.high:,.1f}). "
+            f"방법 간 차이가 큽니다 (최소 {format_money(result.low, unit)}, "
+            f"최대 {format_money(result.high, unit)}). "
             "차이 원인을 보고서에 설명하세요"
         )
     if not result.low <= result.value <= result.high:
@@ -164,13 +180,16 @@ class LicenseFeeResult(StrictModel):
     warnings: list[str]
 
 
-def license_fee_structure(inp: LicenseFeeInput) -> LicenseFeeResult:
+def license_fee_structure(
+    inp: LicenseFeeInput, unit: CurrencyUnit = CurrencyUnit.MILLION_WON
+) -> LicenseFeeResult:
     """정액기술료 = 기술가치 × 정액 비중, 경상기술료율 = 남은 가치 ÷ 매출 현재가치."""
     warnings: list[str] = []
     upfront = inp.tech_value * inp.upfront_share
     if upfront < inp.minimum_upfront:
         warnings.append(
-            f"정액기술료 {upfront:,.1f}가 최소 기준 {inp.minimum_upfront:,.1f}보다 작아 "
+            f"정액기술료 {format_money(upfront, unit)}가 최소 기준 "
+            f"{format_money(inp.minimum_upfront, unit)}보다 작아 "
             "최소 기준으로 올립니다"
         )
         upfront = min(inp.minimum_upfront, inp.tech_value)

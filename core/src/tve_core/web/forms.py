@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from markupsafe import Markup, escape
+from tve_engine.money import format_money
 
 from .form_spec import (
     MARKET_FACTORS,
@@ -206,7 +207,27 @@ def sheet_weights(sheet: Sheet, draft: Mapping[str, Any]) -> list[float]:
         w = get_path(draft, "economic_life.factor_weights") or []
         if len(w) == len(sheet.items):
             return [float(x) for x in w]
+        if get_path(draft, "economic_life.factor_scores"):
+            return [1.0] * len(sheet.items)  # 점수만 저장된 입력은 엔진이 동일 가중으로 계산한다
     return [i.weight for i in sheet.items]
+
+
+def equal_weights_note(sheet: Sheet, draft: Mapping[str, Any]) -> str | None:
+    """가중치가 모두 같은 입력이면 그 사실과 표 17의 가중치를 알린다 (제목은 표 17이다)."""
+    if not sheet.weights or not get_path(draft, "economic_life.factor_scores"):
+        return None
+    if len(set(sheet_weights(sheet, draft))) != 1:
+        return None
+    guide = ", ".join(num(i.weight) for i in sheet.items)
+    return (
+        "지금 저장된 입력은 모든 항목을 같은 비중으로 계산합니다. 실무가이드 표 17의 가중치는 "
+        f"위에서부터 {guide}입니다. 표 17대로 계산하려면 가중치 칸을 이 값으로 바꿔 저장하세요."
+    )
+
+
+def money(value: float, unit: str) -> str:
+    """화면에 보일 금액. 보고서와 같은 자릿수로 쓴다."""
+    return format_money(value, unit)
 
 
 # ---------------------------------------------------------------------------
@@ -422,8 +443,14 @@ def _apply_sheet(
         for i, item in enumerate(sheet.items):
             raw = form.get(f"weight.{sheet.id}.{i}", "")
             weights.append(_number(raw, f"{item.name} 가중치") if raw else item.weight)
-        default = [i.weight for i in sheet.items]
-        set_path(draft, "economic_life.factor_weights", [] if weights == default else weights)
+        path = "economic_life.factor_weights"
+        if filled:
+            # 빈 목록은 동일 가중이라는 뜻이다. 이미 비어 있고 모두 1이면 입력을 바꾸지 않는다
+            if not get_path(draft, path) and set(weights) == {1.0}:
+                weights = []
+        elif weights == [i.weight for i in sheet.items]:
+            weights = []
+        set_path(draft, path, weights)
 
 
 def _rows(form: Mapping[str, str], prefix: str) -> list[int]:

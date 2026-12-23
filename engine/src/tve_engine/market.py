@@ -13,7 +13,14 @@ from __future__ import annotations
 import math
 import statistics
 
-from .models import MarketComparable, MarketComparableResult, MarketInput, MarketResult
+from .models import (
+    CurrencyUnit,
+    MarketComparable,
+    MarketComparableResult,
+    MarketInput,
+    MarketResult,
+)
+from .money import format_money
 from .trace import Recorder
 
 LIMITATION = (
@@ -25,7 +32,13 @@ ADJUSTMENT_RANGE = (0.5, 2.0)  # 조정 폭이 이 범위를 벗어나면 다른
 SPREAD_WARNING = 2.0  # 채택 사례 조정가액 최대 ÷ 최소
 
 
-def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> MarketResult:
+def evaluate_market(
+    inp: MarketInput,
+    rec: Recorder,
+    *,
+    valuation_year: int,
+    unit: CurrencyUnit = CurrencyUnit.MILLION_WON,
+) -> MarketResult:
     rec.assume("market.formula" if inp.adjustment == "multiply" else "market.additive")
     rec.assume(f"market.{inp.aggregation}")
     if not (inp.rationale or "").strip():
@@ -56,7 +69,8 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
             f"거래사례: {c.name}" + ("" if c.adopted else " (불채택)"),
             adjusted,
             "금액",
-            formula=f"거래금액 {c.price:,.1f} × 시점수정 {c.time_factor:g} × ({detail})",
+            formula=f"거래금액 {format_money(c.price, unit)} × 시점수정 {c.time_factor:g} × "
+            f"({detail})",
             source=c.source,
             note=c.note,
         )
@@ -71,7 +85,8 @@ def evaluate_market(inp: MarketInput, rec: Recorder, *, valuation_year: int) -> 
     low, high = min(adopted), max(adopted)
     if low > 0 and high / low > SPREAD_WARNING:
         rec.warn(
-            f"채택 사례의 조정가액 차이가 큽니다 (최소 {low:,.1f}, 최대 {high:,.1f}). "
+            f"채택 사례의 조정가액 차이가 큽니다 (최소 {format_money(low, unit)}, "
+            f"최대 {format_money(high, unit)}). "
             "사례 선정과 조정 근거를 다시 확인하세요"
         )
     if inp.aggregation == "median":
