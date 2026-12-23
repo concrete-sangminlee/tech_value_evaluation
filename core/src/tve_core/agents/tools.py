@@ -270,7 +270,8 @@ def collect_evidence(
                     id=ctx.new_id("ev"),
                     source_type=SourceType.WEB if web else SourceType.DOCUMENT,
                     reliability=ctx.reliability_of(doc.id),
-                    quote=c.quote,
+                    # 표현이 조금 다른 인용은 원문 문장으로 바꿔 보인다
+                    quote=(check.status == CitationStatus.FUZZY and check.matched_text) or c.quote,
                     document_id=doc.id,
                     anchor=check.anchor,
                     url=web[0] if web else None,

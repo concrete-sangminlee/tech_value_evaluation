@@ -1,74 +1,44 @@
 """재무제표 구조화 (규칙 기반).
 
 표 행(XLSX·DOCX·HWPX·PDF 표)과 PDF 텍스트 줄에서 계정과목과 기간별 값을 찾는다.
-모든 값은 원문 위치(앵커)와 행 원문을 함께 가진다. 규칙으로 못 찾은 숫자 행은
-``unmatched_rows``에 남겨 평가자나 M4의 LLM 추출이 보완하게 한다.
+모든 값은 원문 위치(앵커)와 행 원문, 그 자리의 금액 단위를 함께 가진다. 규칙으로 못 찾은 숫자
+행은 ``unmatched_rows``에 남겨 평가자나 M4의 LLM 추출이 보완하게 한다.
+
+기간이나 단위를 확실히 정할 수 없는 값은 비율에 쓰지 않고 경고한다. 빠진 값이 틀린 값보다 낫다.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from pydantic import BaseModel, ConfigDict, Field
 from tve_engine.models import CurrencyUnit
 
 from ..documents.models import Anchor, Block, Document
-from ..evidence.verify import compact
-
-# 표준 계정 → 별칭 (공백 제거 후 비교)
-ACCOUNTS: dict[str, tuple[str, ...]] = {
-    "revenue": ("매출액", "매출", "영업수익", "수익(매출액)", "매출수익"),
-    "cogs": ("매출원가", "영업원가"),
-    "gross_profit": ("매출총이익", "매출총이익(손실)", "매출총손실"),
-    "sga": ("판매비와관리비", "판매비및관리비", "판매관리비", "판관비"),
-    "operating_income": ("영업이익", "영업이익(손실)", "영업손실"),
-    "net_income": ("당기순이익", "당기순이익(손실)", "당기순손실"),
-    "depreciation": ("감가상각비",),
-    "amortization": ("무형자산상각비",),
-    "interest_expense": ("이자비용",),
-    "total_assets": ("자산총계",),
-    "total_liabilities": ("부채총계",),
-    "total_equity": ("자본총계",),
-    "current_assets": ("유동자산",),
-    "current_liabilities": ("유동부채",),
-    "receivables": ("매출채권", "매출채권및기타채권", "매출채권및기타유동채권"),
-    "inventories": ("재고자산",),
-    "payables": ("매입채무", "매입채무및기타채무", "매입채무및기타유동채무"),
-}
-
-ACCOUNT_LABELS = {
-    "revenue": "매출액",
-    "cogs": "매출원가",
-    "gross_profit": "매출총이익",
-    "sga": "판매비와관리비",
-    "operating_income": "영업이익",
-    "net_income": "당기순이익",
-    "depreciation": "감가상각비",
-    "amortization": "무형자산상각비",
-    "interest_expense": "이자비용",
-    "total_assets": "자산총계",
-    "total_liabilities": "부채총계",
-    "total_equity": "자본총계",
-    "current_assets": "유동자산",
-    "current_liabilities": "유동부채",
-    "receivables": "매출채권",
-    "inventories": "재고자산",
-    "payables": "매입채무",
-}
-
-# 이름 자체가 손실을 뜻하면 양수 값을 음수로 본다
-_LOSS_LABELS = {"영업손실", "당기순손실", "매출총손실"}
-
-_ALIAS_INDEX = {compact(alias): key for key, aliases in ACCOUNTS.items() for alias in aliases}
-_ENUM_PREFIX = re.compile(r"^(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)]")
-_NOTE_REF = re.compile(r"\(주(?:석)?[\d,\s]*\)")
-_UNIT = re.compile(r"단위\s*[:：]?\s*(원|천원|백만원|억원)")
-_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
-_PERIOD = re.compile(
-    r"^(?:(?:19|20)\d{2}(?:년|\.\d{1,2}(?:\.\d{1,2})?)?|제\s*\d+\s*기.*|당기|전기|전전기)$"
+from .periods import (
+    Period,
+    closing_month,
+    latest_full_year,
+    one_period,
+    period_name,
+    period_warnings,
 )
-_NUMBER = re.compile(r"^[(（]?[△▲−\-]?\s*[\d,]+(?:\.\d+)?[)）]?$")
+from .reader import Row, StatementReader
+
+# models.HIDDEN_SHEET_MARK와 같은 표시. 숨은 시트에서 읽은 블록의 시트 이름 끝에 붙는다
+_HIDDEN_SHEET = re.compile(r"^sheet:.*\(숨은 시트\)!")
+_BALANCE_ACCOUNTS = {
+    "total_assets",
+    "total_liabilities",
+    "total_equity",
+    "current_assets",
+    "current_liabilities",
+    "receivables",
+    "inventories",
+    "payables",
+}
 
 
 class FinancialValue(BaseModel):
@@ -81,15 +51,17 @@ class FinancialValue(BaseModel):
     row_text: str
     document_id: str
     anchor: Anchor
+    unit: CurrencyUnit | None = None  # 이 값이 적힌 곳의 금액 단위
 
 
 class FinancialExtract(BaseModel):
     document_id: str
-    unit: CurrencyUnit | None
+    unit: CurrencyUnit | None  # 모든 값이 같은 단위일 때만. 섞여 있으면 값마다의 unit을 쓴다
     periods: list[str] = Field(default_factory=list)
     values: list[FinancialValue] = Field(default_factory=list)
     unmatched_rows: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    columns: dict[str, Period] = Field(default_factory=dict)  # 기간 이름 → 제목에서 읽은 내용
 
     def get(self, account: str, period: str) -> FinancialValue | None:
         for v in self.values:
@@ -98,157 +70,191 @@ class FinancialExtract(BaseModel):
         return None
 
     def latest_period(self) -> str | None:
-        if not self.periods:
-            return None
-        dated = [(int(m.group(1)), p) for p in self.periods if (m := _YEAR.search(p))]
-        if dated:
-            return max(dated)[1]
-        return self.periods[0]  # 국내 재무제표는 보통 당기를 먼저 적는다
+        """가장 최근 결산 기간. 반기·추정 열은 빼고, 어느 열이 최근인지 모르면 None."""
+        return latest_full_year(self.periods, self.named_columns())
 
+    def find_period(self, text: str) -> str:
+        """'제 10 기', '2025.12.31'처럼 원문대로 적은 기간을 이 결과의 기간 이름으로 바꾼다."""
+        if text in self.periods or (period := one_period(text)) is None:
+            return text
+        columns = self.named_columns()
+        name = period_name(period, closing_month(columns.values()))
+        if name in columns:
+            return name
+        # 기수와 날짜가 함께 적힌 열은 이름이 연도다. 적힌 항목이 모두 같은 열을 찾는다
+        written = period.model_dump(exclude_defaults=True).items()
+        same = [n for n, p in columns.items() if written <= p.model_dump().items()]
+        return same[0] if len(same) == 1 else text
 
-def normalize_label(label: str) -> str:
-    s = compact(label)
-    s = _ENUM_PREFIX.sub("", s)
-    return _NOTE_REF.sub("", s)
-
-
-def match_account(label: str) -> str | None:
-    s = normalize_label(label)
-    if s in _ALIAS_INDEX:
-        return _ALIAS_INDEX[s]
-    stripped = re.sub(r"\(.*?\)", "", s)
-    return _ALIAS_INDEX.get(stripped)
-
-
-def parse_number(token: str) -> float | None:
-    t = token.strip()
-    if t in {"-", "−", "–"}:
-        return 0.0
-    if not _NUMBER.match(t):
-        return None
-    negative = t.startswith(("(", "（", "△", "▲", "-", "−"))
-    digits = re.sub(r"[^\d.]", "", t)
-    if not digits or digits == ".":
-        return None
-    value = float(digits)
-    return -value if negative else value
-
-
-def _period_label(token: str) -> str:
-    m = _YEAR.search(token)
-    return m.group(1) if m and token.strip()[:4].isdigit() else token.strip()
-
-
-def _split_row(block: Block) -> tuple[str, list[str]]:
-    """(라벨, 라벨 뒤 토큰들). 표 행은 셀, 텍스트 줄은 공백 기준."""
-    if block.cells is not None:
-        cells = [c for c in block.cells if c.strip()]
-        label_parts: list[str] = []
-        rest: list[str] = []
-        for c in cells:
-            if not rest and parse_number(c) is None and not _PERIOD.match(compact(c)):
-                label_parts.append(c)
-            else:
-                rest.append(c)
-        return " ".join(label_parts), rest
-    tokens = block.text.split()
-    label_parts = []
-    i = 0
-    while i < len(tokens) and parse_number(tokens[i]) is None and not _PERIOD.match(tokens[i]):
-        label_parts.append(tokens[i])
-        i += 1
-    return " ".join(label_parts), tokens[i:]
+    def named_columns(self) -> dict[str, Period]:
+        """기간 이름 → 기간. 직접 만든 결과처럼 columns가 비어 있으면 이름에서 읽는다."""
+        return {p: self.columns.get(p) or one_period(p) or Period(column=p) for p in self.periods}
 
 
 def extract_financials(document: Document) -> FinancialExtract:
-    text = document.text()
-    unit_match = _UNIT.search(text)
-    unit = CurrencyUnit(unit_match.group(1)) if unit_match else None
-    warnings: list[str] = []
-    if unit is None:
-        warnings.append("금액 단위(예: '단위: 천원')를 찾지 못했습니다")
+    visible: list[Block] = []
+    hidden: list[Block] = []
+    for b in document.blocks:
+        (hidden if _HIDDEN_SHEET.match(b.anchor.locator) else visible).append(b)
+    reader = StatementReader(visible)
+    reader.read()
+    if hidden:
+        _add_hidden_sheets(reader, StatementReader(hidden).read())
 
-    periods: list[str] = []
-    all_periods: list[str] = []
-    values: list[FinancialValue] = []
-    unmatched: list[str] = []
-    seen: set[tuple[str, str]] = set()
-
-    for block in document.blocks:
-        label, rest = _split_row(block)
-        if not rest:
-            continue
-        account = match_account(label) if label else None
-        if account is None and rest and all(_PERIOD.match(compact(t)) for t in rest):
-            periods = [_period_label(t) for t in rest]
-            all_periods.extend(p for p in periods if p not in all_periods)
-            continue
-        numbers = [n for t in rest if (n := parse_number(t)) is not None]
-        if not numbers:
-            continue
-        if account is None:
-            if label:
-                unmatched.append(block.text)
-            continue
-        cols = periods or [f"열{i + 1}" for i in range(len(numbers))]
-        if not periods:
-            all_periods.extend(c for c in cols if c not in all_periods)
-        # 주석 번호 열이 있으면 값이 기간보다 많다 → 뒤에서부터 맞춘다
-        aligned = numbers[-len(cols) :] if len(numbers) > len(cols) else numbers
-        loss_label = normalize_label(label) in _LOSS_LABELS
-        for period, number in zip(cols, aligned, strict=False):
-            key = (account, period)
-            if key in seen:
-                continue  # 같은 문서에 같은 값이 표와 텍스트로 두 번 나오는 경우
-            seen.add(key)
-            value = -abs(number) if loss_label and number > 0 else number
-            values.append(
-                FinancialValue(
-                    account=account,
-                    period=period,
-                    value=value,
-                    label=label,
-                    row_text=block.text,
-                    document_id=document.id,
-                    anchor=block.anchor,
-                )
+    warnings = list(reader.warnings)
+    rows = _apply_only_unit(reader, warnings)
+    columns = _named(reader.periods)
+    closing = closing_month(columns.values())
+    values: dict[tuple[str, str], FinancialValue] = {}
+    for r in rows:
+        period = period_name(r.period, closing)
+        values.setdefault(  # 같은 값이 표와 글줄에 두 번 나오면 먼저 읽은 것을 쓴다
+            (r.account, period),
+            FinancialValue(
+                account=r.account,
+                period=period,
+                value=r.value,
+                label=r.label,
+                row_text=r.block.text,
+                document_id=document.id,
+                anchor=r.block.anchor,
+                unit=r.unit,
+            ),
+        )
+    accounts = {account for account, _ in values}
+    for d in reader.dropped:
+        read = (
+            (d.account, period_name(d.period, closing)) in values
+            if d.period
+            else (d.account in accounts)
+        )
+        if not read:
+            warnings.append(
+                f"'{d.text[:60]}' 행은 {d.reason} 값을 쓰지 않았습니다. 원문을 보고 직접 입력하세요"
             )
-
     if not values:
         warnings.append("재무제표 계정을 찾지 못했습니다")
+    else:
+        warnings.extend(period_warnings(list(columns), columns))
+    units = {v.unit for v in values.values()} or set(reader.units)
     return FinancialExtract(
         document_id=document.id,
-        unit=unit,
-        periods=all_periods,
-        values=values,
-        unmatched_rows=unmatched,
-        warnings=warnings,
+        unit=next(iter(units)) if len(units) == 1 else None,
+        periods=list(columns),
+        values=list(values.values()),
+        unmatched_rows=reader.unmatched,
+        warnings=list(dict.fromkeys(warnings)),
+        columns=columns,
     )
 
 
+def _named(periods: Iterable[Period]) -> dict[str, Period]:
+    """기간 이름 → 기간. '2025'와 '2025.12.31'처럼 같은 이름이면 월을 아는 쪽을 남긴다."""
+    distinct = list(dict.fromkeys(periods))
+    closing = closing_month(distinct)
+    out: dict[str, Period] = {}
+    for p in distinct:
+        name = period_name(p, closing)
+        if name not in out or (out[name].month is None and p.month is not None):
+            out[name] = p
+    return out
+
+
+def _add_hidden_sheets(reader: StatementReader, hidden: StatementReader) -> None:
+    """숨은 시트는 옛 자료일 수 있다. 보이는 시트에 없는 재무제표일 때만 쓴다."""
+
+    def statement(account: str) -> bool:
+        return account in _BALANCE_ACCOUNTS
+
+    visible = {statement(r.account) for r in reader.rows}
+    used = [r for r in hidden.rows if statement(r.account) not in visible]
+    if used:
+        sheets = ", ".join(dict.fromkeys(r.where for r in used))
+        reader.warnings.append(
+            f"{sheets}의 값을 썼습니다. 화면에 보이지 않는 시트이니 옛 자료가 아닌지 확인하세요"
+        )
+        reader.rows.extend(used)
+        reader.units.extend(r.unit for r in used if r.unit)
+        kept = {r.period for r in used}
+        reader.periods.extend(p for p in hidden.periods if p in kept)
+    if len(used) < len(hidden.rows):
+        reader.warnings.append(
+            "숨은 시트에도 재무제표가 있지만 보이는 시트의 값을 썼습니다. "
+            "숨은 시트가 최신이면 숨기기를 풀고 다시 올리세요"
+        )
+
+
+def _apply_only_unit(reader: StatementReader, warnings: list[str]) -> list[Row]:
+    """단위 표시가 없는 자리의 값에, 문서에 적힌 단위가 하나뿐이면 그 단위를 준다."""
+    units = list(dict.fromkeys(reader.units))
+    unknown = [r for r in reader.rows if r.unit is None and not r.unit_blocked]
+    where = ", ".join(dict.fromkeys(r.where or "일부 표" for r in unknown))
+    if not units:
+        warnings.append("금액 단위(예: '단위: 천원')를 찾지 못했습니다")
+        return reader.rows
+    if len({r.unit for r in reader.rows if r.unit}) > 1:
+        warnings.append(
+            f"한 문서에 금액 단위가 섞여 있습니다: {', '.join(units)}. "
+            "각 표에 적힌 단위로 환산해 계산했으니 단위를 확인하세요"
+        )
+    if not unknown:
+        return reader.rows
+    if len(units) > 1:
+        warnings.append(
+            f"{where}에 금액 단위 표시가 없고 다른 곳의 단위가 서로 다릅니다. "
+            "단위를 모르는 값은 다른 단위의 값과 함께 계산하지 않습니다"
+        )
+        return reader.rows
+    warnings.append(
+        f"{where}에 금액 단위 표시가 없어 문서의 다른 곳에 적힌 '{units[0]}'을 적용했습니다. "
+        "단위가 맞는지 확인하세요"
+    )
+    return [
+        replace(r, unit=units[0]) if r.unit is None and not r.unit_blocked else r
+        for r in reader.rows
+    ]
+
+
 def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
-    """여러 문서(재무상태표·손익계산서가 나뉜 경우)를 합친다. 먼저 나온 값이 우선."""
+    """여러 문서(재무상태표·손익계산서가 나뉜 경우)를 합친다. 먼저 나온 값이 우선.
+
+    결산월은 문서를 모두 모아야 알 수 있는 경우가 있어 기간 이름을 다시 붙인다.
+    """
     if not extracts:
         raise ValueError("합칠 재무제표가 없습니다")
-    units = {e.unit for e in extracts if e.unit is not None}
-    warnings = [w for e in extracts for w in e.warnings]
-    if len(units) > 1:
-        warnings.append(f"문서마다 금액 단위가 다릅니다: {sorted(u.value for u in units)}")
-    seen: set[tuple[str, str]] = set()
-    values = []
-    for e in extracts:
+    per_document = [e.named_columns() for e in extracts]
+    if sum(any(p.column for p in columns.values()) for columns in per_document) > 1:
+        # 제목 없는 열은 문서마다 다른 기간일 수 있으므로 같은 이름으로 합치지 않는다
+        per_document = [
+            {n: Period(column=f"문서{i} {n}") if p.column else p for n, p in columns.items()}
+            for i, columns in enumerate(per_document, start=1)
+        ]
+    columns = _named(p for c in per_document for p in c.values())
+    closing = closing_month(columns.values())
+    values: dict[tuple[str, str], FinancialValue] = {}
+    warnings: list[str] = []
+    for e, own in zip(extracts, per_document, strict=True):
+        stale = period_warnings(e.periods, e.named_columns())
+        warnings.extend(w for w in e.warnings if w not in stale)
         for v in e.values:
-            if (v.account, v.period) not in seen:
-                seen.add((v.account, v.period))
-                values.append(v)
-    periods: list[str] = []
-    for e in extracts:
-        periods.extend(p for p in e.periods if p not in periods)
+            period = period_name(own[v.period], closing) if v.period in own else v.period
+            renamed = v.model_copy(update={"period": period, "unit": v.unit or e.unit})
+            values.setdefault((v.account, period), renamed)
+    if values:
+        warnings.extend(period_warnings(list(columns), columns))
+    units = {v.unit for v in values.values()} or {e.unit for e in extracts}
+    known = sorted({e.unit.value for e in extracts if e.unit is not None})
+    if len(known) > 1:
+        warnings.append(
+            f"문서마다 금액 단위가 다릅니다: {', '.join(known)}. "
+            "각 문서에 적힌 단위로 환산해 계산했으니 단위를 확인하세요"
+        )
     return FinancialExtract(
         document_id=",".join(e.document_id for e in extracts),
         unit=next(iter(units)) if len(units) == 1 else None,
-        periods=periods,
-        values=values,
+        periods=list(columns),
+        values=list(values.values()),
         unmatched_rows=[r for e in extracts for r in e.unmatched_rows],
-        warnings=warnings,
+        warnings=list(dict.fromkeys(warnings)),
+        columns=columns,
     )
