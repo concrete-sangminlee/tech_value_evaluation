@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from tve_engine.money import format_money
 
 from ... import clock
 from ...auth import Role
@@ -311,7 +312,8 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def valuation(request: Request, pid: str) -> Response:
         await check_csrf(request)
         result = service.run_valuation(user_of(request), pid)
-        flash(request, f"기술가치 {result.tech_value:,.1f}{result.meta.currency_unit.value}")
+        unit = result.meta.currency_unit
+        flash(request, f"기술가치 {format_money(result.tech_value, unit)}{unit.value}")
         return back(pid, "#valuation")
 
     async def _archive(request: Request, params: Any) -> Response:

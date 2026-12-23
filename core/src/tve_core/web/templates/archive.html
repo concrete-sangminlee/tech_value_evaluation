@@ -39,7 +39,7 @@
     <td>{{ '%.2f%%' % (e.discount_rate * 100) if e.discount_rate is not none else '—' }}</td>
     <td>{{ '%.2f%%' % (e.contribution * 100) if e.contribution is not none else '—' }}</td>
     <td>{{ '%.2f%%' % (e.royalty_rate * 100) if e.royalty_rate is not none else '—' }}</td>
-    <td>{{ '{:,.1f}'.format(e.concluded_value) if e.concluded_value is not none else '미산정' }}</td>
+    <td>{{ (e.concluded_value|money(e.currency_unit)) ~ ' ' ~ (e.currency_unit or '') if e.concluded_value is not none else '미산정' }}</td>
     <td>{{ {'issued': '발행', 'reviewed': '검토 완료', 'draft': '초안'}.get(e.report_status, e.report_status or '—') }}</td>
   </tr>
   {% endfor %}

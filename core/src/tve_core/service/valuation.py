@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from tve_engine import ValuationInput, evaluate_full
 from tve_engine.models import ValuationResult
+from tve_engine.money import format_money
 
 from ..agents.proposals import Proposal
 from ..agents.registry import ANALYSIS_ORDER
@@ -277,6 +278,7 @@ class ValuationLayer(JobsLayer):
                     else result.get("tech_value"),
                     "changes": changes,
                     "baseline": baseline,
+                    "unit": (result.get("meta") or {}).get("currency_unit") or "",
                     "first": previous is None,
                 }
             )
@@ -360,7 +362,7 @@ class ValuationLayer(JobsLayer):
                 "valuation",
                 NodeStatus.DONE,
                 user,
-                f"기술가치 {evaluation.result.tech_value:,.1f}",
+                "기술가치 " + format_money(evaluation.result.tech_value, inp.meta.currency_unit),
             )
         return evaluation.result
 

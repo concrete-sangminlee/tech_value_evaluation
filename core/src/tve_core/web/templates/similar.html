@@ -44,7 +44,7 @@
       <td>{{ fmt(e.discount_rate, 'rate') }}</td>
       <td>{{ fmt(e.contribution, 'rate') }}</td>
       <td>{{ fmt(e.royalty_rate, 'rate') }}</td>
-      <td>{{ '{:,.1f}'.format(e.concluded_value) if e.concluded_value is not none else '—' }}</td>
+      <td>{{ (e.concluded_value|money(e.currency_unit)) ~ ' ' ~ (e.currency_unit or '') if e.concluded_value is not none else '—' }}</td>
       <td>{{ {'issued': '발행', 'reviewed': '검토 완료', 'draft': '초안'}.get(e.report_status, e.report_status or '—') }}</td>
     </tr>
     {% endfor %}

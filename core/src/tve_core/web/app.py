@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
+from tve_engine.money import format_money
 
 from ..agents.proposals import FINDING_TOPICS, PARAMETERS
 from ..auth import AuthorizationError, User
@@ -118,6 +119,7 @@ def create_app(service: ProjectService | None = None) -> FastAPI:
 
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.filters["kst"] = kst
+    templates.env.filters["money"] = lambda value, unit: format_money(value, unit or "")
     templates.env.globals.update(
         PARAMETERS=PARAMETERS,
         FINDING_TOPICS=FINDING_TOPICS,
