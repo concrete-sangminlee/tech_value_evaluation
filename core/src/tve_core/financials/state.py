@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from tve_engine.models import CurrencyUnit
 
@@ -14,6 +14,17 @@ from .periods import Period
 
 Columns = Sequence[tuple[int, Period]]
 _NONE = Marks()
+
+
+@dataclass(frozen=True)
+class Level:
+    """번호가 적힌 단락 하나. 제목에 적힌 표시는 그 단락이 끝날 때까지 남는다."""
+
+    shape: str  # 번호의 모양. 번호 없이 '당사'라고 적은 제목이면 빈 글
+    order: int = 0
+    marks: Marks = _NONE
+    flow: str = ""
+    own: bool = False  # '당사 재무현황': 바깥 단락의 '경쟁사'가 이 안에는 걸리지 않는다
 
 
 @dataclass
@@ -42,7 +53,10 @@ class Section:
     unit_blocked: bool = False  # 다루지 않는 단위(십억원, 달러 등)가 적혀 있다
     header: Header = field(default_factory=Header)
     fresh: bool = False  # 제목을 읽은 뒤 아직 금액 행이 없다 (두 줄 제목인지 가린다)
+    states: tuple[str, ...] = ()  # 연도 줄 바로 위에 적힌 '실적 실적 추정'
     adjacent: bool = False  # 제목을 읽은 뒤 숫자가 적힌 행이 하나도 없다
+    # 달이 적혔지만 표의 기간인지 모르는 줄의 경고와 그 해. 새 제목이 오면 지운다
+    month_line: tuple[str, int | None] = ("", None)
     unsure: str = ""  # 값을 읽은 뒤에 나온, 뜻을 모르는 줄. 바로 아래의 표에 경고를 붙인다
     page: int | None = None  # 마지막으로 계정 행을 읽은 쪽
     inherited: bool = False  # 앞 표에서 이어받은 제목
@@ -57,10 +71,10 @@ class Section:
     caption_text: str = ""  # 그 소제목
     caption_depth: int = 0  # 소제목이 놓인 단락의 깊이
     caption_used: bool = False  # 그 아래에서 숫자가 적힌 행을 읽었다
-    caption_read: bool = False  # 그 가운데 재무제표의 계정이 있었다
+    caption_read: bool = False  # 그 가운데 열마다 분기나 추정을 적지 않은 표가 있었다
     caption_grouped: bool = False  # 소제목 바로 아래에 재무제표 이름이 왔다. 둘 이상의 제목이다
     change_above: bool = False  # 연도 줄 위에 '증감'이 홀로 적혀 있었다. 두 열일 수 있다
-    levels: tuple[tuple[str, int], ...] = ()  # 지금까지 나온 단락 번호의 모양과 순서
+    levels: tuple[Level, ...] = ()  # 지금 놓인 단락. 바깥 단락부터 적는다
     renamed: str = ""  # '재무상태'처럼 이름으로만 된 줄. 기간 제목이 오면 새 표의 이름이다
     sheet_marks: Marks = _NONE  # 시트나 파일 이름에 적힌 표시
     foreign: str = ""  # 제목 행 첫 칸에 적힌 '경쟁사'
@@ -73,6 +87,7 @@ class Section:
     not_money: str = ""  # '%'처럼 금액이 아닌 단위
     rates: str = ""  # '성장성 분석'처럼 비율일 수 있는 표의 이름
     flow: str = ""  # '자산부채의 변동'처럼 잔액이 아니라 변동액을 적은 표의 이름
+    balances: bool = False  # 바로 앞의 이름이 '재무상태표'다. 바깥 단락이 현금흐름표여도 잔액이다
     name_dates: tuple[Period, ...] = ()  # 시트 이름에 적힌 해. 표에 해가 없을 때만 쓴다
     file_dates: tuple[Period, ...] = ()  # 파일 이름에 적힌 해. 문서에 해가 없을 때만 쓴다
     group_account: str = ""  # 앞 칸에 적힌 묶음 이름이 계정이면 그 이름: '매출액 | 내수', '| 합계'
@@ -89,7 +104,23 @@ class Section:
 
     @property
     def marks(self) -> Marks:
-        return self.title.over(self.caption).over(self.sheet_marks)
+        return self.title.over(self.caption).over(self.outer_marks).over(self.sheet_marks)
+
+    @property
+    def outer_marks(self) -> Marks:
+        """지금 놓인 단락의 제목들에 적힌 표시. 안쪽 단락의 것을 앞세운다."""
+        marks, own = _NONE, False
+        for level in reversed(self.levels):
+            outer = replace(level.marks, foreign="") if own else level.marks
+            marks, own = marks.over(outer), own or level.own
+        return marks
+
+    @property
+    def changes(self) -> str:
+        """잔액이 아니라 변동액을 적은 표나 단락의 이름."""
+        if self.balances:
+            return self.flow
+        return self.flow or next((x.flow for x in reversed(self.levels) if x.flow), "")
 
 
 @dataclass(frozen=True)

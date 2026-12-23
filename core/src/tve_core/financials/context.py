@@ -86,12 +86,16 @@ class ContextReader(HeaderReader):
         source.rates = section.rates
         if section.unsure and not source.doubts:
             source.doubts.append(section.unsure)
+        told, year = section.month_line
+        if told and (year is None or not source.years or year in source.years):
+            source.doubts.append(told)
         self.sources.append(source)
         for note in self._notes_above:
             self._add_note(source, note)
         self._notes_above = []
         for s in self._targets(section):
-            s.source, s.above, s.doubts, s.unsure = len(self.sources) - 1, (), (), ""
+            s.source, s.above, s.doubts = len(self.sources) - 1, (), ()
+            s.unsure, s.month_line = "", ("", None)
         self._doubt_plan(section, source)
 
     def _doubt_plan(self, section: Section, source: Source) -> None:

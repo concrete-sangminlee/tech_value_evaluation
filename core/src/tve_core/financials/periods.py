@@ -66,6 +66,7 @@ class HeaderCell(BaseModel):
     # word 열: label(과목·구분), total(합계). note 열: code(계정 코드)
     holds: str = ""
     change: bool = False  # 두 해의 증감을 적는 열. 금액으로 다시 계산해 맞는지 본다
+    versus: bool = False  # '전년대비', 'YoY': 증감액일 수도 증감률일 수도 있다
 
 
 _MONTH = r"(?:0?[1-9]|1[0-2])(?!\d)(?!\s*(?:분기|개월|개년|Q))"
@@ -167,7 +168,7 @@ _TOKENS = re.compile(
     r"|(?P<note>(?:비고\s*)?(?:(?:관련|참고)\s*)?주\s*[석기](?:\s*(?:번호|사항|No\.?))?|주(?![가-힣])"
     r"|참조|Notes?(?![A-Za-z]))"
     rf"|(?P<average>{_AVERAGE})|(?P<share>구성비율?|비율|비중|%)|(?P<remark>비\s*고)"
-    r"|(?P<word>계정\s*과목|과\s*목|구\s*분|계정명?|항\s*목|내\s*역|단\s*위|금\s*액|세\s*부|합\s*계|소\s*계"
+    r"|(?P<word>계\s*정\s*과\s*목|과\s*목|구\s*분|계\s*정(?:\s*명)?|항\s*목|내\s*역|단\s*위|금\s*액|세\s*부|합\s*계|소\s*계"
     r"|원(?![가-힣])|천원|백만원|억원)"
     r"|(?P<gap>[\s/·:,|~]+)",
     re.IGNORECASE,
@@ -203,6 +204,7 @@ def _one_column(text: str) -> str:
             return f"{m[1]} "
         return "증감률 " if m[1].replace(" ", "").startswith(("증", "변")) else f"{m[1]} 증감률 "
 
+    text = re.sub(r"%\s*증\s*감(?!\s*[가-힣])", "증감률", text)  # '% 증감'
     return _RATE_UNIT.sub(rate, _VERSUS_AFTER.sub(r"\1 ", text))
 
 
@@ -311,7 +313,8 @@ def scan_header(text: str) -> list[HeaderCell] | None:
             flush()
             if joined and not g["versus"]:
                 out.pop()
-            out.append(HeaderCell(kind="skip", holds="rate" if g["rate"] else "", change=True))
+            holds, alone = "rate" if g["rate"] else "", bool(g["versus"])
+            out.append(HeaderCell(kind="skip", holds=holds, change=True, versus=alone))
         elif g["share"]:
             flush()  # '증감 비율', '증감액 %'의 비율은 증감률이다
             change = bool(out) and out[-1].change and not out[-1].holds

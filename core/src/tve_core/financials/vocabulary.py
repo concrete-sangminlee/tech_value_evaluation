@@ -48,13 +48,14 @@ _LATIN = re.compile(
 )
 _WORD = re.compile(r"\(주\)|[가-힣]+|[A-Za-z][A-Za-z\-/&]*")
 _TITLE = re.compile(_FINANCIAL)
+_ATTACHED = re.compile(r"주석\S*\s.*재무제표의\s*일부")  # '별첨 주석은 본 재무제표의 일부입니다'
 _COMPANY_END = re.compile(
     r"[가-힣A-Za-z&]+(?:테크|텍|전자|산업|바이오|시스템즈?|소프트|솔루션즈?|화학|제약|정밀|기계|소재|엔지니어링"
     r"|코리아|홀딩스|그룹|인터내셔널|네트웍스|물산|상사|건설|에너지|머티리얼즈|랩스?|메디칼|모빌리티|로보틱스)"
 )
 # 회사 자신의 표라도 한 해의 결산값이 아님을 알리는 말
 _CONDITION = re.compile(
-    r"시나리오|낙관|비관|보수적|민감도|합병\s?기준|가정|(?<![가-힣])가상|모의|예시|샘플|손익\s?분기점|신고용|정상화"
+    r"시나리오|낙관|비관|보수적|민감도|합병\s?기준|(?<![가-힣])가정(?!용)|(?<![가-힣])가상|모의|예시|샘플|손익\s?분기점|신고용|정상화"
     r"|(?:합병|분할|인수|증자|투자|수정|(?:결산|세무)?\s?조정)\s?(?:전|후)(?![가-힣])"
     r"|(?<![A-Za-z])(?:Pro[\s\-]?forma|(?:Base|Best|Worst)\s?case)",
     re.IGNORECASE,
@@ -112,7 +113,7 @@ def strange_words(text: str, *, above: bool = False) -> str:
     s = normalize(text)
     words = _WORD.findall(s)
     strange = _strange(words)
-    if not strange or len(words) > 7:
+    if not strange or len(words) > 7 or _ATTACHED.search(s):
         return ""
     if above:
         return " ".join(strange) if len(words) <= 4 else ""

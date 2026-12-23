@@ -15,6 +15,7 @@ from .context import ContextReader
 from .state import Dropped, Row
 
 _FAR = 10_000  # 옆 해의 금액이 이보다 크면 두 자리 이하의 숫자는 주석 번호일 수 있다
+_NEAR = 100  # 오른쪽 끝에 비고 열이 있으면 이만한 금액 옆의 작은 숫자도 주석 번호일 수 있다
 _NOTE_DOUBT = (
     "작은 숫자가 주석 번호이고 한 해의 금액이 빈 행일 수 있습니다. 금액과 기간을 원문과 비교하세요"
 )
@@ -99,7 +100,9 @@ class CheckReader(ContextReader):
         written = [c for c in header.order() if c.holds != "text"]
         ends = header.known and written[-1].period is not None
         small = ends and len(amounts) > 1 and SMALL.match(tokens[-1]) and last
-        if small and amounts[-1] == last and amounts[-2] >= _FAR:
+        remark = not header.width and header.known and header.order()[-1].holds == "text"
+        far = max(_NEAR, 5 * abs(last or 0)) if remark else _FAR
+        if small and amounts[-1] == last and amounts[-2] >= far:
             self._doubtful.append(block)  # '감가상각비 12,000 5'의 5는 주석 번호일 수 있다
         if header.has_note or not fit.amounts or not SMALL.match(tokens[0]):
             return

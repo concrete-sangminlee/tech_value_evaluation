@@ -49,7 +49,10 @@ from .titles import (
     noted,
     openings,
     overlaid,
+    quarters_and_year,
+    state_marks,
     tailed,
+    with_states,
     with_years,
 )
 from .units import strip_unit
@@ -426,7 +429,9 @@ class HeaderReader:
         text = strip_unit(text)
         lead = bool(lead_word(text))
         scanned = scan_header(text)
-        if self._text_marks(section, i, text):
+        if self._text_marks(section, i, text) or self._read_states(section, i, text):
+            return True
+        if self._read_quarters(section, i, text):
             return True
         if (fitted := self._second_line(section, text, scanned)) is not None:
             return fitted
@@ -537,6 +542,7 @@ class HeaderReader:
         divided = section.change_above if section.fresh else self._change_above(section)
         if _is_split_after(scanned) and (divided or (section.fresh and any(c.change for c in old))):
             columns, divided = with_change([c for c in columns if not _is_extra(c)]), False
+        columns, section.states = with_states(columns, section.states), ()
         self._set_header(section, Header(cells=tuple(enumerate(columns))))
         section.change_above = divided
         return True
@@ -593,6 +599,34 @@ class HeaderReader:
             for _ in range(each if c.period else 1)
         ]
         section.header = replace(section.header, cells=tuple(enumerate(cells)))
+        return True
+
+    def _read_states(self, section: Section, i: int, text: str) -> bool:
+        """연도 줄의 바로 아래나 위에 해마다 하나씩 적힌 '(실적) (실적) (추정)' 줄."""
+        states, header = state_marks(text), section.header
+        years = sum(1 for _, p in header.periods if p.year)
+        if not states or header.width:
+            return False
+        if section.fresh and section.adjacent and years == len(states):
+            cells = with_states([c for _, c in header.cells], states)
+            section.header = replace(header, cells=tuple(enumerate(cells)))
+            return True
+        below = self.blocks[i + 1].text if i + 1 < len(self.blocks) else ""
+        dates = [c.period for c in scan_header(strip_unit(below)) or [] if c.period]
+        if len(dates) != len(states) or not all(p.year and not p.note for p in dates):
+            return False
+        section.states = tuple(states)
+        return True
+
+    def _read_quarters(self, section: Section, i: int, text: str) -> bool:
+        """'구분 1분기 2분기 3분기 4분기 연간' 줄. 아래 행의 숫자도 다섯이어야 한다."""
+        above = [p for _, p in section.header.periods] if section.fresh else []
+        years = {p.year for p in (*above, *section.dates) if p.year}
+        known = years.pop() if len(years) == 1 else None
+        cells = quarters_and_year(text, known)
+        if not cells or self._tokens_below(i) != len(cells):
+            return False
+        self._set_header(section, Header(cells=tuple(enumerate(cells))))
         return True
 
     def _text_shares(self, section: Section, scanned: list[HeaderCell], text: str) -> None:

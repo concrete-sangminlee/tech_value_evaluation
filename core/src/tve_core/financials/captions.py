@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from ..evidence.verify import compact, normalize
 from .accounts import ENUM_PREFIX, match_account
-from .partial import part_of_year
+from .partial import is_other_matter, names_amounts, part_of_year
 from .periods import Period, one_period, scan_header
 from .spelling import period_count, title_texts
 from .titles import is_dated_event, is_event, is_table_name
@@ -86,7 +86,7 @@ _PART = re.compile(
     r"사업부|부문별|(?:^|[\dA-Z가-힣]\s?)(?:공장|지점|호점|부문)(?![가-힣])|대상\s?기술|해당\s?기술"
     r"|(?:제품|상품|품목|지역|거래처|고객|프로젝트|과제)(?:별|군)|대상\s?(?:제품|사업)|적용\s?제품"
 )
-_SENTENCE = re.compile(r"[.。]$|[가-힣](?:다|음|임|함|됨|며|고)$")
+SENTENCE = re.compile(r"[.。]$|[가-힣](?:다|음|임|함|됨|며|고)$")
 _ANNOUNCE = re.compile(r"(?:다음|아래|하기)(?:와|과|의)?\s|(?:같다|같습니다|같음)[.]?$")
 # 읽는 값의 뜻을 바꾸지 않는 줄: 쪽 번호, 서명, 감사와 회계기준 표시, 주석이 붙어 있다는 안내
 _HARMLESS = re.compile(
@@ -230,7 +230,9 @@ def marks_of(text: str, *, months: bool = True) -> Marks:
     found = _PARTIAL.search(_FOUR_QUARTERS.sub(" ", s))
     partial = compact(found[0]) if found else ""
     years = {int(a or f"20{b}") for a, b in _YEARS.findall(s)}
-    if months and not partial:
+    if months and partial and is_other_matter(s):
+        partial = ""  # '상반기 종업원 23명'
+    elif months and not partial and names_amounts(s) and not is_other_matter(s):
         partial, year = part_of_year(s)
         years = {year} if year else years
     foreign = foreign_word(s)
@@ -290,6 +292,11 @@ def company_name(text: str) -> str:
     """'(주)가나다', '회사명: 가나다'에 적힌 회사 이름."""
     s = normalize(text)
     found = _COMPANY_LABEL.search(s) if not _COMPANY.search(s) else _COMPANY.search(s)
+    if found and re.search(
+        r"(?:[가-힣](?:은|는)|(?:회사|법인|상호)명?)\s+(?:(?:주식|유한)회사|\(주\))$", found[0]
+    ):
+        # '우리는 주식회사 가나다의 …', '회사명 (주)가나다'
+        found = _COMPANY.search(s, found.end(found.lastindex or 0)) or found
     name = next((g for g in found.groups() if g), "") if found else ""
     name = re.sub(r"(?<=[가-힣A-Za-z]{2})(?:의|은|는|와|과)$", "", name)
     return "" if len(name) < 2 or _NOT_COMPANY.search(name) or _NOT_COMPANY.search(s) else name
@@ -315,6 +322,19 @@ def dated_title(text: str) -> tuple[str, Period | None] | None:
             if period is not None and period.year is not None:
                 return title, period
     return None
+
+
+def month_doubt(text: str) -> tuple[str, int | None]:
+    """'2025년 9월 매출 100억 돌파'처럼 달이 적혔지만 표의 기간인지 모르는 줄의 경고와 그 해."""
+    bare = without_number(strip_unit(text))
+    month, year = part_of_year(bare)
+    if not month or is_harmless(bare) or is_other_matter(bare) or names_amounts(bare):
+        return "", None
+    told = (
+        f"'{bare[:60]}' 아래의 값입니다. 이 글에 적힌 달이 아래 표의 기간이면 한 해 전체의 "
+        "값이 아니니 확인하세요"
+    )
+    return told, year
 
 
 def is_harmless(text: str) -> bool:
@@ -387,7 +407,7 @@ def _doubt(bare: str, marks: Marks) -> str:
         return written + f"'{word}'의 조건을 붙인 값이면 결산값이 아니니 확인하세요"
     if _PROVISIONAL.search(bare):
         return written + "확정하지 않은 결산값일 수 있으니 확인하세요"
-    if _SENTENCE.search(bare) and not _ANNOUNCE.search(bare):
+    if SENTENCE.search(bare) and not _ANNOUNCE.search(bare):
         if marks.foreign or marks.forecast or marks.partial:
             return (
                 written + "이 글이 아래 표를 설명한 것이면 회사 자신의 한 해 결산값인지 확인하세요"
@@ -407,7 +427,7 @@ def _named(bare: str, marks: Marks) -> Caption:
     s = re.sub(r"[()\[\]<>%]", "", compact(bare))
     if _ANNOUNCE.search(bare):
         return Caption(marks, title=True)
-    if _SENTENCE.search(bare) or len(words) > 8:
+    if SENTENCE.search(bare) or len(words) > 8:
         # 본문의 한 문장이다. 표의 이름이 아니므로 표시를 아래 표에 붙이지 않는다
         return Caption(unknown=not is_harmless(bare))
     if re.fullmatch(r"(?:연결|별도|개별)(?:기준|재무제표)?", s):
@@ -424,6 +444,8 @@ def _named(bare: str, marks: Marks) -> Caption:
         named = marks != Marks() and is_table_name(bare) and not match_account(bare)
         return Caption(marks, title=named) if named else Caption()
     period = one_period(bare)
+    if period is not None and period.note and marks.partial and re.search(r"실적|결산", bare):
+        return Caption(marks, title=True)  # '2025년 3분기 실적'
     if period is not None:
         return Caption()  # 날짜만 적힌 줄은 기간 제목을 읽을 때 적어 둔다
     if marks.foreign:

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from itertools import groupby
@@ -37,6 +38,7 @@ from .captions import (
     is_known_group,
     marks_in_name,
     marks_of,
+    month_doubt,
     name_year,
     read_caption,
     statement_title,
@@ -78,7 +80,7 @@ from .periods import (
     scan_header,
     title_texts,
 )
-from .scope import mark_used, next_statement, open_level, set_caption
+from .scope import mark_used, next_statement, open_level, set_caption, softened
 from .signs import by_count, fit_signs
 from .state import Dropped, Row, Section, Source
 from .titles import EVENT_LABEL, headed, is_event
@@ -221,8 +223,14 @@ class StatementReader(CheckReader):
         from_text = self.rows[before:]
         del self.rows[before:]
         after = self._flow
+        # 같은 행이 글줄과 표에 같은 수만큼 나오면 차례로 짝짓는다
+        texts = Counter(compact(self.blocks[i].text) for rows in tables.values() for i in rows)
+        places = {k: found for k, found in states.items() if len(found) in (1, texts[k])}
+        passed: Counter[str] = Counter()
         for rows in tables.values():
-            self._flow, self._last_table = self._state_of_table(rows, states, after), None
+            here = {k: found[min(passed[k], len(found) - 1)] for k, found in places.items()}
+            self._flow, self._last_table = self._state_of_table(rows, here, states, after), None
+            passed.update(compact(self.blocks[i].text) for i in rows)
             self._ruled = True
             for i in rows:
                 self._block(i)
@@ -233,13 +241,17 @@ class StatementReader(CheckReader):
         self.rows.extend(r for r in from_text if compact(r.block.text) not in read)
 
     def _state_of_table(
-        self, rows: list[int], states: dict[str, list[Section]], after: Section
+        self,
+        rows: list[int],
+        here: dict[str, Section],
+        states: dict[str, list[Section]],
+        after: Section,
     ) -> Section:
         """표의 금액 행과 같은 글줄을 찾아 그 자리의 단위·기간을 쓴다."""
         for i in rows:
-            same = states.get(compact(self.blocks[i].text), [])
-            if len(same) == 1 and amount_tokens(self.blocks[i].cells or ()):
-                return replace(same[0])
+            same = here.get(compact(self.blocks[i].text))
+            if same is not None and amount_tokens(self.blocks[i].cells or ()):
+                return replace(same)
         every = [s for group in states.values() for s in group]
         if any((s.unit, s.header) != (after.unit, after.header) for s in every if s.unit):
             return Section(where=after.where, sheet_marks=after.sheet_marks)
@@ -273,7 +285,9 @@ class StatementReader(CheckReader):
         # 금액을 읽은 표 뒤에 글이 있고 제목 줄이 다시 나오면 다른 표다. 앞 표의 단위를 잇지 않는다
         stale, again = section.unit_stale, section.unit_used and section.used and section.above
         section.unit_stale = stale or (bool(again) and not self._ruled)
-        header = self._read_header(section, i)
+        # '2025년 3분기 실적'은 열의 제목이 아니라 아래에 놓인 표들의 제목이다
+        named = alone and re.search(r"실적|결산", text) and read_caption(text).marks.partial
+        header = not (named and one_period(text)) and self._read_header(section, i)
         section.unit_stale &= stale
         if header:
             titles = list(block.cells or (text,))
@@ -359,6 +373,7 @@ class StatementReader(CheckReader):
                 s.unit, s.unit_blocked, s.not_money = None, False, ""
             s.dates = (period,) if period else ()
             s.flow, s.renamed = title if title == "현금흐름표" else "", ""
+            s.balances = title in ("재무상태표", "대차대조표")
             # 해와 달이 함께 적혀 있으면 그 해에만 걸리는 날짜로 읽는다
             s.title, s.titled = marks_of(strip_unit(text), months=period is None), True
             if s.used and not again:
@@ -387,18 +402,18 @@ class StatementReader(CheckReader):
             if all(re.fullmatch(r"\d{1,2}", t) for t in tokens) and not match_account(text):
                 self._add_doubt(section, read_caption(text).doubt)
             return False
-        found = read_caption(text)
+        found, month = read_caption(text), month_doubt(text)
         for s in self._targets(section):
             open_level(s, text)
             if found.title:
-                over = set_caption(s, found.marks, text)
+                over = set_caption(s, softened(found.marks, text), text)
                 s.title, s.renamed = Marks(), ""
             elif is_plain_title(without_number(strip_unit(text))):
                 s.renamed = text  # 표 안의 묶음 이름일 수도 있다. 기간 제목이 오면 새 표로 본다
             if found.marks.basis:
                 s.caption = replace(s.caption, basis=found.marks.basis)
             if found.title or found.flow:
-                s.flow = found.flow
+                s.flow, s.balances = found.flow, False
             if found.title:
                 s.unit_stale, s.doubts, s.rates = s.unit_used, (), found.rates
                 s.doubts = (over,) if over else ()
@@ -409,6 +424,7 @@ class StatementReader(CheckReader):
             each = found.columns == len(s.header.periods) and not s.header.width
             columns = found.columns and not (under and each)
             unknown = found.unknown and not (s.pending or told or under)
+            s.month_line = month if month[0] else s.month_line
             if found.title or columns or unknown:
                 self._expect_header(s, text, found.columns)
             if found.rates not in ("", SURE_RATES, MAYBE_RATES):
@@ -465,7 +481,7 @@ class StatementReader(CheckReader):
         label = strip_unit(row_label(block.cells or [text[: mark.start] + ")"])).strip("() ")
         if label and any(parse_number(c) is not None and one_period(c) is None for c in rest):
             return self._row_unit(section, mark)
-        if "주당" in text:
+        if "주당" in strip_unit(text):
             return None  # '주당순이익 (단위: 원)'은 표 전체의 단위가 아니다
         if mark.alone and label and not section.adjacent and not self._starts_table(i):
             return None  # 금액이 빈 '종업원 급여(원)' 행
@@ -825,8 +841,8 @@ class StatementReader(CheckReader):
             return f"금액이 아니라 '{unit.not_money}' 단위로 적혀 있어"
         if foreign := section.foreign or section.marks.foreign:
             return f"'{foreign}' 표시 아래에 있어 회사 자신의 값인지 알 수 없어"
-        if section.flow and account in _BALANCES:
-            return f"잔액이 아니라 변동액을 적은 '{section.flow}' 아래에 있어"
+        if section.changes and account in _BALANCES:
+            return f"잔액이 아니라 변동액을 적은 '{section.changes}' 아래에 있어"
         if part := label_part(label):
             return f"이름에 붙은 '({part})'이 계정의 일부이거나 다른 뜻일 수 있어"
         return ""

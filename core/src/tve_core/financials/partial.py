@@ -55,7 +55,22 @@ _AS_OF = re.compile(
     r"(?:월\s*말?|\d[./]\s*\d{1,2}\.?|일)\s*(?:기준(?!일)|현재)"
 )  # '9월말 기준으로 작성'
 _ENDED = re.compile(r"[.。]$|[가-힣](?:다|음|임|함|됨|며|고)$")
+# 기간을 뺀 글이 재무 표를 두고 한 말인지 가린다. 우리말은 이름의 끝에 온 말이 무엇인지를 정한다
+_FINANCE = re.compile(
+    r"실적|손익|재무|매출|결산|금액|누적|누계|시산표|잔액|계산서|명세서|대차|현금흐름|원가|비용|자산|부채|자본|이익"
+    r"|경영|영업|회계|월차|월간"
+)
+_GENERIC = re.compile(
+    r"(?:\(주\)|주식회사|유한회사)\s*[가-힣A-Za-z0-9&]+|[가-힣A-Za-z0-9&]+\s*(?:\(주\)|주식회사|유한회사)"
+    r"|(?:현황|상황|상태표?|자료|정보|내역|요약|보고서?|추이|추세|비교|표|제표|기준|현재|기말|기간|당기|전기|당사|자사"
+    r"|제|기|신청|대상|기업|회사|단위|연결|별도|개별|감사|주요|최근|별|말|월|년도?|분|일|부터|까지|및|의|와|과|원|천원"
+    r"|백만원|억원|분기|반기)(?![가-힣])"
+)
+_OTHER_SPAN = re.compile(r"(?!회계|결산|대상|해당)[가-힣]{2,}\s?기간|종업원|임직원|인원|\d\s?명")
 _ABOUT_AMOUNT = re.compile(r"실적|손익|재무|매출|기준|누적|누계|결산|금액")
+
+
+_WRITTEN_MONTH = re.compile(rf"{_DASHED.pattern}|{_SHORT_NAME.pattern}|\d+")
 
 
 def _year(text: str | None) -> int | None:
@@ -75,6 +90,21 @@ def _months(m: re.Match[str]) -> int:
 def without_range(text: str) -> str:
     """'2025.1.1~2025.9.30 손익'에서 범위를 뺀 글. 시작과 끝을 두 기간으로 세지 않게 한다."""
     return _RANGE.sub(" ", normalize(text))
+
+
+def is_other_matter(text: str) -> bool:
+    """'연구기간 2025.4~2025.12', '종업원 23명(2025년 9월)'처럼 금액의 기간이 아닌 글인가."""
+    s = normalize(text)
+    if _HAPPENED.search(s) and not _AS_OF.search(s):
+        return True
+    return bool(_OTHER_SPAN.search(s)) and not _FINANCE.search(s)
+
+
+def names_amounts(text: str) -> bool:
+    """기간을 뺀 글이 재무 표의 이름인가: '한빛테크 9월 손익현황'. 기간만 적힌 줄도 그렇다."""
+    s = _WRITTEN_MONTH.sub(" ", _POINT.sub(" ", _PART_WORD.sub(" ", without_range(text))))
+    words = re.findall(r"[가-힣]+", _GENERIC.sub(" ", s))
+    return not words or bool(_FINANCE.search(words[-1]))
 
 
 def part_of_year(text: str) -> tuple[str, int | None]:

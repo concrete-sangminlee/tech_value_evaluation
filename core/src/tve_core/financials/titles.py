@@ -150,6 +150,53 @@ def overlaid(column: HeaderCell, below: Period, *, closing: bool) -> HeaderCell:
     return HeaderCell(period=column.period.model_copy(update=marks))
 
 
+_STATE = re.compile(
+    r"(?P<done>실적치?|결산|확정치?)|(?:추정|예상|전망|계획|예산|목표|잠정)치?|가결산|가마감"
+)
+_QUARTERS = re.compile(
+    r"(?P<head>.*?(?<!\d)1\s*(?:분기|Q)\s+2\s*(?:분기|Q)\s+3\s*(?:분기|Q)\s+4\s*(?:분기|Q))\s+"
+    r"(?:(?P<year>20\d{2})\s*년?도?)?\s*(?P<whole>연간|합계|누계|계)?",
+    re.IGNORECASE,
+)
+
+
+def state_marks(text: str) -> list[str]:
+    """'(실적) (실적) (추정)' 줄에서 해마다의 표시. 결산한 해는 빈 글, 그런 줄이 아니면 빈 목록."""
+    words = re.sub(r"[()\[\]]", " ", text).split()
+    words = words[1:] if words and is_lead_word(words[0]) else words
+    found = [_STATE.fullmatch(w) for w in words]
+    if len(words) < 2 or not all(found):
+        return []
+    return ["" if m and m["done"] else w for m, w in zip(found, words, strict=True)]
+
+
+def with_states(cells: Sequence[HeaderCell], states: Sequence[str]) -> list[HeaderCell]:
+    """해마다의 '실적', '추정'을 기간 열에 더한 제목. 수가 다르면 그대로 준다."""
+    if len(states) != sum(1 for c in cells if c.period):
+        return list(cells)
+    marks = iter(states)
+    return [overlaid(c, Period(note=next(marks)), closing=False) if c.period else c for c in cells]
+
+
+def quarters_and_year(text: str, known: int | None) -> list[HeaderCell]:
+    """'구분 1분기 2분기 3분기 4분기 연간'의 다섯 열. 그런 줄이 아니면 빈 목록.
+
+    known은 윗줄에 적힌 해다. 어느 해인지 모르면 끝 열은 금액으로 쓰지 않는다.
+    """
+    m = _QUARTERS.fullmatch(strip_unit(text).strip())
+    quarters = [c for c in scan_header(m["head"]) or [] if c.kind != "word"] if m else []
+    if not m or not (m["year"] or m["whole"]) or len(quarters) != 4:
+        return []
+    year = int(m["year"]) if m["year"] else known
+    if any(c.period is None or c.period.year for c in quarters):
+        return []
+    dated = [
+        HeaderCell(period=c.period.model_copy(update={"year": year})) for c in quarters if c.period
+    ]
+    whole = HeaderCell(kind="skip", holds="sum") if year is None else None
+    return [*dated, whole or HeaderCell(period=Period(year=year))]
+
+
 def marked_columns(words: Sequence[str], period: Period) -> list[HeaderCell]:
     """한 해 아래에 다시 나뉜 열들. '당사 | 업종평균', '상반기 | 하반기 | 합계', '금액 | 구성비'.
 

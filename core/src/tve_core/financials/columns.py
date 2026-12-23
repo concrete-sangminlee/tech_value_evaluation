@@ -162,6 +162,8 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
     if confirmed is not None:
         if _is_change_from_blank(header, tokens, confirmed):
             return _BLANK_CHANGE
+        if _is_note_and_year(tokens, confirmed):
+            return "첫 숫자가 주석 번호이고 한 해의 금액이 빈 것으로 보여"
         return Fit(confirmed, sure=True)
     if any(c.holds == "unknown" for c in written):
         return "제목에 뜻을 모르는 열이 있고 증감을 계산해 보아도 맞는 자리가 없어"
@@ -175,6 +177,22 @@ def by_order(header: Header, tokens: Sequence[str], noted: bool = False) -> Fit 
     if reason := _rate_for_year(written, tokens, found):
         return reason
     return _doubted(header, tokens, notes, found, noted)
+
+
+def _is_note_and_year(tokens: Sequence[str], found: Assigned) -> bool:
+    """'매출채권 13 18,288 △100%': 13은 주석 번호이고 올해가 빈 행이다. 비율만으로는 맞아 보인다."""
+    amounts = [abs(v or 0) for _, v in found]
+    rate = parse_number(tokens[-1].replace("%", ""))
+    return (
+        len(amounts) == 2
+        and len(tokens) == 3
+        and tokens[0].strip("0") != ""
+        and bool(SMALL.match(tokens[0]))
+        and amounts[0] == parse_number(tokens[0])
+        and amounts[1] >= 1000
+        and rate is not None
+        and abs(rate) == 100
+    )
 
 
 def _is_change_from_blank(header: Header, tokens: Sequence[str], found: Assigned) -> bool:
@@ -220,7 +238,7 @@ def _rate_for_year(written: Sequence[HeaderCell], tokens: Sequence[str], found: 
 
     '재고자산 150,000 △100'은 올해가 비고 지난해가 150,000인 행이다.
     """
-    rates = any(c.change and c.holds == "rate" for c in written)
+    rates = any(c.change and (c.holds == "rate" or c.versus) for c in written)
     amounts = [v for _, v in found if v is not None]
     full = sum(1 for c in written if c.kind != "note" and c.holds != "text")
     if not any(c.change for c in written) or len(amounts) < 2:
@@ -231,7 +249,7 @@ def _rate_for_year(written: Sequence[HeaderCell], tokens: Sequence[str], found: 
     if len(tokens) >= full or last != parse_number(tokens[-1]) or not last or "," in tokens[-1]:
         return ""
     reason = "한 해의 금액이 비고 증감률이 그 자리에 온 것으로 보여"
-    if rates and abs(last) == 100:
+    if abs(last) == 100 and (rates or max(abs(v) for v in others) >= 1000):
         return reason
     pairs = [(a, b) for x, y in combinations(others, 2) for a, b in ((x, y), (y, x)) if b]
     fits = [abs((a / b - 1) * 100 - last) <= 0.51 for a, b in pairs]
@@ -325,7 +343,8 @@ def _doubted(
         if written[-1].kind == "note" and _NOTE_DOT.match(tokens[-1]):
             return Fit(found, _LAST_NOTE_DOUBT)
         full = sum(1 for c in written if c.kind != "note" and c.holds != "text")
-        rates = any(c.change and c.holds == "rate" for c in written) and len(tokens) < full
+        rates = any(c.change and (c.holds == "rate" or c.versus) for c in written)
+        rates = rates and len(tokens) < full
         small = "," not in tokens[-1] and 0 < abs(values[-1] or 0) < 1000
         if rates and (small or _DECIMAL.fullmatch(tokens[-1])):
             return Fit(found, _RATE_DOUBT)

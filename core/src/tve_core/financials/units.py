@@ -14,7 +14,7 @@ _SHORT = r"(?:십\s*억|백\s*만|천|억)(?=\s*(?:[)\],/]|$))"  # '(단위: 백
 _FOREIGN = (
     r"[천백만십억]*\s*(?:미국)?\s*(?:달러|불|엔|위안|유로)|(?:천|백만)?\s*(?:USD|US\$|JPY|EUR|CNY)"
 )
-_COUNT = r"%p?|퍼센트|won(?![A-Za-z])|(?!Unit)[가-힣A-Za-z㎡]{1,4}"
+_COUNT = r"%p?|퍼센트|won(?![A-Za-z])|(?!Unit|주당)[가-힣A-Za-z㎡]{1,4}"
 # 'KRW million', 'million won', '(in thousands of Korean won)', 'KRW 1,000', "KRW'000"
 _EN_WON = r"(?:KRW|(?:Korean\s*)?won(?![A-Za-z])|₩|￦|원)"
 _EN_SCALE = (
@@ -38,9 +38,14 @@ _EN_NAMES = (
     (re.compile(r"th|k(?!rw|orean)|000", re.IGNORECASE), CurrencyUnit("천원")),
 )
 _ITEM = rf"(?:{_ENGLISH}|{_EN_ALONE}|{_WON}|{_SHORT}|{_FOREIGN}|{_COUNT})"
+# '(단위: 백만원, 주당이익: 원)', '(단위: 천원, 단 주당손익은 원)'. 표의 단위는 앞에 적힌 것이다
+_PER_SHARE = (
+    r"(?:\s*[,/·;]?\s*(?P<open>\()?\s*(?:단\s*,?\s*)?(?:1\s*)?주당\s*(?:순|경상|영업|계속사업)?(?:이익|손익|손실|금액|배당금)?"
+    r"\s*(?:은|는)?\s*[:：]?\s*(?:원|₩|￦|KRW)(?(open)\s*\)))"
+)
 _WRITTEN = re.compile(
     rf"(?:금액\s*)?(?:단\s*위|單\s*位|Unit)\s*(?P<sep>[:：;=\-–]?)\s*"
-    rf"(?P<items>{_ITEM}(?:\s*[,/·]\s*{_ITEM})*)",
+    rf"(?P<items>{_ITEM}(?:\s*[,/·]\s*{_ITEM})*){_PER_SHARE}?",
     re.IGNORECASE,
 )
 _BRACKET = re.compile(r"[(\[]([^()\[\]]{1,40})[)\]]")
@@ -58,6 +63,9 @@ _NAMES = {u.value: u for u in CurrencyUnit} | {
     "백만": CurrencyUnit("백만원"),
     "억": CurrencyUnit("억원"),
 }
+
+
+_CURRENCY = {"₩", "￦", "KRW", "won", "Won"}
 
 
 @dataclass(frozen=True)
@@ -78,7 +86,9 @@ def find_unit(text: str) -> UnitMark | None:
         if english := _EN_ITEM.search(m["items"]):
             return UnitMark(english[0], m.start(), m.end(), _english_unit(english[0]))
         items = [compact(x) for x in re.split(r"[,/·]", m["items"])]
-        found = next((x for x in items if x in _NAMES), None)
+        known = [x for x in items if x in _NAMES]
+        # '(단위: KRW, 백만원)', '₩, 백만원'은 통화와 배수를 나누어 적은 것이다
+        found = next((x for x in known if x not in _CURRENCY), known[0] if known else None)
         if found == "KRW" and re.match(r"\s*['’]?[A-Za-z\d]", text[m.end() :]):
             return UnitMark(found, m.start(), m.end(), None)  # 뒤의 배수를 읽지 못했다
         if found:
