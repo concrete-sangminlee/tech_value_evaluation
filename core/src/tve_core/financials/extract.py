@@ -19,10 +19,9 @@ from tve_engine.models import CurrencyUnit
 from ..documents.models import Anchor, Block, Document
 from .periods import (
     Period,
-    closing_month,
     latest_full_year,
     one_period,
-    period_name,
+    period_namer,
     period_warnings,
 )
 from .reader import Row, StatementReader
@@ -78,7 +77,7 @@ class FinancialExtract(BaseModel):
         if text in self.periods or (period := one_period(text)) is None:
             return text
         columns = self.named_columns()
-        name = period_name(period, closing_month(columns.values()))
+        name = period_namer(columns.values())(period)
         if name in columns:
             return name
         # 기수와 날짜가 함께 적힌 열은 이름이 연도다. 적힌 항목이 모두 같은 열을 찾는다
@@ -104,10 +103,10 @@ def extract_financials(document: Document) -> FinancialExtract:
     warnings = list(reader.warnings)
     rows = _apply_only_unit(reader, warnings)
     columns = _named(reader.periods)
-    closing = closing_month(columns.values())
+    name = period_namer(reader.periods)
     values: dict[tuple[str, str], FinancialValue] = {}
     for r in rows:
-        period = period_name(r.period, closing)
+        period = name(r.period)
         values.setdefault(  # 같은 값이 표와 글줄에 두 번 나오면 먼저 읽은 것을 쓴다
             (r.account, period),
             FinancialValue(
@@ -123,11 +122,7 @@ def extract_financials(document: Document) -> FinancialExtract:
         )
     accounts = {account for account, _ in values}
     for d in reader.dropped:
-        read = (
-            (d.account, period_name(d.period, closing)) in values
-            if d.period
-            else (d.account in accounts)
-        )
+        read = (d.account, name(d.period)) in values if d.period else (d.account in accounts)
         if not read:
             warnings.append(
                 f"'{d.text[:60]}' 행은 {d.reason} 값을 쓰지 않았습니다. 원문을 보고 직접 입력하세요"
@@ -149,14 +144,14 @@ def extract_financials(document: Document) -> FinancialExtract:
 
 
 def _named(periods: Iterable[Period]) -> dict[str, Period]:
-    """기간 이름 → 기간. '2025'와 '2025.12.31'처럼 같은 이름이면 월을 아는 쪽을 남긴다."""
+    """기간 이름 → 기간. '2025'와 '2025.12.31'처럼 같은 이름이면 한쪽만 아는 월을 채워 둔다."""
     distinct = list(dict.fromkeys(periods))
-    closing = closing_month(distinct)
+    name_of = period_namer(distinct)
     out: dict[str, Period] = {}
     for p in distinct:
-        name = period_name(p, closing)
-        if name not in out or (out[name].month is None and p.month is not None):
-            out[name] = p
+        old = out.setdefault(name_of(p), p)
+        known = {"month": old.month or p.month, "basis": old.basis or p.basis}
+        out[name_of(p)] = old.model_copy(update=known)
     return out
 
 
@@ -229,15 +224,15 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
             {n: Period(column=f"문서{i} {n}") if p.column else p for n, p in columns.items()}
             for i, columns in enumerate(per_document, start=1)
         ]
-    columns = _named(p for c in per_document for p in c.values())
-    closing = closing_month(columns.values())
+    every = [p for c in per_document for p in c.values()]
+    columns, name = _named(every), period_namer(every)
     values: dict[tuple[str, str], FinancialValue] = {}
     warnings: list[str] = []
     for e, own in zip(extracts, per_document, strict=True):
         stale = period_warnings(e.periods, e.named_columns())
         warnings.extend(w for w in e.warnings if w not in stale)
         for v in e.values:
-            period = period_name(own[v.period], closing) if v.period in own else v.period
+            period = name(own[v.period]) if v.period in own else v.period
             renamed = v.model_copy(update={"period": period, "unit": v.unit or e.unit})
             values.setdefault((v.account, period), renamed)
     if values:

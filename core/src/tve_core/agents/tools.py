@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
@@ -29,6 +30,8 @@ from .proposals import (
     to_currency_unit,
     value_warnings,
 )
+
+log = logging.getLogger("tve.agents")
 
 
 class ToolOutput(BaseModel):
@@ -199,12 +202,24 @@ class ExtractFinancials(Tool):
         docs = [ctx.documents[i] for i in ids if i in ctx.documents]
         if not docs:
             return error("재무제표 문서가 없습니다")
+        extracts, unread = [], []
+        for d in docs:
+            try:
+                extracts.append(extract_financials(d))
+            except Exception as exc:  # 읽지 못한 파일 하나 때문에 다른 재무제표까지 잃지 않게 한다
+                log.error("재무제표 '%s' 읽기 오류: %s", d.id, type(exc).__name__)
+                unread.append(
+                    f"'{d.filename}' 파일은 오류가 나서 읽지 못했습니다. "
+                    "이 파일의 값은 원문을 보고 직접 확인하세요"
+                )
+        if not extracts:
+            return error(" / ".join(unread))
         try:
             unit = CurrencyUnit(args.target_unit or ctx.currency_unit or "백만원")
-            fx = merge_extracts([extract_financials(d) for d in docs])
+            fx = merge_extracts(extracts)
             s = suggest_operating_inputs(fx, target_unit=unit, period=args.period)
         except ValueError as exc:
-            return error(str(exc))
+            return error(" / ".join([str(exc), *unread]))
 
         def cite(values: list[Any]) -> list[dict[str, Any]]:
             return [
@@ -239,7 +254,7 @@ class ExtractFinancials(Tool):
                 "period": s.period,
                 "suggestions": suggestions,
                 "missing": s.missing,
-                "warnings": fx.warnings,
+                "warnings": [*unread, *fx.warnings],
             },
             highest(d.data_class for d in docs),
         )

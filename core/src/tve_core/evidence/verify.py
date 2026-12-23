@@ -53,11 +53,18 @@ _WS = re.compile(r"\s+")
 # 부호는 숫자에 붙은 '-'(앞 글자가 숫자·문자면 범위나 번호의 붙임표), △·▲, 금액을 감싼 괄호
 _NUMBER = re.compile(
     r"(?P<sign>(?<![\w)\-])-(?=\d)|[△▲]\s*-?\s*|\((?=\d[\d,.]*\)))?"
-    r"(?P<digits>\d+(?:[.,]\d+)*)"
+    # '2025. 3. 5.'는 '2025.3.5.'와 같은 날짜 하나다
+    r"(?P<digits>(?:19|20)\d{2}\.\s*\d{1,2}\.\s*\d{1,2}(?!\d|[.,]\d)|\d+(?:[.,]\d+)*)"
     r"(?:\s*(?P<unit>(?:[십백천만억조]\s*)*(?:원|달러|불|유로|엔|위안)|%p|%|퍼센트|배)"
     r"|(?P<scale>[십백천만억조]+))?"
 )
 _YEAR_NEXT = re.compile(r"(?:19|20)\d{2}\s*년")
+# '▲ 3개국 수출 계약 체결': 줄 첫머리에서 개수를 세는 말 앞에 띄어 쓴 △·▲는 글머리표다
+_BULLET = re.compile(
+    r"^([^\S\n]*)[△▲](?=[^\S\n]+\d[\d,]*[^\S\n]*(?:여[^\S\n]*)?"
+    r"(?:개|명|건|곳|종|회|차|가지|단계|년|인|대)[^\n]*[^\W\d]{2})",
+    re.MULTILINE,
+)
 
 
 def normalize(text: str) -> str:
@@ -70,9 +77,14 @@ def compact(text: str) -> str:
     return _WS.sub("", normalize(text))
 
 
+def _plain_bullets(text: str) -> str:
+    """글머리표로 쓴 △·▲를 음수 표시로 보지 않게 바꾼 글. 글자 위치는 그대로다."""
+    return _BULLET.sub(r"\1•", text)
+
+
 def _number_key(m: re.Match[str]) -> str:
     """부호·숫자·단위를 한 표기로. '1,250억 원'과 '1,250억'은 같다."""
-    digits = m["digits"].replace(",", "")
+    digits = re.sub(r"[,\s]", "", m["digits"])
     unit = _WS.sub("", m["unit"] or m["scale"] or "").replace("퍼센트", "%").removesuffix("원")
     sign = m["sign"] or ""
     if sign == "(" and len(digits) <= 2:
@@ -83,7 +95,7 @@ def _number_key(m: re.Match[str]) -> str:
 
 
 def numbers(text: str) -> Counter[str]:
-    return Counter(_number_key(m) for m in _NUMBER.finditer(normalize(text)))
+    return Counter(_number_key(m) for m in _NUMBER.finditer(normalize(_plain_bullets(text))))
 
 
 @lru_cache(maxsize=8192)
@@ -97,6 +109,7 @@ class _Source:
     def __init__(self, blocks: list[Block]) -> None:
         self.blocks = blocks
         self.raw = "\n".join(b.text for b in blocks)
+        self.unbulleted = _plain_bullets(self.raw)
         self.compact = compact(self.raw)
         self._starts: list[int] | None = None
         self._ends: list[int] = []
@@ -131,24 +144,33 @@ class _Source:
 
     def cuts_number(self, start: int, end: int) -> bool:
         """원문 구간의 양 끝이 숫자 중간이거나, 첫 숫자의 음수 표시를 뺐는가."""
-        raw = unicodedata.normalize("NFKC", self.raw[max(0, start - 3) : start])
+        raw = unicodedata.normalize("NFKC", self.unbulleted[max(0, start - 12) : start])
         inside = unicodedata.normalize("NFKC", self.raw[start:end])
-        after = unicodedata.normalize("NFKC", self.raw[end : end + 2])
+        after = unicodedata.normalize("NFKC", self.raw[end : end + 12])
         if _joined(raw, inside) or _joined(inside, after):
             return True
         # 만·억 앞에서 끊으면 '5백만'이 '5백'이 된다
-        if re.search(r"\d\s*[십백천만억조]+$", inside) and re.match(r"[십백천만억조]", after):
+        if re.search(r"\d\s*[십백천만억조]+\Z", inside) and re.match(r"[십백천만억조]", after):
             return True
         if not inside[:1].isdigit() or _YEAR_NEXT.match(inside):
             return False
-        return re.search(r"[△▲]\s*$|(?:^|[^\w)\-])[-−–]$", raw) is not None
+        return re.search(r"[△▲][^\S\n]*\Z|(?:^|[^\w)\-])[-−–]\Z", raw) is not None
 
 
 def _joined(left: str, right: str) -> bool:
-    """두 글 사이가 한 숫자의 중간인가 ('1,2|00', '1|,200', '12|.5')."""
-    if re.search(r"\d$", left):
-        return re.match(r"\d|[.,]\d", right) is not None
-    return re.search(r"\d[.,]$", left) is not None and right[:1].isdigit()
+    """두 글 사이가 한 숫자의 중간인가 ('1,2|00', '1|,200', '12|.5').
+
+    줄이 바뀌면 다른 숫자다. 표는 행마다 연도나 번호로 시작하는 일이 많다. 다만 '1,' 다음 줄이
+    '500'이면 줄에 걸쳐 나뉜 한 숫자로 본다.
+    """
+    if re.search(r"\d\Z", left) and re.match(r"\d|[.,]\d", right):
+        return True
+    if re.search(r"\d[.,]\Z", left) and right[:1].isdigit():
+        return True
+    # 나뉜 자리가 '1|,⏎500', '1,|⏎500', '1,⏎|500' 가운데 어디든 같다
+    around = f"{left[-12:]}|{right[:12]}"
+    wrapped = r"(?<![\d,.])\d{1,3}(?:,\d{3})*(?:\|,\s*\n\s*|,\|\s*\n\s*|,\s*\n\s*\|)\d{3}(?!\d)"
+    return re.search(wrapped, around) is not None
 
 
 def _groups(document: Document) -> list[tuple[Anchor, list[Block]]]:
@@ -220,7 +242,7 @@ def verify_quote(
     window = SequenceMatcher(None, q_compact, source.compact[first:last], autojunk=False)
     same = [m for m in window.get_matching_blocks() if m.size]
     start, end = source.raw_span(first + same[0].b, first + same[-1].b + same[-1].size)
-    if not _same_numbers(quote, source.raw, start, end):
+    if not _same_numbers(quote, source.unbulleted, start, end):
         return CitationCheck(
             status=CitationStatus.NUMBER_MISMATCH,
             score=round(score, 4),
