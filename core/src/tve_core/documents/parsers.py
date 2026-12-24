@@ -93,6 +93,10 @@ def _image_share(page: Any) -> float:
     return covered / (float(page.width * page.height) or 1.0)
 
 
+# 빈칸을 '…' 글꼴로 그린 PDF: '유…동…자…산', 'Ⅱ.…매출원가'. 문장 끝의 말줄임표는 그대로 둔다
+_FILLED_GAP = re.compile(r"(?<=[가-힣ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ.)])…+(?=[가-힣(\d])|^…+(?=\S)")
+
+
 def parse_pdf(data: bytes) -> ParsedContent:
     import pdfplumber
     from pdfplumber.utils.text import extract_text
@@ -113,6 +117,7 @@ def parse_pdf(data: bytes) -> ParsedContent:
                 lines += extract_text(group).splitlines() if group else []
             if sum(not c["text"].isspace() for c in sideways) >= _SIDEWAYS_MIN:
                 turned.append(page_no)
+            lines = [_FILLED_GAP.sub(" ", line) for line in lines]
             if not any(line.strip() for line in lines):
                 empty.append(page_no)
                 continue
@@ -125,7 +130,7 @@ def parse_pdf(data: bytes) -> ParsedContent:
                     blocks.append(_block("text", line.strip(), anchor))
             for t_no, table in enumerate(body.extract_tables() or [], start=1):
                 for r_no, row in enumerate(table, start=1):
-                    cells = [_cell_text(c) for c in row]
+                    cells = [_FILLED_GAP.sub(" ", _cell_text(c)) for c in row]
                     if any(cells):
                         anchor = Anchor(page=page_no, locator=f"p.{page_no}:t{t_no}r{r_no}")
                         blocks.append(

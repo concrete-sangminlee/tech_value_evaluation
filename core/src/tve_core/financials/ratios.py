@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from tve_engine.models import CurrencyUnit
 
 from .extract import FinancialExtract, FinancialValue
+from .periods import listed
 
 
 class Suggestion(BaseModel):
@@ -36,13 +37,14 @@ def suggest_operating_inputs(
             raise ValueError("기간을 찾지 못해 비율을 계산할 수 없습니다")
         raise ValueError(
             "가장 최근 결산 기간을 정하지 못해 비율을 계산할 수 없습니다. 재무제표를 확인해 "
-            f"다음 중에서 기간을 직접 지정하세요: {', '.join(fx.periods)}"
+            f"다음 중에서 기간을 직접 지정하세요: {listed(fx.periods, fx.named_columns())}"
         )
     revenue = fx.get("revenue", period)
     if revenue is None or revenue.value <= 0:
         reasons = "".join(f" / {w}" for w in fx.warnings)
         raise ValueError(
-            f"{period} 매출액을 찾지 못했습니다 (읽은 기간: {', '.join(fx.periods)}){reasons}"
+            f"{period} 매출액을 찾지 못했습니다 "
+            f"(읽은 기간: {listed(fx.periods, fx.named_columns())}){reasons}"
         )
 
     out = OperatingSuggestions(period=period, target_unit=target_unit, base_year_revenue=None)

@@ -132,6 +132,10 @@ def year_finder(known: Iterable[Period]) -> Callable[[Period], Period]:
     first = {p.year - (p.term or 0) for p in known if p.year and p.term is not None}
     current = {p.year + p.relative for p in known if p.year and p.relative is not None}
     months = {p.month for p in known if p.month}
+    if not current and len(first) == 1:
+        # 재무제표에 '제38기 2024년'만 있으면 주석의 '당기'는 그 가운데 가장 늦은 해다
+        whole = [p.year for p in known if p.year and p.term is not None and not p.note]
+        current = {max(whole)} if whole else current
 
     def settled(p: Period) -> Period:
         year = None

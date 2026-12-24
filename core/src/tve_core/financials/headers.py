@@ -32,12 +32,13 @@ from .periods import (
 from .scope import titled_year
 from .shares import is_change_line, shared_columns, with_change, with_left_note
 from .spelling import period_count
-from .state import Columns, Section
+from .state import Columns, Section, Source
 from .titles import (
     CLOSING_LABEL,
     CODE_COLUMN,
     EVENT_LABEL,
     SPAN_LABEL,
+    beside,
     closed,
     dated,
     headed,
@@ -78,13 +79,6 @@ _SAME_REMARK = re.compile(
 )
 
 
-def _beside(column: HeaderCell, above: HeaderCell) -> HeaderCell:
-    """윗줄에 적힌 표시를 잇는다. 윗줄의 해가 다르면 다른 표의 글이다."""
-    old, new = above.period, column.period
-    other = old and new and old.year and new.year and old.year != new.year
-    return column if other else noted(column, above)
-
-
 def _is_plain(words: dict[int, str]) -> bool:
     """'금액 | 비율', '주석 | (감사)'처럼 값의 뜻을 바꾸지 않는 말만 있는가."""
     return all(
@@ -106,6 +100,8 @@ class HeaderReader:
     blocks: Sequence[Block]
     periods: list[Period]
     warnings: list[str]
+    sources: list[Source]
+    _told: list[tuple[int, str]]
     _title_years: list[int | None] | None
 
     # ----- 기간 제목 -------------------------------------------------------------
@@ -212,6 +208,11 @@ class HeaderReader:
         else:
             self._forget_header(section, text)
         return False
+
+    def _tell(self, warning: str, source: int | None = None) -> None:
+        """표 하나에 관한 경고. 그 표의 값을 쓰지 않으면 나중에 뺀다. 번호가 없으면 곧 만들 표다."""
+        self.warnings.append(warning)
+        self._told.append((len(self.sources) if source is None else source, warning))
 
     def _keep_header(self, section: Section, text: str) -> None:
         if section.header.known:
@@ -530,7 +531,7 @@ class HeaderReader:
         elif section.fresh and len(periods) == sum(1 for c in old if c.period):
             # 둘째 제목 줄: 첫 줄에 적힌 주석 열과 반기 표시를 잇는다
             above = iter([c for c in old if c.period])
-            columns = [_beside(c, next(above)) if c.period else c for c in columns]
+            columns = [beside(c, next(above)) if c.period else c for c in columns]
             if columns == periods:
                 below = iter(columns)  # 둘째 줄에 기간만 있으면 첫 줄의 증감률 열도 그대로 있다
                 columns = [next(below) if c.period else c for c in old]
@@ -740,7 +741,7 @@ class HeaderReader:
             if n in periods:
                 column = HeaderCell(period=periods[n])
                 if n in loose:
-                    self.warnings.append(
+                    self._tell(
                         f"'{c}' 열은 '{periods[n].note}'의 뜻을 알 수 없어 직전 연도 값으로 스스로 "
                         "고르지 않았습니다. 한 해 전체의 결산값이면 기간을 직접 지정하세요"
                     )
@@ -751,12 +752,12 @@ class HeaderReader:
                 skips = [s for s in scan_header(c) or [] if s.kind == "skip"]
                 found.append((n, skips[0] if len(skips) == 1 else HeaderCell(kind="skip")))
                 if looks_like_period(c) and "skip" not in kinds:
-                    self.warnings.append(f"'{c}' 열은 어느 기간인지 알 수 없어 읽지 않았습니다")
+                    self._tell(f"'{c}' 열은 어느 기간인지 알 수 없어 읽지 않았습니다")
         header = Header(cells=self._under_groups(i, found), width=len(cells))
         self._set_header(section, replace(header, shifted=self._is_shifted(header, i, cells)))
         runs = [p for p, _ in groupby(p for _, p in section.header.periods)]
         if len(set(runs)) < len(runs):
-            self.warnings.append(
+            self._tell(
                 f"'{text[:40]}' 제목에 같은 기간이 두 번 있어 왼쪽 열만 읽었습니다. "
                 "오른쪽 열이 회사 전체의 값인지 확인하세요"
             )
