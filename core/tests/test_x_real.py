@@ -178,3 +178,22 @@ def test_basis_written_without_a_space_after_summary() -> None:
     both = ("가. 요약연결재무정보", *head, *INCOME[::4], "나. 요약별도재무정보", *head, *own)
     found = amounts(read(pdf("1. 요약재무정보", *both)), "revenue")
     assert found["2025 연결"] == 9_000_000_000 and found["2025 별도"] == 5_000_000_000
+
+
+@pytest.mark.parametrize("cut", [2, 3, 4])
+@pytest.mark.parametrize("again", [True, False])
+def test_income_statement_goes_on_to_the_next_page(cut: int, again: bool) -> None:
+    head = ["손익계산서", "(단위: 원)", "과목 2025년 2024년"]
+    rows = [r.replace(" 22,23", "").replace(" 27,30", "").replace(" 24,27", "") for r in INCOME]
+    second = [*(["- 7 -", head[-1]] if again else ["- 7 -"]), *rows[cut:]]
+    fx = read(ingest(make_pdf([[*head, *rows[:cut]], second]), "재무제표.pdf"))
+    assert amounts(fx, "operating_income")["2025"] == 2_000_000_000
+    assert amounts(fx, "sga")["2025"] == 1_000_000_000
+
+
+def test_side_by_side_in_a_text_file() -> None:
+    rows = ("재무상태표", "2025년 12월 31일 현재,(단위: 천원)", "과목,금액,과목,금액")
+    body = ('유동자산,"500,000",유동부채,"300,000"', '자산총계,"900,000",부채총계,"400,000"')
+    fx = read(ingest("\n".join((*rows, *body)).encode(), "재무상태표.csv"))
+    assert amounts(fx, "current_liabilities") == {"2025": 300000}
+    assert amounts(fx, "total_liabilities") == {"2025": 400000}

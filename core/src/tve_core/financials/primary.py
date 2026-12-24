@@ -45,6 +45,9 @@ def ranked(
         if r.source >= 0:
             seen[r.source].add(r.account)
     income = {n for n, a in seen.items() if "revenue" in a and len(a & INCOME) >= _LEAST}
+    for n in sorted(seen):  # 다음 쪽으로 이어진 손익계산서
+        if n - 1 in income and _goes_on(sources[n - 1], sources[n]) and not seen[n] & seen[n - 1]:
+            income.add(n)
     balance = {n for n, a in seen.items() if len(a & _BALANCE) >= 2 and n not in income}
     covered = {name(r.period) for r in rows if r.source in income}
     kept: list[Row] = []
@@ -91,6 +94,12 @@ def signs_checked(rows: Sequence[Row], name: Callable[[Period], str]) -> set[tup
                 right = abs(found[whole] - found[part] - found[total]) <= 2
                 sure[source, part] = sure.get((source, part), True) and right
     return {key for key, right in sure.items() if right}
+
+
+def _goes_on(before: Source, after: Source) -> bool:
+    """같은 재무제표 이름, 기간 제목, 단위 아래에 이어진 표인가."""
+    same = (before.where, before.heading, before.unit) == (after.where, after.heading, after.unit)
+    return same and bool(before.where)
 
 
 def _by_nature(sources: Sequence[Source], r: Row) -> bool:

@@ -57,6 +57,8 @@ _MOST_PLAIN = 5  # 금액이 없는 줄이 이만큼 이어지면 표가 끝난 
 def _table_of(b: Block) -> str:
     if b.cells is None:
         return f"{b.anchor.page}"
+    if b.anchor.locator.startswith("line:"):
+        return "csv"  # 파일 전체가 한 표다
     return re.sub(r"(?:r\d+|[A-Z]+\d+.*)$", "", b.anchor.locator)
 
 
