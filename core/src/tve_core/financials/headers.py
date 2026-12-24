@@ -14,7 +14,7 @@ from .captions import Marks, foreign_word, marks_of, statement_title
 from .columns import SMALL, Cells, Header, amount_tokens
 from .lines import as_period, row_label, section_key, split_line
 from .notes import cell_mark, is_state_label
-from .partial import without_range
+from .partial import without_range, without_years_range
 from .periods import (
     HeaderCell,
     Period,
@@ -27,7 +27,9 @@ from .periods import (
     one_period,
     scan_header,
     title_texts,
+    without_years,
 )
+from .scope import titled_year
 from .shares import is_change_line, shared_columns, with_change, with_left_note
 from .spelling import period_count
 from .state import Columns, Section
@@ -40,6 +42,7 @@ from .titles import (
     dated,
     headed,
     is_event,
+    is_split_after,
     is_table_name,
     is_undated,
     is_whole_column,
@@ -95,13 +98,6 @@ def _standard(word: str) -> str:
 
 def _is_extra(c: HeaderCell) -> bool:
     return c.kind == "skip" and c.holds != "text"
-
-
-def _is_split_after(scanned: Sequence[HeaderCell]) -> bool:
-    """'(2025년) (2024년) 금액 비율'처럼 연도 뒤에 증감의 두 열이 적힌 줄인가."""
-    last = max(n for n, c in enumerate(scanned) if c.period)
-    after = [c for c in scanned[last + 1 :] if c.holds != "text"]
-    return [c.holds for c in after] == ["", "rate"]
 
 
 class HeaderReader:
@@ -364,10 +360,14 @@ class HeaderReader:
         return None
 
     def _set_header(self, section: Section, header: Header) -> None:
-        found = with_years(openings(header.cells), section.header.cells)
+        # 인원이나 시장의 표에 적힌 해는 재무제표의 '당기 | 전기'가 가리키는 해가 아니다
+        above = section.header.cells if section.fresh or section.accounted else ()
+        if section.passed:
+            section.leave_table()
+        found = with_years(openings(header.cells), above)
         cells = tuple((n, dated(c, section.dates)) for n, c in found)
         section.header, section.fresh, section.inherited = replace(header, cells=cells), True, False
-        section.adjacent, section.lost = True, ()
+        section.adjacent, section.lost, section.accounted = True, (), False
         section.prefix, section.count = None, 0
         section.pending, section.titled, section.foreign = "", False, ""
         section.group = section.group_account = ""
@@ -388,7 +388,7 @@ class HeaderReader:
         named = period.term is not None or period.relative is not None
         if not named and (has_event_date(text) or not (section.titled or _SPAN_WORD.search(text))):
             return False
-        section.dates = (*section.dates, period)
+        section.dates = (*section.dates, without_years(period))
         return named
 
     def _one_year_header(
@@ -404,7 +404,7 @@ class HeaderReader:
         filed = section.file_dates
         if dated and any(p.year != filed[0].year for p in self.periods if filed):
             filed = ()  # 해를 적은 다른 표가 있으면 파일 이름의 해로 짐작하지 않는다
-        written = section.dates or section.name_dates
+        written = section.dates or section.name_dates or titled_year(section.above)
         years = {d.year: d for d in written or filed}
         amounts = [n for n, c in columns if c.kind == "word" and c.holds == ""]
         if len(years) != 1 or len(amounts) != 1:
@@ -540,7 +540,7 @@ class HeaderReader:
                 elif old[-1].kind == "note":
                     columns.append(old[-1])
         divided = section.change_above if section.fresh else self._change_above(section)
-        if _is_split_after(scanned) and (divided or (section.fresh and any(c.change for c in old))):
+        if is_split_after(scanned) and (divided or (section.fresh and any(c.change for c in old))):
             columns, divided = with_change([c for c in columns if not _is_extra(c)]), False
         columns, section.states = with_states(columns, section.states), ()
         self._set_header(section, Header(cells=tuple(enumerate(columns))))
@@ -556,7 +556,7 @@ class HeaderReader:
         """읽지 못한 줄에 기간이 둘 이상 적혀 있는가. 새 표의 제목일 수 있다."""
         if (
             "%" in text
-            or period_count(without_range(text)) < 2
+            or period_count(without_years_range(without_range(text))) < 2
             or has_event_date(text)
             or _SENTENCE_END.search(text)
         ):
@@ -923,7 +923,8 @@ class HeaderReader:
             return self._marks_below(section, cells)  # 라벨 없이 글만 있는 행
         text = " ".join(c for c in cells if c)
         dated = section.header.known or section.dates or section.name_dates
-        if solved and section.file_dates and not dated and is_lead_word(cells[0]):
+        told = section.file_dates or titled_year(section.above)
+        if solved and told and not dated and is_lead_word(cells[0]):
             named = [(n, c) for n, c in kinds.items() if n and c.holds != "label"]
             if self._one_year_header(section, named, len(cells), text):
                 return True

@@ -97,7 +97,7 @@ _TOTAL = re.compile(r"[(\[]?(?:합계|소계|총계|계)[)\]]?")
 # 계정 아래에 다시 나뉜 행의 이름: 한 해의 결산한 금액인 것과, 계획이나 한 해의 일부인 것
 _WHOLE_ROW = re.compile(r"\(?(?:실적치?|결산|확정|연간|통기)(?:\([A-Z]\))?\)?")
 _PART_ROW = re.compile(
-    r"\(?(?:계획|목표|추정|예상|예산|전망|잠정|[상하]반기|제?[1-4]분기|[1-4]Q|당기|당분기|당반기|누계|누적)치?"
+    r"\(?(?:계획|목표|추정|예상|예산|전망|잠정|가결산|가마감|(?:[상하]반기|제?[1-4]분기|[1-4]Q)(?:누[계적])?|당기|당분기|당반기|누계|누적)치?"
     r"(?:\([A-Z]\))?\)?"
 )
 _ACCOUNT_CODE = re.compile(r"\d{1,6}")
@@ -215,6 +215,7 @@ class StatementReader(CheckReader):
         self._doubt_scale()
         self._settle_years()
         self._apply_notes()
+        self._prefer_later()
         self._report_sources()
         self._report_doubts()
         return self
@@ -315,6 +316,8 @@ class StatementReader(CheckReader):
             self._pass_line(section, text)
         else:
             self._read_amounts(row_unit or section, section, block)
+            if len(re.findall(r"\d\s*%", text)) > 1:
+                section.adjacent = False  # '부채비율 92.3% 100.0%' 뒤의 제목은 새 표의 제목이다
 
     def _is_running(self, block: Block, text: str) -> bool:
         """쪽마다 되풀이되는 머리글과 바닥글. 처음 나온 것만 읽는다."""
@@ -379,6 +382,7 @@ class StatementReader(CheckReader):
         before = section.where
         for s in self._targets(section):
             ended = open_level(s, text)
+            s.leave_table()
             again = title in before
             doubt = next_statement(s, text) or ended
             if doubt and doubt not in s.doubts:
@@ -435,6 +439,7 @@ class StatementReader(CheckReader):
             if found.title or found.flow:
                 s.flow, s.balances = found.flow, False
             if found.title:
+                s.leave_table()
                 s.unit_stale, s.doubts, s.rates = s.unit_used, (), found.rates
                 s.doubts = (over,) if over else ()
                 s.dates = () if s.used else s.dates
@@ -482,6 +487,7 @@ class StatementReader(CheckReader):
     def _name_table(self, section: Section) -> None:
         for s in self._targets(section):
             if s.renamed:
+                s.rates = ""
                 if doubt := next_statement(s, s.renamed):
                     self._add_doubt(s, doubt)
                 s.title, s.renamed = marks_of(strip_unit(s.renamed)), ""
@@ -503,7 +509,11 @@ class StatementReader(CheckReader):
             return self._row_unit(section, mark)
         if "주당" in strip_unit(text):
             return None  # '주당순이익 (단위: 원)'은 표 전체의 단위가 아니다
-        if mark.alone and label and not section.adjacent and not self._starts_table(i):
+        if (
+            mark.alone
+            and label
+            and not (section.adjacent or is_lead_word(label) or self._starts_table(i))
+        ):
             return None  # 금액이 빈 '종업원 급여(원)' 행
         others = {m.unit for m in find_units(text) if m.money}
         if len(others) > 1:
@@ -554,6 +564,8 @@ class StatementReader(CheckReader):
             s.unit, s.unit_blocked, s.unit_text = mark.unit, mark.unit is None, mark.name
             s.not_money = "" if mark.money else mark.name
             s.unit_used = s.unit_stale = False
+            # 금액의 단위가 적힌 표는 앞에서 읽은 '지분율', '비중'의 표가 아니다
+            s.rates = "" if mark.unit and (s.passed or s.renamed) else s.rates
         if mark.unit is not None:
             self.units.append(mark.unit)
         elif mark.money:
@@ -617,7 +629,9 @@ class StatementReader(CheckReader):
         self._first_amounts(section, titles, tokens)
         if section.header.cells != titles and not section.header.known:
             titles = ()
-        section.adjacent = False
+        section.adjacent = section.fresh = False
+        if section.header.known:
+            section.passed = section.passed or (section.dates, section.span)
         section.unit_used = True
         mark_used(self._targets(section), account=(account or odd) is not None)
         if account is None and odd is None:
@@ -629,7 +643,6 @@ class StatementReader(CheckReader):
                 if cells is None and section.header.known and tokens:
                     self._watch_unmatched(section.header, tokens, block)
             return
-        section.fresh = False
         self._enter_table(section, block.anchor.page)
         numbers = frozenset(abs(n) for t in tokens if (n := parse_number(t)))
         if account is None:
@@ -790,6 +803,8 @@ class StatementReader(CheckReader):
         if carried or (section.doubts and section.source >= 0):
             self._carry_on(section, carried)
         self._use_source(section)
+        marks = section.marks
+        section.accounted |= not (section.foreign or marks.foreign or marks.forecast)
         for s in self._targets(section):
             s.page = page
 

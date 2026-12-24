@@ -14,17 +14,23 @@ from .accounts import match_account, parse_number
 from .captions import SENTENCE, read_caption, statement_title, without_number
 from .lines import as_period
 from .periods import is_lead_word
+from .spelling import CIRCLED
 from .units import find_unit, strip_unit
 from .vocabulary import is_plain_title
 
 # 이름과 덧붙인 말 사이의 줄표. '1월 1일 - 9월 30일'의 줄표는 기간의 범위다
 _DASH = re.compile(r"\s+[-‐‑–—―−]\s+(?!\d)|(?<![\d일월년.])\s+[-‐‑–—―−]\s+(?=\d)")
+_WON = re.compile(r"(?:천|백만|만|억)?원$")
 _MONTH = r"(0?[1-9]|1[0-2])"
 _SHORT_DATE = re.compile(
     rf"\(\s*'?(2\d)\s*[./]\s*{_MONTH}(?:\s*[./]\s*(\d{{1,2}}))?\s*\.?\s*(말|기준|현재)?\s*\)"
 )
 _LAST_DATE = re.compile(rf"(?:\(\s*|\s)20(2\d)\s*[./]\s*{_MONTH}()()\.?\s*\)?$")
-_FIRST_DATE = re.compile(rf"^'?()(2\d)\.{_MONTH}(?=\s+[가-힣])")
+_FIRST_DATE = re.compile(
+    rf"^((?:[^\w\s(\[]+\s+|[(\[]?(?:\d{{1,2}}|[가-하])[.)\]]\s+|[ᄀ-ᄒㄱ-ㅎ]\s+)*)'?(?:20)?(2\d)\.{_MONTH}(?=\s+[가-힣])"
+)
+# '- 2025년 상반기 실적', '① 2025년 손익계산서'의 줄표와 번호는 금액이 아니다
+_BEFORE_YEAR = re.compile(rf"^\s*(?:[-‐‑–—―−\xad]\s+|{CIRCLED.pattern}\s*)(?=['’]?\d)")
 _LAST_YEAR = re.compile(r"(\(\s*|\s)(20\d{2})(?:\s*([~∼〜\-])\s*(20\d{2}))?(\s*\))?$")
 # '가나다(주) 재무제표'처럼 모르는 말로 시작해도 제목임을 아는 끝말
 _NAME_END = re.compile(
@@ -40,21 +46,31 @@ def title_row(row: Block) -> Block:
     """제목만 적힌 행이면 고친 행. 단위가 다른 칸에 있으면 제목 뒤에 붙여 한 칸으로 만든다."""
     if row.cells is None:
         text = normalize(row.text)
-        title = _plain(text)
+        title = _plain(_bulleted(row.text))
         return row if title == text else row.model_copy(update={"text": title})
-    filled = list(dict.fromkeys(normalize(c) for c in row.cells if c.strip()))
+    filled = list(dict.fromkeys(_bulleted(c) for c in row.cells if c.strip()))
     units = [c for c in filled if find_unit(c) and not strip_unit(c).strip("()[] ")]
     names = [c for c in filled if c not in units]
     if len(names) != 1 or len(units) > 1:
         return row
     (name,) = names
     title = _plain(name)
-    if not units and title == name:
+    if not units and title in {normalize(c) for c in row.cells}:
         return row
-    if units and not _takes_unit(name, units[0], first=normalize(row.cells[0]) == name):
+    if units and not _takes_unit(name, units[0], first=_bulleted(row.cells[0]) == name):
         return row
     text = " ".join([title, *units])
     return row.model_copy(update={"text": text, "cells": (text, *[""] * (len(row.cells) - 1))})
+
+
+def _bulleted(text: str) -> str:
+    """해로 시작하는 제목 앞의 '-'와 '①'을 다른 글머리표와 같은 '·'로 바꾼 글."""
+    m = _BEFORE_YEAR.match(text)
+    rest = normalize(text[m.end() :]) if m else ""
+    words = rest.split()[1:]
+    if not _is_title(rest) or any(parse_number(_WON.sub("", w)) is not None for w in words):
+        return normalize(text)
+    return f"· {rest}"
 
 
 def _takes_unit(name: str, unit: str, *, first: bool) -> bool:
@@ -136,6 +152,6 @@ def _is_words(text: str) -> bool:
 def _written(m: re.Match[str]) -> str:
     """'25.09' → '2025년 9월', '25.09.30 기준' → '2025년 9월 30일 기준'."""
     if m.re is _FIRST_DATE:
-        return f"20{m[2]}년 {int(m[3])}월"
+        return f"{m[1]}20{m[2]}년 {int(m[3])}월"
     day = f" {int(m[3])}일" if m[3] else ""
     return f"20{m[1]}년 {int(m[2])}월{day}" + (f" {m[4]}" if m[4] else "")

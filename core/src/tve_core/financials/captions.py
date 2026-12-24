@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from ..evidence.verify import compact, normalize
 from .accounts import ENUM_PREFIX, match_account
 from .partial import is_other_matter, names_amounts, part_of_year
-from .periods import Period, one_period, scan_header
+from .periods import Period, one_period, scan_header, without_years
 from .spelling import period_count, title_texts
 from .titles import is_dated_event, is_event, is_table_name
 from .units import strip_unit
@@ -47,7 +47,7 @@ _ACTUAL = re.compile(r"실적|대비|결산")
 _PROVISIONAL = re.compile(r"가결산|가마감|잠정|미확정")
 _PARTIAL = re.compile(
     r"(?:제?\s*[1-4]\s*/?\s*4?\s*분기|[1-4]\s?Q|[12]\s?H(?=\s?'?\d{2}|\W|$)|(?<!일)[상하]?반기(?!업)|분기(?!점)"
-    r"|중간(?!재|지주|제품|단계|관리)|(?<!\d)(?:[1-9]|1[01])\s*개월(?!\s*(?:이내|이상|이하|미만|초과|만기)))"
+    r"|연\s?환산|최근\s?12\s?개월|월\s?평균|중간(?!재|지주|제품|단계|관리)|(?<!\d)(?:[1-9]|1[01])\s*개월(?!\s*(?:이내|이상|이하|미만|초과|만기)))"
     r"(?:\s*누(?:적|계))?|(?<![가-힣])누(?:적|계)(?!\s*(?:액|결손|적자|흑자|이익|잉여|손실|상각))",
     re.IGNORECASE,
 )
@@ -63,7 +63,7 @@ _COMPETITOR = re.compile(
 )
 # 뒤에 '투자주식', '거래'가 오면 신청 회사 자신의 계정이나 거래다
 _RELATED = re.compile(
-    r"(?<![가-힣])(?:자회사|종속\s?(?:회사|기업)|관계\s?(?:회사|기업|사)|모회사|지배\s?회사"
+    r"(?<![가-힣])(?:자회사|종속\s?(?:회사|기업)|관계\s?(?:회사|기업|사)|모\s?(?:회사|기업)|그룹|합산|지배\s?회사"
     r"|계열\s?(?:회사|사)|특수\s?관계자|피투자\s?(?:회사|기업)|피합병\s?(?:회사|법인)|(?:기술\s?)?(?:도입|이전|실시)\s?(?:기업|회사)"
     r"|(?:해외|현지|합작|합자|종속|미국|중국|일본|베트남|인도|유럽|독일|홍콩|싱가포르|태국|멕시코)\s?법인)"
     r"(?=(?:별|의|와의|에\s?대한)?\s*(?:$|[:,]|채권\S*채무|거래\s?(?:내역|현황)|\(주\)|주식회사|요약|재무|손익(?!에)|경영|실적|현황|매출|대차))"
@@ -72,7 +72,7 @@ _TRADED = re.compile(
     r"(?:거래처|고객사|매출처|매입처|협력\s?(?:사|업체)|투자\s?(?:회사|기업|사))(?:의)?\s*(?:요약\s*)?(?:재무|손익|경영)"
 )
 _OWN = re.compile(
-    r"(?<![가-힣])(?:당사|자사|본사|당\s?회사)|(?:평가|분석)\s?대상\s?(?:기업|회사)|신청\s?(?:기업|회사)"
+    r"(?<![가-힣])(?:당사|자사|본사|당\s?회사)(?!\s?(?:와|과|대비))|(?:평가|분석)\s?대상\s?(?:기업|회사)|신청\s?(?:기업|회사)"
 )
 _COMPANY = re.compile(
     r"(?:\(주\)|주식회사|유한회사)\s*([가-힣A-Za-z0-9&]+)|([가-힣A-Za-z0-9&]+)\s*(?:\(주\)|주식회사|유한회사)"
@@ -83,7 +83,7 @@ COMPANY_CELL = re.compile(r"(?:회사|업체|기업|법인)(?:명|이름)|상호
 _NOT_COMPANY = re.compile(r"(?:주식|주식수|주|수량|배당금?|이익|평균|발행|유통)$|회계법인")
 # 회사 전체가 아니라 일부의 값일 수 있음을 알리는 말
 _PART = re.compile(
-    r"사업부|부문별|(?:^|[\dA-Z가-힣]\s?)(?:공장|지점|호점|부문)(?![가-힣])|대상\s?기술|해당\s?기술"
+    r"사업부|(?:중단|신규)\s?사업(?!손익|\s?(?:이익|손실|자|계획|투자))|부문별|(?:^|[\dA-Z가-힣]\s?)(?:공장|지점|호점|부문)(?![가-힣])|대상\s?기술|해당\s?기술"
     r"|(?:제품|상품|품목|지역|거래처|고객|프로젝트|과제)(?:별|군)|대상\s?(?:제품|사업)|적용\s?제품"
 )
 # 신청 회사의 거래 상대나 과제의 다른 참여자. 회사 자신과의 거래만 적은 표일 수 있다
@@ -333,7 +333,7 @@ def dated_title(text: str) -> tuple[str, Period | None] | None:
                 continue
             period = one_period(" ".join(rest))
             if period is not None and period.year is not None:
-                return title, period
+                return title, without_years(period)
     return None
 
 

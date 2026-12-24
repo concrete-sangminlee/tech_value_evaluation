@@ -21,7 +21,7 @@ from .captions import (
     statement_title,
     without_number,
 )
-from .dating import noted_period
+from .dating import mark_chapters, noted_period
 from .headers import HeaderReader
 from .notes import Note, cell_mark, heading_marks, is_state_label, read_note
 from .periods import (
@@ -32,8 +32,9 @@ from .periods import (
     looks_like_period,
     one_period,
     title_texts,
+    without_years,
 )
-from .scope import chapter_of
+from .scope import chapter_of, plan_chapter, says_actual
 from .state import Dropped, Row, Section, Source
 from .titles import noted
 from .units import strip_unit
@@ -83,8 +84,9 @@ class ContextReader(HeaderReader):
         above = tuple(t[:_KEPT] for t in section.above)
         source = Source(section.where, above, heading, doubts=list(section.doubts))
         source.starred = heading_marks(titles)
+        self._place_source(section, source)
         source.years = {p.year for _, p in section.header.periods if p.year}
-        source.rates = section.rates
+        source.rates, source.rival = section.rates, section.rival
         if section.unsure and not source.doubts:
             source.doubts.append(section.unsure)
         told, year = section.month_line
@@ -99,10 +101,17 @@ class ContextReader(HeaderReader):
             s.unsure, s.month_line = "", ("", None)
         self._doubt_plan(section, source)
 
+    def _place_source(self, section: Section, source: Source) -> None:
+        """표가 앞날의 값을 적는 장에 있는지, 그 안에서 결산한 값이라고 적었는지 적어 둔다."""
+        for s in self._targets(section):
+            s.outside = source.chapter = plan_chapter(section)
+        above = (*source.caption, section.caption_text)
+        source.actual = any(says_actual(t) for t in above) or any(x.actual for x in section.levels)
+
     def _doubt_plan(self, section: Section, source: Source) -> None:
         """이미 끝난 해의 값이 '추정'이나 '계획'이라고 적은 바깥 제목 아래에 있으면 알린다."""
         past = [y for y in source.years if y < dt.date.today().year]
-        if not past or any(p.note for _, p in section.header.periods):
+        if source.chapter or not past or any(p.note for _, p in section.header.periods):
             return
         marks, chapter = section.marks, chapter_of(section)
         if marks.forecast and chapter:
@@ -131,9 +140,11 @@ class ContextReader(HeaderReader):
         """새 표의 이름 뒤에 제목 없이 이어진 값: 앞 표의 제목을 쓰되 까닭을 따로 적어 둔다."""
         old = self.sources[section.source] if section.source >= 0 else Source()
         above = tuple(t[:_KEPT] for t in section.above)
+        placed = replace(old, caption=above)
+        self._place_source(section, placed)
         doubts = [d for d in (doubt, *section.doubts) if d]
         self.sources.append(
-            replace(old, caption=above, doubts=doubts, notes=[], effects={}, where=section.where)
+            replace(placed, doubts=doubts, notes=[], effects={}, where=section.where)
         )
         for s in self._targets(section):
             s.source, s.above, s.doubts = len(self.sources) - 1, (), ()
@@ -227,6 +238,8 @@ class ContextReader(HeaderReader):
             self._add_note(self.sources[self._reading], note)
         else:
             self._notes_above.append(note)
+            if says_actual(text):  # '※ 최근 2개년 재무현황'
+                self._pass_line(section, text)
         return True
 
     @staticmethod
@@ -249,7 +262,8 @@ class ContextReader(HeaderReader):
             )
 
     def _apply_notes(self) -> None:
-        """각주가 알려 준 표시를 그 표에서 읽은 기간에 붙인다."""
+        """각주와 장의 제목이 알려 준 표시를 그 표에서 읽은 기간에 붙인다."""
+        mark_chapters(self.sources, zip(self._period_sources, self.periods, strict=True))
         self.rows = [
             replace(r, period=noted_period(r.period, self.sources[r.source]))
             if r.source >= 0
@@ -260,6 +274,30 @@ class ContextReader(HeaderReader):
             noted_period(p, self.sources[n]) if n >= 0 else p
             for p, n in zip(self.periods, self._period_sources, strict=True)
         ]
+
+    def _prefer_later(self) -> None:
+        """'경쟁사' 단락 뒤의 이름 없는 표와 그 뒤의 표에 같은 항목이 있으면 뒤의 값을 쓴다."""
+        last: dict[tuple[str, Period], Row] = {}
+        for r in self.rows:
+            if r.period.year and not r.doubt:
+                old = last.get((r.account, r.period))
+                last[r.account, r.period] = r if old is None or r.source > old.source else old
+        left: dict[str, list[str]] = {}
+        kept = []
+        for r in self.rows:
+            rival = self.sources[r.source].rival if r.source >= 0 else ""
+            new = last.get((r.account, r.period), r)
+            if rival and new.source > r.source and new.value != r.value:
+                left.setdefault(rival, []).append(r.label)
+            else:
+                kept.append(r)
+        self.rows = kept
+        for rival, labels in left.items():
+            named = ", ".join(dict.fromkeys(labels))
+            self.warnings.append(
+                f"앞에 적힌 제목 '{rival}' 다음의 표와 그 뒤의 표에 {named}이 다르게 적혀 있어 "
+                "뒤의 값을 썼습니다. 어느 표가 회사 자신의 값인지 확인하세요"
+            )
 
     def _report_sources(self) -> None:
         """값을 쓴 표에 남은 의심을 알린다."""
@@ -291,8 +329,9 @@ class ContextReader(HeaderReader):
         period = one_period(bare) if bare else None
         if period is None or period.year is None or has_event_date(bare):
             return
+        year, period = period.year, without_years(period)
         for s in self._targets(section):
-            if s.span and not s.used and (s.span.year or 0) > period.year:
+            if s.span and not s.used and (s.span.year or 0) > year:
                 continue  # 아래에 이어 적은 '제9기 2024년 …'
             s.span = period
 

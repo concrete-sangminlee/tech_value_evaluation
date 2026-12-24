@@ -72,6 +72,8 @@ _ABOUT_AMOUNT = re.compile(r"실적|손익|재무|매출|기준|누적|누계|�
 
 _WRITTEN_MONTH = re.compile(rf"{_DASHED.pattern}|{_SHORT_NAME.pattern}|\d+")
 
+_YEAR_RANGE = re.compile(r"(?<![\d.])(?:19|20)\d{2}\s*년?\s*[~∼〜\-–]\s*(?=(?:19|20)\d{2}\s*년)")
+
 
 def _year(text: str | None) -> int | None:
     return None if text is None else int(text.strip("'")) % 100 + 2000
@@ -90,6 +92,11 @@ def _months(m: re.Match[str]) -> int:
 def without_range(text: str) -> str:
     """'2025.1.1~2025.9.30 손익'에서 범위를 뺀 글. 시작과 끝을 두 기간으로 세지 않게 한다."""
     return _RANGE.sub(" ", normalize(text))
+
+
+def without_years_range(text: str) -> str:
+    """'2024~2025년 자회사 손익계산서'의 두 해는 열이 아니라 표가 덮는 범위다. 뒤의 해만 남긴다."""
+    return _YEAR_RANGE.sub(" ", text)
 
 
 def is_other_matter(text: str) -> bool:

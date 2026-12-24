@@ -47,7 +47,10 @@ class Source:
     years: set[int] = field(default_factory=set)
     effects: dict[int, str] = field(default_factory=dict)  # 해 → 각주가 알려 준 표시(추정, 누적)
     basis: str = ""  # 각주가 알려 준 연결·별도
+    chapter: str = ""  # 표가 놓인 장의 제목에 '추정'이나 '계획'이 적혀 있으면 그 제목
+    actual: bool = False  # 그 장 안에서 표 위에 '과거 실적', '최근 결산'이라고 적혀 있다
     rates: str = ""  # 비율일 수 있는 표의 이름
+    rival: str = ""  # 앞의 '경쟁사' 제목이 이 표에도 걸릴 수 있으면 그 제목
 
 
 @dataclass
@@ -58,6 +61,9 @@ class Section:
     unit_blocked: bool = False  # 다루지 않는 단위(십억원, 달러 등)가 적혀 있다
     header: Header = field(default_factory=Header)
     fresh: bool = False  # 제목을 읽은 뒤 아직 금액 행이 없다 (두 줄 제목인지 가린다)
+    accounted: bool = False  # 지금 제목 아래에서 회사 자신의 결산한 계정 행을 읽었다
+    # 지금 제목 아래에서 숫자가 적힌 행을 처음 읽었을 때의 dates와 span. 새 표에는 걸리지 않는다
+    passed: tuple[tuple[Period, ...], Period | None] | None = None
     states: tuple[str, ...] = ()  # 연도 줄 바로 위에 적힌 '실적 실적 추정'
     adjacent: bool = False  # 제목을 읽은 뒤 숫자가 적힌 행이 하나도 없다
     # 달이 적혔지만 표의 기간인지 모르는 줄의 경고와 그 해. 새 제목이 오면 지운다
@@ -79,6 +85,9 @@ class Section:
     caption_read: bool = False  # 그 가운데 열마다 분기나 추정을 적지 않은 표가 있었다
     caption_grouped: bool = False  # 소제목 바로 아래에 재무제표 이름이 왔다. 둘 이상의 제목이다
     caption_table: str = ""  # 소제목 바로 아래에 온 표의 종류. Level.table과 같다
+    rival: str = ""  # 끝났는지 분명하지 않은 앞의 '경쟁사' 제목
+    outside: str = ""  # 지금 읽는 표가 놓인 '추정', '계획'의 장
+    hidden: str = ""  # '당사 손익', '[별첨]' 때문에 표시를 뺀 바로 앞의 '추정', '계획' 제목
     chapter: str = ""  # 소제목이 이어받은 '추정', '계획' 표시가 적힌 앞의 제목
     change_above: bool = False  # 연도 줄 위에 '증감'이 홀로 적혀 있었다. 두 열일 수 있다
     levels: tuple[Level, ...] = ()  # 지금 놓인 단락. 바깥 단락부터 적는다
@@ -108,6 +117,15 @@ class Section:
     sheet: bool = False  # 열 번호가 문서 끝까지 같은 뜻인 표 (엑셀 시트, CSV)
     csv: bool = False
     split_amounts: bool = False  # 금액의 쉼표에서 칸이 나뉜 CSV
+
+    def leave_table(self) -> None:
+        """새 표가 시작되었다. 인원이나 시장의 표였으면 거기에 적힌 날짜를 새 표에 쓰지 않는다."""
+        self.fresh = self.adjacent = False
+        if self.passed and not self.used:
+            dates, span = self.passed
+            self.dates = self.dates[len(dates) :]
+            self.span = None if self.span == span else self.span
+        self.passed = None
 
     @property
     def marks(self) -> Marks:

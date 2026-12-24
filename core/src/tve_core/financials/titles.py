@@ -242,7 +242,18 @@ def openings(cells: Cells) -> Cells:
         note = "기초" if mixed and p.first_day and not p.note else p.note
         return p.model_copy(update={"note": note, "first_day": False})
 
-    return tuple((n, HeaderCell(period=plain(c.period)) if c.period else c) for n, c in cells)
+    out = tuple((n, HeaderCell(period=plain(c.period)) if c.period else c) for n, c in cells)
+    if not any(p.year and p.month is None and not p.note for _, c in out if (p := c.period)):
+        return out
+    return tuple((n, _part_month(c)) for n, c in out)
+
+
+def _part_month(column: HeaderCell) -> HeaderCell:
+    """'2023년 | 2024년 | 2025년 9월'의 끝 열은 그해의 결산이 아니라 9월까지의 값이다."""
+    p = column.period
+    if p is None or p.note or p.year is None or p.month in (None, 12):
+        return column
+    return HeaderCell(period=p.model_copy(update={"month": None, "note": f"{p.month}월"}))
 
 
 def with_years(cells: Cells, above: Cells) -> Cells:
@@ -296,3 +307,10 @@ def dated(column: HeaderCell, dates: Sequence[Period]) -> HeaderCell:
     d = same.pop()
     period = p.model_copy(update={"year": d.year, "month": d.month, "note": p.note or d.note})
     return HeaderCell(period=period)
+
+
+def is_split_after(scanned: Sequence[HeaderCell]) -> bool:
+    """'(2025년) (2024년) 금액 비율'처럼 연도 뒤에 증감의 두 열이 적힌 줄인가."""
+    last = max(n for n, c in enumerate(scanned) if c.period)
+    after = [c for c in scanned[last + 1 :] if c.holds != "text"]
+    return [c.holds for c in after] == ["", "rate"]

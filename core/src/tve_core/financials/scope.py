@@ -29,7 +29,7 @@ from .captions import (
     without_number,
     without_plan,
 )
-from .periods import is_lead_word, one_period
+from .periods import Period, is_lead_word, one_period
 from .state import HEAD, INFO, LIST, Level, Section
 from .titles import is_table_name
 from .units import strip_unit
@@ -63,7 +63,13 @@ _PLAN_WORD = re.compile(r"계획|향후|미래|목표|예산|전망")
 _ESTIMATE = re.compile(r"추정|예상|예측")
 # 앞날의 값을 적는 장의 이름. 문서 이름일 뿐인 '사업계획서'는 뺀다
 _PLAN_CHAPTER = re.compile(r"(?:사업화?|영업|경영)\s?계획(?!서|안)")
+# '재무현황 및 전망': 결산한 표와 앞날의 표를 함께 묶은 제목이다
+_MIXED = re.compile(r"(?:재무|매출|손익|경영)\s?(?:현황|상태|성과)\s*(?:및|과|와|·|,|/)")
+# '추정 재무제표'는 그 아래의 '손익계산서'까지 묶은 표의 이름이다
+_STATEMENTS = re.compile(r"(?:재무제표|손익계산서|재무상태표|대차대조표)")
 _ACTUAL = re.compile(r"실적|결산|과거|최근")
+_CLOSED = re.compile(r"실적|결산|과거")
+_POINTS = re.compile(r"다음|아래|같다|같습니다")
 _NOT_ACTUAL = re.compile(r"가결산|잠정|대비|추정|예상|예측|전망|향후|미래|계획|예산|목표")
 _OWNER = re.compile(r"(?:당사|자사|본사|신청\s?(?:기업|회사))(?:\s?현황)?")
 # '주요 경쟁사 : 한빛전자'처럼 회사 개요에 적은 사실. 다음 제목에는 걸리지 않는다
@@ -79,6 +85,7 @@ _WHOLE_NAME = re.compile(
     r"(?:(?:주요|요약|최근|약식|회사|연간|\d개?년간?)\s*)*(?:재무\s?(?:현황|상태|제표|정보|상황)|손익\s?현황|매출\s?현황"
     r"|경영\s?(?:실적|성과|현황)|영업\s?실적)"
 )
+_YEAR_NAME = re.compile(r"[^\w(\[]*((?:19|20)\d{2})\s*년도?\s+(\D+)$")
 _LIST_CELLS = 3  # 이만한 칸이 나란하면 한 회사의 정보가 아니라 여럿을 견준 표로 본다
 
 
@@ -163,13 +170,18 @@ def open_level(section: Section, text: str) -> str:
 
     앞 단락이 끝났는지 분명하지 않으면 알릴 말을 돌려준다.
     """
+    section.rival = "" if is_attached(text) or _is_owner(text) else section.rival
     if is_attached(text):
+        fresh = all(x.table in ("", HEAD) for x in section.levels) and not section.caption_used
+        hidden = _outer_plan(section) if fresh else ""
         section.levels, section.title, section.flow = (), Marks(), ""
         section.month_line = ("", None)
         end_caption(section)
+        section.hidden = hidden
         return ""
     owner, heading = _is_owner(text), _is_heading(text)
     if owner or (heading and is_actual(text)):
+        section.hidden = "" if section.caption_used else _outer_plan(section)
         kept = section.caption if not owner else replace(section.caption, foreign="")
         section.caption, section.chapter = without_plan(kept), ""
     doubt = ""
@@ -274,6 +286,7 @@ def _open_plain(section: Section, text: str) -> str:
     bare = re.match(r"[가-힣\d]", normalize(text)) is not None
     if foreign and foreign[-1].table == LIST and bare and _names_whole(text):
         section.levels = (*section.levels, Level("", own=True))
+        section.rival = foreign[-1].text
         return _over_doubt(foreign[-1].text, text)
     return ""
 
@@ -282,6 +295,13 @@ def _names_whole(text: str) -> bool:
     """'요약 재무현황', '손익계산서'처럼 회사 전체의 재무제표를 여는 이름인가."""
     bare = without_number(strip_unit(text))
     return statement_title(text) is not None or _WHOLE_NAME.fullmatch(bare) is not None
+
+
+def titled_year(above: Sequence[str]) -> tuple[Period, ...]:
+    """'구분 | 금액' 위의 '2025년 재무현황'처럼 표의 이름 앞에 적힌 한 해."""
+    found = [_YEAR_NAME.match(without_number(strip_unit(t))) for t in above]
+    named = [m for m in found if m and is_table_name(m[2]) and match_account(m[2]) is None]
+    return (Period(year=int(named[-1][1])),) if named and not SENTENCE.search(named[-1][2]) else ()
 
 
 def saw_row(sections: Sequence[Section], cells: Sequence[str]) -> None:
@@ -307,14 +327,15 @@ def end_caption(section: Section) -> None:
     section.caption = Marks(basis=section.caption.basis)
     section.caption_text, section.caption_depth = "", 0
     section.caption_used = section.caption_read = section.caption_grouped = False
-    section.caption_table = section.chapter = ""
+    section.caption_table = section.chapter = section.hidden = ""
 
 
 def softened(marks: Marks, text: str) -> Marks:
     """번호 없는 '투자 계획', '향후 계획'은 그 아래 재무제표까지 추정으로 만들지 않는다."""
     level = level_of(text)
     numbered = level is not None and level[1] > 0
-    if numbered or not marks.forecast or "전망" in text or not _is_other_plan(text):
+    future = re.search(r"전망|향후", text) and not SENTENCE.search(normalize(text))
+    if numbered or not marks.forecast or future or not _is_other_plan(text):
         return marks
     return replace(marks, forecast=False, plan=True)
 
@@ -350,7 +371,7 @@ def set_caption(section: Section, marks: Marks, text: str) -> str:
     old, written = section.caption, section.caption_text
     chapter = _chapter_above(section, text)
     follows, used, read = _is_just_above(section), section.caption_used, section.caption_read
-    over = _is_over(section)
+    over, planned = _is_over(section), _planned_caption(section)
     if follows and not used and not is_own(text):
         if not (marks.partial or marks.foreign) and (old.partial or old.foreign):
             section.caption = replace(
@@ -362,6 +383,10 @@ def set_caption(section: Section, marks: Marks, text: str) -> str:
             marks = replace(marks, foreign=old.foreign)
     if chapter:
         marks = replace(marks, forecast=marks.forecast or old.forecast, plan=marks.plan or old.plan)
+    if chapter or used:
+        section.hidden = ""
+    elif not over:
+        section.hidden = planned or section.hidden
     section.chapter = chapter
     section.caption = replace(marks, basis=marks.basis or old.basis)
     section.caption_text, section.caption_depth = text[:60], len(section.levels)
@@ -373,6 +398,7 @@ def set_caption(section: Section, marks: Marks, text: str) -> str:
     # 앞 제목 아래에 표가 없었으면 그 제목이 이 표까지 걸리는지 알 수 없다
     marked = old.foreign or old.partial or (old.forecast and not over)
     unclear = marked and (read or not used)
+    section.rival = written if unclear and old.foreign else section.rival
     return _over_doubt(written, text) if unclear else ""
 
 
@@ -389,6 +415,71 @@ def _chapter_above(section: Section, text: str) -> str:
         return ""
     planned = _PLAN_CHAPTER.search(above) if old.plan else True
     return above if planned else ""
+
+
+def _below_caption(section: Section) -> list[str]:
+    """지금 제목과 표 사이의 글."""
+    above = [t[:60] for t in section.above]
+    if section.caption_text in above:
+        del above[: above.index(section.caption_text) + 1]
+    return above
+
+
+def is_planned(section: Section) -> bool:
+    """표의 이름 자체에 '추정', '계획'이 적혀 있는가. '재무현황 및 전망'은 그렇게 보지 않는다."""
+    if section.title.forecast or section.sheet_marks.forecast:
+        return True
+    text, below = section.caption_text, _below_caption(section)
+    if any(says_actual(t) for t in below):
+        return False  # '5. 재무계획' 아래의 '과거 실적은 다음과 같다.'
+    if not section.caption.forecast or section.caption_grouped or _MIXED.search(text):
+        return False
+    if _is_other_plan(text) and (
+        text not in [t[:60] for t in section.above]
+        or any(strip_unit(t).strip("()[] ") for t in below)
+    ):
+        return False
+    return marks_of(without_number(strip_unit(text))).forecast
+
+
+def plan_chapter(section: Section) -> str:
+    """표가 놓인 장이 앞날의 값을 적는 장이면 그 제목. 작은 제목이 '당사 손익'이어도 돌려준다.
+
+    끝난 해만 적힌 표까지 추정으로 볼지는 표에 적힌 해를 모두 읽은 뒤에 정한다.
+    """
+    if is_planned(section):
+        return ""
+    chapter = _outer_plan(section)
+    grouped = _STATEMENTS.search(chapter) and not _MIXED.search(chapter)
+    if grouped and section.marks.forecast and marks_of(chapter).forecast:
+        written = (section.caption_text, *_below_caption(section))
+        return chapter if any(says_actual(t) for t in written) else ""
+    return chapter
+
+
+def _outer_plan(section: Section) -> str:
+    named = [
+        x.text for x in section.levels if x.marks.forecast or _PLAN_CHAPTER.search(x.text or "")
+    ]
+    return _planned_caption(section) or (named[-1] if named else section.hidden)
+
+
+def _planned_caption(section: Section) -> str:
+    """번호 없는 '재무추정', '사업계획'이 지금 걸려 있으면 그 제목."""
+    written = without_number(section.caption_text)
+    if section.caption.forecast or (section.caption.plan and _PLAN_CHAPTER.search(written)):
+        return section.chapter or written
+    return ""
+
+
+def says_actual(text: str) -> bool:
+    """'과거 실적은 다음과 같다.'처럼 표가 이미 결산한 값임을 알리는 글인가."""
+    words = _ACTUAL
+    if SENTENCE.search(text):  # '최근의 수치를 정리한 표이다.'만으로는 결산한 값인지 알 수 없다
+        if not _POINTS.search(text):
+            return False
+        words = _CLOSED
+    return bool(words.search(text)) and not _NOT_ACTUAL.search(text)
 
 
 def chapter_of(section: Section) -> str:
@@ -416,7 +507,9 @@ def next_statement(section: Section, text: str) -> str:
     marks = section.caption
     section.title, section.flow = Marks(), ""
     if is_own(text):
+        hidden = section.hidden
         end_caption(section)
+        section.hidden = hidden
         return ""
     if is_fact(section.caption_text):
         doubt = _over_doubt(section.caption_text, text) if _follows_directly(section, text) else ""
@@ -428,6 +521,7 @@ def next_statement(section: Section, text: str) -> str:
     if marks.foreign and section.caption_table == LIST and not section.caption_grouped:
         written = section.caption_text
         end_caption(section)
+        section.rival = written
         return "" if section.outer_marks.foreign else _over_doubt(written, text)
     if not section.caption_used:
         section.caption_grouped = True

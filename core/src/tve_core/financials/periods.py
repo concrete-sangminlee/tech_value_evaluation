@@ -368,6 +368,13 @@ def one_period(text: str) -> Period | None:
     return None if period is None or period.only_basis else period
 
 
+def without_years(p: Period) -> Period:
+    """'손익계산서(2024~2025)'의 범위는 한 해의 일부가 아니라 열의 해를 묶은 말이다."""
+    months = re.fullmatch(r"(\d+)개월", p.note)
+    ranged = re.fullmatch(r"\d{4}~\d{4}", p.note) or (months and int(months[1]) % 12 == 0)
+    return p.model_copy(update={"note": ""}) if ranged else p
+
+
 def loose_period(text: str) -> Period | None:
     """'2025년 실적치'처럼 연도 하나에 모르는 말이 붙은 칸. 그 말을 표시로 남긴다.
 
