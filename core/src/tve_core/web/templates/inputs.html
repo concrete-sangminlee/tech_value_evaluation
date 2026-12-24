@@ -18,13 +18,13 @@
   <strong>미리 계산</strong>
   {% if preview %}
   <table class="mini">
-    <tr><td>기술가치(기술요소법)</td><td class="num">{{ '{:,.1f}'.format(preview.tech_value) }}</td></tr>
-    {% if preview.royalty %}<tr><td>로열티공제법</td><td class="num">{{ '{:,.1f}'.format(preview.royalty.value) }}</td></tr>
+    <tr><td>기술가치(기술요소법)</td><td class="num">{{ f.money(preview.tech_value, preview.meta.currency_unit) }}</td></tr>
+    {% if preview.royalty %}<tr><td>로열티공제법</td><td class="num">{{ f.money(preview.royalty.value, preview.meta.currency_unit) }}</td></tr>
     <tr><td>최종 로열티율</td><td class="num">{{ '{:.2%}'.format(preview.royalty.final_rate) }}</td></tr>{% endif %}
-    {% if preview.rnpv %}<tr><td>rNPV</td><td class="num">{{ '{:,.1f}'.format(preview.rnpv.value) }}</td></tr>{% endif %}
-    {% if preview.cost %}<tr><td>원가접근법</td><td class="num">{{ '{:,.1f}'.format(preview.cost.value) }}</td></tr>{% endif %}
-    {% if preview.market %}<tr><td>시장접근법</td><td class="num">{{ '{:,.1f}'.format(preview.market.value) }}</td></tr>{% endif %}
-    {% if preview.conclusion %}<tr><td><strong>최종 평가액</strong></td><td class="num"><strong>{{ '{:,.1f}'.format(preview.conclusion.value) }}</strong></td></tr>{% endif %}
+    {% if preview.rnpv %}<tr><td>rNPV</td><td class="num">{{ f.money(preview.rnpv.value, preview.meta.currency_unit) }}</td></tr>{% endif %}
+    {% if preview.cost %}<tr><td>원가접근법</td><td class="num">{{ f.money(preview.cost.value, preview.meta.currency_unit) }}</td></tr>{% endif %}
+    {% if preview.market %}<tr><td>시장접근법</td><td class="num">{{ f.money(preview.market.value, preview.meta.currency_unit) }}</td></tr>{% endif %}
+    {% if preview.conclusion %}<tr><td><strong>최종 평가액</strong></td><td class="num"><strong>{{ f.money(preview.conclusion.value, preview.meta.currency_unit) }}</strong></td></tr>{% endif %}
     <tr><td>경제적 수명</td><td class="num">{{ '{:.2f}'.format(preview.economic_life.years) }}년</td></tr>
     <tr><td>할인율</td><td class="num">{{ '{:.2%}'.format(preview.discount_rate.rate) }}</td></tr>
     <tr><td>기술기여도</td><td class="num">{{ '{:.2%}'.format(preview.contribution.value) }}</td></tr>
@@ -82,6 +82,7 @@
     {% set memos = notes.get(sheet.id, {}) %}
     <h3>{{ sheet.title }}</h3>
     <p class="muted">{{ sheet.help }}</p>
+    {% set same = f.equal_weights_note(sheet, vdraft) %}{% if same %}<p class="muted">{{ same }}</p>{% endif %}
     <table class="sheet">
       <tr><th>구분</th><th>항목</th>{% if sheet.weights %}<th>가중치</th>{% endif %}
         {% for lbl in sheet.labels %}<th class="score">{{ lbl }}</th>{% endfor %}<th>근거 메모</th></tr>

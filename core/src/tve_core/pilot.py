@@ -15,7 +15,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
 from typing import Any
@@ -24,11 +24,11 @@ from pydantic import BaseModel, Field
 
 from .audit import AuditEvent
 from .benchmark import Comparison
+from .clock import KST
 from .evidence.models import CitationStatus, Evidence, SourceType
 from .reports.models import ReportDraft
 from .timelog import TimeLog
 
-KST = timezone(timedelta(hours=9), "KST")  # 기간·날짜는 한국 시각으로 본다
 IDLE_GAP = timedelta(minutes=30)
 DRAFT_SOURCES = ("ai", "finding")
 

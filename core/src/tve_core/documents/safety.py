@@ -14,6 +14,10 @@ class UnsafeDocumentError(ValueError):
     pass
 
 
+class UnreadableDocumentError(ValueError):
+    """형식은 맞지만 암호·손상 때문에 읽을 수 없는 파일."""
+
+
 def check_size(data: bytes) -> None:
     if len(data) > MAX_FILE_BYTES:
         size_mb = len(data) / 1024 / 1024

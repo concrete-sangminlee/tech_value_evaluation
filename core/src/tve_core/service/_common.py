@@ -56,6 +56,7 @@ AUTHOR_ACTIONS = frozenset(
         "proposal.reject",
         "report.edit",
         "report.add_sentence",
+        "report.remove_sentence",
         "report.approve_section",
         "terms.update",
         "project.engagement",
@@ -223,7 +224,7 @@ class Settings(BaseModel):
     def production_warnings(self) -> list[str]:
         """운영 배포 전 점검. 비어 있어야 한다 (tve-admin check)."""
         warnings = []
-        if "TVE_SECRET_KEY" not in os.environ:
+        if not os.environ.get("TVE_SECRET_KEY"):
             warnings.append("TVE_SECRET_KEY 미설정: 재시작하면 모든 세션이 끊깁니다")
         if not self.blob_key:
             warnings.append("TVE_BLOB_KEY 미설정: 원문 파일이 암호화되지 않습니다")
@@ -424,9 +425,14 @@ def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> 
     평가자 손을 탄 섹션(직접 쓴 문장·고친 문장·지운 문장이 있음)은 이전 문장을 그대로 쓴다. 숫자는
     자리표시자라서 새 산정 결과로 다시 채워진다. 표는 새로 만든 것을 쓴다. 승인 표시는 같은
     산정 결과로 다시 만들 때만 유지한다 (숫자가 바뀌면 다시 확인해야 한다).
+
+    이어받은 문장이 인용한 근거도 함께 옮긴다. 새 문장의 id는 이전 초안의 id와 겹치지 않게
+    한다: 겹치면 이전 화면에서 보낸 수정·삭제가 다른 문장에 닿는다.
     """
     before = {sec.id: sec for sec in old.sections}
     removed_in = {r.section_id for r in old.removed}
+    taken = {x.id: (sec.id, x.text) for sec, x in old.sentences()}
+    taken.update({r.id: (r.section_id, r.text) for r in old.removed})
     sections = []
     for sec in new.sections:
         prev = before.get(sec.id)
@@ -438,11 +444,21 @@ def _carry_over(old: ReportDraft, new: ReportDraft, *, keep_approvals: bool) -> 
         if touched:
             assert prev is not None
             update["sentences"] = [x.model_copy() for x in prev.sentences]
+        else:
+            update["sentences"] = [
+                x.model_copy(update={"id": f"s{secrets.token_hex(4)}"})
+                if x.id in taken and taken[x.id] != (sec.id, x.text)
+                else x
+                for x in sec.sentences
+            ]
         if prev is not None and keep_approvals and prev.approved:
             update["approved"] = True
-        sections.append(sec.model_copy(update=update) if update else sec)
+        sections.append(sec.model_copy(update=update))
     removed = [r.model_copy() for r in old.removed]
-    return new.model_copy(update={"sections": sections, "removed": removed})
+    known = {**old.evidence, **new.evidence}
+    cited = {e for sec in sections for x in sec.sentences for e in x.evidence_ids}
+    evidence = {eid: known[eid] for eid in known if eid in cited}
+    return new.model_copy(update={"sections": sections, "removed": removed, "evidence": evidence})
 
 
 def _report_sha(draft: ReportDraft) -> str:

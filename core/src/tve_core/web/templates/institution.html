@@ -36,7 +36,7 @@
 <section class="card w-640">
   <h2>보고서 양식 (DOCX)</h2>
   {% if template.filename %}
-  <p>현재 양식: <strong>{{ template.filename }}</strong> <span class="muted">({{ template.uploaded_by }}, {{ template.uploaded_at[:10] }})</span></p>
+  <p>현재 양식: <strong>{{ template.filename }}</strong> <span class="muted">({{ template.uploaded_by }}, {{ template.uploaded_at|kst('%Y-%m-%d') }})</span></p>
   <form class="inline" method="post" action="/admin/institution/template/clear"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">기본 양식으로 되돌리기</button></form>
   {% else %}<p class="muted">기본 양식을 씁니다.</p>{% endif %}
   <form class="mt-10" method="post" action="/admin/institution/template" enctype="multipart/form-data">

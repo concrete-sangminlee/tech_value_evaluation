@@ -15,6 +15,7 @@ from tve_engine.io import read_document
 
 from tve_core.agents.proposals import apply_proposals
 from tve_core.auth import Role
+from tve_core.clock import kst
 from tve_core.llm import (
     BackendConfig,
     FakeBackend,
@@ -58,6 +59,7 @@ def _fake_gateway() -> tuple[Gateway, FakeBackend]:
                             {
                                 "key": key,
                                 "value": s["value"],
+                                "unit": s.get("unit"),
                                 "rationale": s["formula"],
                                 "citations": s["citations"],
                                 "confidence": "high",
@@ -315,7 +317,7 @@ def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
     assert graph["review"] == "confirmed" and graph["issued"] == "done"
     issued = client.get(f"/api/projects/{pid}/report").json()["draft"]
     general = next(t for s in issued["sections"] for t in s["tables"] if t["id"] == "engagement")
-    assert ["보고일", issued["issued_at"][:10]] in general["rows"]
+    assert ["보고일", kst(issued["issued_at"], "%Y-%m-%d")] in general["rows"]
 
     # 발행 후에는 잠긴다
     r = client.post(

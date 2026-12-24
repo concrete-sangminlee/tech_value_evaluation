@@ -200,6 +200,7 @@ AUDIT_LABELS = {
     "review.signoff": "검토 승인 (복수 검토)",
     "approval.line": "결재선 지정",
     "approval.policy": "결재 정책 변경",
+    "report.assessors": "보고서 평가자 적격성 표 갱신",
     "report.edit": "보고서 문장 수정",
     "report.issue": "보고서 발행",
     "report.remove_sentence": "보고서 문장 삭제",

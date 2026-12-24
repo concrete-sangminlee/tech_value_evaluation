@@ -147,8 +147,14 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def account_qualification(request: Request) -> Response:
         await check_csrf(request)
         form = await request.form()
-        service.set_qualification(user_of(request), str(form.get("qualification") or ""))
-        flash(request, "자격·경력을 저장했습니다. 다음 보고서 초안부터 반영됩니다")
+        n = service.set_qualification(user_of(request), str(form.get("qualification") or ""))
+        text = "자격·경력을 저장했습니다"
+        if n:
+            text += (
+                f". 발행 전 보고서 초안 {n}건에 바로 반영했습니다. 그중 이미 검토나 승인을 받은 "
+                "보고서는 다시 받아야 합니다"
+            )
+        flash(request, text)
         return RedirectResponse("/account#qualification", status_code=303)
 
     @app.post("/account/password")

@@ -1193,7 +1193,9 @@ class ContributionResult(StrictModel):
 
 class OneWayPoint(StrictModel):
     shift: float
-    parameter_value: float | None
+    parameter_value: float | None = Field(
+        description="적용한 값 (경제적 수명이 법적 상한에 걸리면 줄어든 수명)"
+    )
     tech_value: float | None
 
 

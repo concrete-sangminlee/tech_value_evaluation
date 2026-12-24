@@ -308,6 +308,16 @@ def _num(cell: str) -> float | None:
         return None
 
 
+def _rounding(cell: str) -> float:
+    """표시 반올림으로 생길 수 있는 차이: 칸에 적힌 마지막 자리의 절반.
+
+    자릿수는 통화 단위를 따른다(억원은 셋째 자리). 칸에서 읽으므로 자릿수를 바꾸기 전에 만든
+    초안도 그대로 맞춰 본다. 소수점이 없는 칸은 첫째 자리까지로 본다.
+    """
+    decimals = len(cell.partition(".")[2])
+    return 0.5 / 10.0 ** max(decimals, 1)
+
+
 def _check_cashflow(rows: list[list[str]], result: ValuationResult, qa: QaReport, sec: str) -> None:
     pv_row = next((r for r in rows if r and r[0] == "현재가치"), None)
     if pv_row is None:
@@ -323,10 +333,11 @@ def _check_cashflow(rows: list[list[str]], result: ValuationResult, qa: QaReport
             sec,
         )
         return
-    rounding = 0.05 * (len(cells) + 1)
+    tolerance = _rounding(pv_row[-1])
+    rounding = tolerance * (len(cells) + 1)
     if (
         abs(sum(c for c in cells if c is not None) - total) > rounding
-        or abs(total - result.tech_value) > 0.05
+        or abs(total - result.tech_value) > tolerance + 1e-9
     ):
         qa.add(
             Severity.ERROR,
@@ -336,12 +347,18 @@ def _check_cashflow(rows: list[list[str]], result: ValuationResult, qa: QaReport
         )
 
 
+def _from_first_positive(values: Sequence[float]) -> Sequence[float]:
+    start = next((i for i, v in enumerate(values) if v > 0), len(values))
+    return values[start:]
+
+
 def _check_conservatism(
     spec: ReportSpec, inp: ValuationInput, result: ValuationResult, qa: QaReport
 ) -> None:
     rules = spec.conservatism
-    revenues = [r.revenue for r in result.table if r.period.length == 1]
-    if len(revenues) >= 2 and revenues[0] > 0:
+    # 준비기간이나 매출이 아직 없는 기술은 첫 해가 0이다: 매출이 처음 생긴 해부터 잰다
+    revenues = _from_first_positive([r.revenue for r in result.table if r.period.length == 1])
+    if len(revenues) >= 2:
         cagr = (revenues[-1] / revenues[0]) ** (1 / (len(revenues) - 1)) - 1
         if cagr > rules.max_revenue_cagr:
             qa.add(
@@ -351,11 +368,9 @@ def _check_conservatism(
                 f"기준 {rules.max_revenue_cagr:.0%}를 넘습니다",
                 "business",
             )
-    shares = inp.revenue.market_share
-    if inp.revenue.method == "market_share" and len(shares) >= 2 and shares[0] > 0:
-        multiple = (
-            shares[len(result.table) - 1 if len(shares) >= len(result.table) else -1] / shares[0]
-        )
+    shares = _from_first_positive(inp.revenue.market_share[: len(result.table)])
+    if inp.revenue.method == "market_share" and len(shares) >= 2:
+        multiple = shares[-1] / shares[0]
         if multiple > rules.max_share_multiple:
             qa.add(
                 Severity.WARNING,

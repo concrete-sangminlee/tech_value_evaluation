@@ -128,6 +128,12 @@
     {% for key, label in AGENT_LABELS.items() %}<label class="mr-12"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
     <button {% if locked or not llm_ready %}disabled{% endif %}>분석 실행</button>
   </form>
+  {% for r in agent_reports %}
+  <details{% if r.stopped %} open{% endif %}><summary>{{ AGENT_LABELS.get(r.agent, r.agent) }}: AI가 남긴 마지막 요약 <span class="muted">{{ r.at|kst }} · 제안 {{ r.proposals }}건 · 분석 {{ r.findings }}건{% if r.rejected %} · 거부되거나 실패한 도구 호출 {{ r.rejected }}건{% endif %}</span></summary>
+    {% if r.stopped %}<p class="issue-warning">{{ r.stopped }}. 조사가 끝나지 않았을 수 있으니 빠진 자료를 확인하세요.</p>{% endif %}
+    <blockquote>{% for line in r.text.splitlines() %}{{ line }}<br>{% else %}<span class="muted">요약을 남기지 않았습니다</span>{% endfor %}</blockquote>
+  </details>
+  {% endfor %}
 </section>
 
 <section class="card" id="proposals">
@@ -137,12 +143,12 @@
     {% for p in proposals %}
     <tr>
       <td>{{ p.label }}<div class="muted">{{ p.key }} · {{ p.agent }}</div></td>
-      <td class="num">{{ p.value }}{% if p.unit %} {{ p.unit }}{% endif %}</td>
+      <td class="num">{{ p.value }}{% if p.unit %} {{ p.unit }}{% endif %}{% if p.key in money_keys and money_unit %}<div class="muted">평가 금액 단위: {{ money_unit }}</div>{% endif %}{% for n in proposal_notes.get(p.id, []) %}<div class="issue-warning">{{ n }}</div>{% endfor %}</td>
       <td>
         <details><summary>근거 {{ p.evidence | length }}건</summary>
           <p class="muted">{{ p.rationale }}</p>
           {% for e in p.evidence %}
-          <blockquote>[{{ e.reliability.value }}] {% if e.document_id %}<a href="/projects/{{ project.id }}/documents/{{ e.document_id }}?at={{ (e.anchor.locator if e.anchor else '') | urlencode }}">{{ e.title or e.document_id }} {{ e.anchor.locator if e.anchor else '' }}</a>{% else %}{{ e.title or e.database or e.url }}{% endif %}<br>{{ e.quote }}</blockquote>
+          <blockquote>[{{ e.reliability.value }}] {% if e.source_type.value == 'web' %}{% if (e.url or '').startswith('https://') %}<a href="{{ e.url }}" rel="noopener noreferrer">{{ e.title or e.url }}</a>{% else %}{{ e.title or '' }}{% endif %} <span class="muted">{{ e.url }} · 조회 {{ e.retrieved_at|kst }}</span>{% elif e.document_id %}<a href="/projects/{{ project.id }}/documents/{{ e.document_id }}?at={{ (e.anchor.locator if e.anchor else '') | urlencode }}">{{ e.title or e.document_id }} {{ e.anchor.locator if e.anchor else '' }}</a>{% else %}{{ e.title or e.database or e.url }}{% endif %}<br>{{ e.quote }}{% if e.check and e.check.note %}<br><span class="muted">{{ e.check.note }}</span>{% endif %}</blockquote>
           {% endfor %}
         </details>
       </td>
@@ -186,13 +192,13 @@
   <table>
     {% set unit = valuation.meta.currency_unit.value %}
     {% set other_methods = [valuation.royalty, valuation.rnpv, valuation.cost, valuation.market] | select | list %}
-    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% elif other_methods %} (결론 방식 미정: 기술요소법 값){% endif %}</th><td class="num"><strong>{{ '{:,.1f}'.format(valuation.concluded_value) }} {{ unit }}</strong></td></tr>
-    <tr><th>기술요소법</th><td class="num">{{ '{:,.1f}'.format(valuation.tech_value) }} {{ unit }}</td></tr>
-    {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ '{:,.1f}'.format(valuation.royalty.value) }} {{ unit }}</td></tr>{% endif %}
-    {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ '{:,.1f}'.format(valuation.rnpv.value) }} {{ unit }}</td></tr>{% endif %}
-    {% if valuation.cost %}<tr><th>원가접근법</th><td class="num">{{ '{:,.1f}'.format(valuation.cost.value) }} {{ unit }}</td></tr>{% endif %}
-    {% if valuation.market %}<tr><th>시장접근법</th><td class="num">{{ '{:,.1f}'.format(valuation.market.value) }} {{ unit }}</td></tr>{% endif %}
-    {% for name, value in external_outcomes %}<tr><th>{{ name }} (외부 입력값)</th><td class="num">{{ '{:,.1f}'.format(value) }} {{ unit }}</td></tr>{% endfor %}
+    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% elif other_methods %} (결론 방식 미정: 기술요소법 값){% endif %}</th><td class="num"><strong>{{ valuation.concluded_value|money(unit) }} {{ unit }}</strong></td></tr>
+    <tr><th>기술요소법</th><td class="num">{{ valuation.tech_value|money(unit) }} {{ unit }}</td></tr>
+    {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ valuation.royalty.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ valuation.rnpv.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.cost %}<tr><th>원가접근법</th><td class="num">{{ valuation.cost.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
+    {% if valuation.market %}<tr><th>시장접근법</th><td class="num">{{ valuation.market.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
+    {% for name, value in external_outcomes %}<tr><th>{{ name }} (외부 입력값)</th><td class="num">{{ value|money(unit) }} {{ unit }}</td></tr>{% endfor %}
     <tr><th>기술기여도</th><td class="num">{{ '{:.2%}'.format(valuation.contribution.value) }}</td></tr>
     <tr><th>할인율</th><td class="num">{{ '{:.2%}'.format(valuation.discount_rate.rate) }}</td></tr>
     <tr><th>경제적 수명</th><td class="num">{{ '{:.2f}'.format(valuation.economic_life.years) }}년</td></tr>
@@ -219,13 +225,13 @@
     <tr><td>{{ r.label }}</td>
       {% if r.kind == 'rate' %}<td class="num">{{ '{:.2%}'.format(r.expected) }}</td><td class="num">{{ '{:.2%}'.format(r.actual) if r.actual is not none else '-' }}</td><td class="num">{{ '{:+.2f}%p'.format(r.diff_pct) if r.diff_pct is not none else '-' }}</td>
       {% elif r.kind == 'years' %}<td class="num">{{ '{:.2f}'.format(r.expected) }}년</td><td class="num">{{ '{:.2f}년'.format(r.actual) if r.actual is not none else '-' }}</td><td class="num">{{ '{:+.2f}년'.format(r.diff) if r.diff is not none else '-' }}</td>
-      {% else %}<td class="num">{{ '{:,.1f}'.format(r.expected) }} {{ bunit }}</td><td class="num">{{ '{:,.1f}'.format(r.actual) if r.actual is not none else '-' }} {{ bunit if r.actual is not none else '' }}</td><td class="num">{{ '{:+.2f}%'.format(r.diff_pct) if r.diff_pct is not none else '-' }}</td>{% endif %}
+      {% else %}<td class="num">{{ r.expected|money(bunit) }} {{ bunit }}</td><td class="num">{{ r.actual|money(bunit) if r.actual is not none else '-' }} {{ bunit if r.actual is not none else '' }}</td><td class="num">{{ '{:+.2f}%'.format(r.diff_pct) if r.diff_pct is not none else '-' }}</td>{% endif %}
       <td>{% if r.actual is none %}<span class="muted">비교 못 함</span>{% elif r.match %}<span class="chip s-done">일치</span>{% else %}<span class="chip s-stale">차이</span>{% endif %}</td></tr>
     {% endfor %}
   </table>
   {% if comparison.hints %}<p><strong>대조할 입력</strong></p><ul>{% for h in comparison.hints %}<li>{{ h }}</li>{% endfor %}</ul>{% endif %}
   {% if benchmark.note %}<p class="muted">메모: {{ benchmark.note }}</p>{% endif %}
-  <p class="muted">허용 오차: 금액 0.1% 또는 표시 반올림(0.05) 이내, 비율 0.05%p 이내, 수명 0.05년 이내.</p>
+  <p class="muted">허용 오차: 금액 0.1% 또는 표시 반올림(0.05, 억원은 0.0005) 이내, 비율 0.05%p 이내, 수명 0.05년 이내.</p>
   {% else %}
   <p class="muted">이미 발행한 과거 건을 이 시스템으로 다시 평가할 때, 그 보고서의 핵심 수치를 적으면 항목별로 비교하고 차이가 난 곳을 알려 줍니다. 파일럿 지표의 "산정 결과 일치"에 들어갑니다.</p>
   {% endif %}
@@ -263,7 +269,7 @@
     {% if approval.line.reviewers %}{% for r in approval.line.reviewers %}<span class="chip">{{ r }}{% if r in signed_names %} ✓ 승인{% endif %}</span> {% endfor %}
     {% else %}<span class="muted">지정 안 함 (검토자 누구나)</span>{% for r in signed_names %} <span class="chip">{{ r }} ✓ 승인</span>{% endfor %}{% endif %}
     · 최종 승인·발행: {% if approval.line.approver %}<span class="chip">{{ approval.line.approver }}</span>{% else %}<span class="muted">지정 안 함 (승인자 누구나)</span>{% endif %}
-    {% if approval.line.set_by %}<span class="muted">· {{ approval.line.set_by }} 지정 {{ approval.line.set_at.strftime('%Y-%m-%d') }}</span>{% endif %}</p>
+    {% if approval.line.set_by %}<span class="muted">· {{ approval.line.set_by }} 지정 {{ approval.line.set_at|kst('%Y-%m-%d') }}</span>{% endif %}</p>
   {% if approval.policy.line_required and not approval.complete %}<p class="issue-warning">기관 결재 정책상 검토 전에 결재선(검토자·승인자)을 지정해야 합니다.</p>{% endif %}
   {% if approval.can_edit %}
   <details{% if approval.policy.line_required and not approval.complete %} open{% endif %}><summary>결재선 지정 (책임 평가자·관리자)</summary>
@@ -279,7 +285,7 @@
   {% endif %}
   </div>
   {% for c in review_comments %}
-  <p class="issue-warning">{{ c.at[:16].replace('T', ' ') }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
+  <p class="issue-warning">{{ c.at|kst }} · {{ c.role }} {{ c.by }} 반려: {{ c.text }}</p>
   {% endfor %}
   {% if user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/report"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>{{ '보고서 초안 다시 만들기' if report else '보고서 초안 만들기' }}</button></form>{% if report and not locked %} <span class="muted">입력·산정 결과를 다시 반영합니다. 평가자가 쓰거나 고친 문장은 이어지고, 섹션 승인은 산정 결과가 같을 때만 남습니다.</span>{% endif %}{% endif %}
   {% set verdict_label = {'ok': '적합', 'fix': '보완', 'na': '해당 없음'} %}
@@ -314,7 +320,7 @@
   </form>
   {% endif %}
   {% if quality %}
-  <details{% if not user.has('reviewer') %} open{% endif %}><summary>품질관리 점검표: {{ '검토 통과' if quality.outcome == 'passed' else '보완 요청' }} · {{ quality.by }} · {{ quality.at.strftime('%Y-%m-%d %H:%M') }} · {{ quality.checklist.title }}</summary>
+  <details{% if not user.has('reviewer') %} open{% endif %}><summary>품질관리 점검표: {{ '검토 통과' if quality.outcome == 'passed' else '보완 요청' }} · {{ quality.by }} · {{ quality.at|kst('%Y-%m-%d %H:%M') }} · {{ quality.checklist.title }}</summary>
     {% set c = quality.counts() %}<p class="muted">적합 {{ c.ok }} · 보완 {{ c.fix }} · 해당 없음 {{ c.na }}{% if c.blank %} · 미판정 {{ c.blank }}{% endif %}</p>
     <ul>{% for item in quality.checklist.items %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
   </details>

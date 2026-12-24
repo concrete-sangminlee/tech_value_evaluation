@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import zipfile
 from pathlib import PurePath
@@ -26,27 +27,25 @@ def detect_format(data: bytes, filename: str) -> FileFormat:
 
 
 def _detect_zip(data: bytes) -> FileFormat:
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            names = set(zf.namelist())
-            if "mimetype" in names and zf.read("mimetype").strip() == b"application/hwp+zip":
-                return FileFormat.HWPX
-            if "word/document.xml" in names:
-                return FileFormat.DOCX
-            if "xl/workbook.xml" in names:
-                return FileFormat.XLSX
-    except zipfile.BadZipFile:
-        return FileFormat.UNKNOWN
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:  # 손상된 압축은 ingest가 사유를 알린다
+        names = set(zf.namelist())
+        if "mimetype" in names and zf.read("mimetype").strip() == b"application/hwp+zip":
+            return FileFormat.HWPX
+        if "word/document.xml" in names:
+            return FileFormat.DOCX
+        if "xl/workbook.xml" in names:
+            return FileFormat.XLSX
     return FileFormat.UNKNOWN
 
 
 def _looks_like_text(data: bytes) -> bool:
     sample = data[:4096]
+    whole = len(data) <= len(sample)  # 잘라 본 경우에는 마지막 글자가 반쪽일 수 있다
     if b"\x00" in sample:
         return False
     for encoding in ("utf-8", "cp949"):
         try:
-            sample.decode(encoding)
+            codecs.getincrementaldecoder(encoding)().decode(sample, final=whole)
             return True
         except UnicodeDecodeError:
             continue

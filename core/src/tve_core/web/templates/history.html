@@ -5,8 +5,8 @@
 <h1>가치 산정 이력</h1>
 {% for h in history %}
 <section class="card">
-  <h2>실행 #{{ h.id }} · {{ h.at.strftime('%Y-%m-%d %H:%M') }} · {{ h.by }}</h2>
-  <p>기술요소법 {{ '{:,.1f}'.format(h.tech_value) }}{% if h.concluded_value != h.tech_value %} · 최종 평가액 <strong>{{ '{:,.1f}'.format(h.concluded_value) }}</strong>{% endif %}</p>
+  <h2>실행 #{{ h.id }} · {{ h.at|kst('%Y-%m-%d %H:%M') }} · {{ h.by }}</h2>
+  <p>기술요소법 {{ h.tech_value|money(h.unit) }} {{ h.unit }}{% if h.concluded_value != h.tech_value %} · 최종 평가액 <strong>{{ h.concluded_value|money(h.unit) }} {{ h.unit }}</strong>{% endif %}</p>
   {% if h.changes %}
   <p class="muted">{{ h.baseline }} 대비 바뀐 입력</p>
   <table>

@@ -25,6 +25,16 @@ class _Stop:
         self.requested = True
 
 
+def _recover(service: ProjectService) -> None:
+    try:
+        recovered = service.recover_stale_jobs()
+    except Exception:  # DB가 잠시 끊겨도 다음 주기에 다시 시도한다
+        log.exception("stale job recovery failed")
+        return
+    if recovered["requeued"] or recovered["failed"]:
+        log.warning("stale jobs recovered", extra=recovered)
+
+
 def main(poll_seconds: float = 2.0, *, once: bool = False) -> int:
     setup_logging()
     service = ProjectService(Settings.from_env())
@@ -35,11 +45,13 @@ def main(poll_seconds: float = 2.0, *, once: bool = False) -> int:
     last_recovery = 0.0
     while not stop.requested:
         if time.monotonic() - last_recovery > service.settings.job_stale_seconds / 2:
-            recovered = service.recover_stale_jobs()
-            if recovered["requeued"] or recovered["failed"]:
-                log.warning("stale jobs recovered", extra=recovered)
+            _recover(service)
             last_recovery = time.monotonic()
-        job_id = service.process_next()
+        try:
+            job_id = service.process_next()
+        except Exception:  # 한 작업의 뜻밖의 오류가 워커를 멈추지 않게 한다
+            log.exception("job crashed")
+            job_id = None  # 잠시 쉰 뒤 이어서 처리한다
         if once:
             return 0
         if job_id is None:

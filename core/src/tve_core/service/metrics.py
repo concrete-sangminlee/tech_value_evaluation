@@ -15,9 +15,10 @@ from tve_engine.models import ValuationResult
 from ..audit import AuditEvent
 from ..auth import AuthorizationError, Role, User, require
 from ..benchmark import Benchmark, Comparison, compare
+from ..clock import KST
 from ..evidence.models import Evidence
 from ..graph import NodeStatus, ValuationGraph
-from ..pilot import KST, SECURITY_ACTIONS, PilotReport, project_metrics
+from ..pilot import SECURITY_ACTIONS, PilotReport, project_metrics
 from ..quality import DEFAULT_CHECKLIST
 from ..reportno import DEFAULT_FORMAT as DEFAULT_REPORT_NO
 from ..reportno import example as report_no_example
@@ -35,6 +36,7 @@ from ..timelog import (
 )
 from ..worklist import ProjectTodo, Step, WorkItem, last_return, steps
 from ._common import NotFoundError, StateError, _report_sha, _utc
+from ._report_drafts import _load_draft, _stored_qa
 from .exports import ExportsLayer
 
 
@@ -304,7 +306,7 @@ class MetricsLayer(ExportsLayer):
                     self._row(s, user, row.id)
                 except AuthorizationError:
                     continue
-                graph = self._graph(row)
+                graph = self._todo_graph(s, row)
                 comments = list(row.review_comments or [])
                 member = user.username in (row.members or [])
                 line = self._line(row)
@@ -371,7 +373,7 @@ class MetricsLayer(ExportsLayer):
         policy = self.approval_policy()
         with self.db.session() as s:
             row = self._row(s, user, pid)
-            graph, line = self._graph(row), self._line(row)
+            graph, line = self._todo_graph(s, row), self._line(row)
             comments = list(row.review_comments or [])
             sha = self._latest_sha(s, pid)
         waiting: list[str] = []
@@ -390,11 +392,20 @@ class MetricsLayer(ExportsLayer):
             waiting.append(f"{step.label} ({who})")
         return ProjectTodo(items=items, waiting=waiting, locked=graph.locked)
 
+    def _todo_graph(self, s: Any, row: ProjectRow) -> ValuationGraph:
+        """할 일을 정할 단계 상태. 보고서 화면에 보이는 QA 오류가 있으면 QA 실패로 본다."""
+        graph = self._graph(row)
+        if not graph.locked and graph.status("qa") in (NodeStatus.DONE, NodeStatus.CONFIRMED):
+            rep = self._report_row(s, row.id)
+            if rep is not None and _stored_qa(_load_draft(rep.draft), rep.qa).errors:
+                graph.state["qa"].status = NodeStatus.FAILED  # 사본이라 저장되지 않는다
+        return graph
+
     def _latest_sha(self, s: Any, pid: str) -> str | None:
         rep = s.scalars(
             select(ReportRow).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
         ).first()
-        return _report_sha(ReportDraft.model_validate(rep.draft)) if rep is not None else None
+        return _report_sha(_load_draft(rep.draft)) if rep is not None else None
 
     def _work_item(self, row: ProjectRow, graph: ValuationGraph, step: Step, note: str) -> WorkItem:
         times = [st.updated_at for st in graph.state.values() if st.updated_at]
@@ -431,7 +442,7 @@ class MetricsLayer(ExportsLayer):
         out: dict[str, str] = {}
         with self.db.session() as s:
             for row in s.scalars(select(ProjectRow)):
-                graph = self._graph(row)
+                graph = self._todo_graph(s, row)
                 labels = [st.label for st in steps(graph, list(row.review_comments or []))]
                 out[row.id] = " / ".join(labels)
         return out

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -106,13 +106,18 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
     )
 
     rows = resolved.compute()
-    _trace_rows(rows, rec)
+    _trace_rows(rows, resolved.contribution, rec)
+    recovery_note = (
+        " (마지막 해 투자액 회수는 기간 말 시점으로 할인)"
+        if any(_late_recovery(row) for row in rows)
+        else ""
+    )
     tech_value = rec.step(
         "value.tech",
         "기술가치",
         sum(row.tech_pv for row in rows),
         "금액",
-        formula="Σ 기술 현금흐름 × 할인계수",
+        formula="Σ 기술 현금흐름 × 할인계수" + recovery_note,
         inputs=[f"tech_pv[{row.period.year}]" for row in rows],
     )
     business_value = rec.step(
@@ -120,7 +125,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         "사업가치 (참고: 기술기여도 적용 전)",
         sum(row.business_pv for row in rows),
         "금액",
-        formula="Σ 기간 FCF × 할인계수",
+        formula="Σ 기간 FCF × 할인계수" + recovery_note,
     )
     if tech_value < 0:
         rec.warn("기술가치가 음수입니다. 현금흐름 가정을 확인하세요")
@@ -161,7 +166,12 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
         )
     cost = evaluate_cost(inp.cost, rec) if inp.cost is not None else None
     market = (
-        evaluate_market(inp.market, rec, valuation_year=inp.meta.valuation_date.year)
+        evaluate_market(
+            inp.market,
+            rec,
+            valuation_year=inp.meta.valuation_date.year,
+            unit=inp.meta.currency_unit,
+        )
         if inp.market is not None
         else None
     )
@@ -189,7 +199,7 @@ def evaluate_full(inp: ValuationInput, store: ReferenceStore | None = None) -> E
             }[conclusion.method],
             note=conclusion.rationale,
         )
-        for w in conclusion_warnings(conclusion):
+        for w in conclusion_warnings(conclusion, inp.meta.currency_unit):
             rec.warn(w)
         for ext in inp.conclusion.external:
             if not (ext.rationale or "").strip():
@@ -342,7 +352,12 @@ def _sanity(inp: ValuationInput, ratios: OperatingRatios, rec: Recorder) -> None
         rec.warn(f"첫 추정연도가 평가기준일보다 {gap}년 뒤입니다. 입력을 확인하세요")
 
 
-def _trace_rows(rows: Sequence[YearRow], rec: Recorder) -> None:
+def _late_recovery(row: YearRow) -> bool:
+    """투자액 회수의 할인 시점(기간 말)이 그 해 할인계수의 시점과 다른가 (기중 할인)."""
+    return bool(row.investment_recovery) and row.period.end_timing != row.period.timing
+
+
+def _trace_rows(rows: Sequence[YearRow], contribution: float, rec: Recorder) -> None:
     for row in rows:
         y = row.period.year
         rec.step(
@@ -385,7 +400,14 @@ def _trace_rows(rows: Sequence[YearRow], rec: Recorder) -> None:
             f"{y}년 기술 현금흐름 현재가치",
             row.tech_pv,
             "금액",
-            formula="기술 현금흐름 × 할인계수",
+            formula="(기술 현금흐름 − 투자액 회수 × 기술기여도) × 할인계수 + 투자액 회수 × "
+            f"기술기여도 ÷ (1 + 할인율)^{row.period.end_timing:g}"
+            if _late_recovery(row)
+            else "기술 현금흐름 × 할인계수",
+            note=f"투자액 회수 × 기술기여도 = {row.investment_recovery * contribution:g} "
+            "(기간 말 시점으로 할인)"
+            if _late_recovery(row)
+            else None,
         )
 
 
@@ -408,13 +430,6 @@ def _value(resolved: Resolved) -> float:
     return sum(row.tech_pv for row in resolved.compute())
 
 
-def _safe(fn: Callable[[], float]) -> float | None:
-    try:
-        return fn()
-    except ValueError:
-        return None
-
-
 def _sensitivity(
     inp: ValuationInput, store: ReferenceStore, base: Resolved, config: SensitivityInput
 ) -> SensitivityResult:
@@ -426,11 +441,17 @@ def _sensitivity(
         value = base.contribution * multiplier
         return _value(replace(base, contribution=value)) if 0 <= value <= 1 else None
 
-    def at_life(delta: float) -> float | None:
+    def at_life(delta: float) -> OneWayPoint:
+        """늘린 수명이 법적 상한에 걸리면 parameter_value는 실제로 적용한 수명이다."""
         years = base.life_years + delta
-        if years <= 0:
-            return None
-        return _safe(lambda: _value(_resolve(inp, store, NullRecorder(), life_override=years)[3]))
+        value: float | None = None
+        if years > 0:
+            try:
+                shifted = _resolve(inp, store, NullRecorder(), life_override=years)[3]
+                value, years = _value(shifted), shifted.life_years
+            except ValueError:
+                pass  # 계산 불가 (늘어난 연도의 추정값이 없는 경우 등)
+        return OneWayPoint(shift=delta, parameter_value=years, tech_value=value)
 
     def at_revenue(multiplier: float) -> float | None:
         if multiplier < 0:
@@ -463,10 +484,7 @@ def _sensitivity(
             parameter="economic_life",
             label="경제적 수명",
             shift_kind="delta",
-            points=[
-                OneWayPoint(shift=d, parameter_value=base.life_years + d, tech_value=at_life(d))
-                for d in config.life_deltas
-            ],
+            points=[at_life(d) for d in config.life_deltas],
         ),
         OneWaySensitivity(
             parameter="revenue",
@@ -538,6 +556,38 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+# 둘 중 한 가지 방식으로만 넣는 기술기여도 항목: (항목, 확정값 칸, 구성요소·점수 칸)
+_ONE_WAY_INPUTS = (
+    ("industry_factor", "value", ("max_intangible_ratio", "avg_tech_asset_ratio")),
+    ("tech_strength", "value", ("technical_scores", "business_scores")),
+)
+
+
+def _apply_overrides(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """시나리오 값을 기준 입력에 덮어쓴다.
+
+    시나리오가 산업기술요소·개별기술강도를 기준과 다른 방식으로 넣으면(기준은 구성요소, 시나리오는
+    확정값 등) 기준에 있던 반대쪽 값을 지운다. 시나리오가 두 방식을 함께 넣으면 입력 검증이
+    거부한다.
+    """
+    merged = deep_merge(base, overrides)
+    patch = overrides.get("contribution")
+    if not isinstance(patch, dict):
+        return merged
+    for item, value_key, part_keys in _ONE_WAY_INPUTS:
+        given = patch.get(item)
+        if not isinstance(given, dict):
+            continue
+        has_value = given.get(value_key) is not None
+        has_parts = any(given.get(k) not in (None, []) for k in part_keys)
+        if has_value and not has_parts:
+            for key in part_keys:
+                merged["contribution"][item].pop(key, None)
+        elif has_parts and not has_value:
+            merged["contribution"][item].pop(value_key, None)
+    return merged
+
+
 def _required(series: RatioSeries | None) -> RatioSeries:
     # 유사기업 평균 적용은 evaluate_full 첫 단계(apply_peers)에서 채운다
     if series is None:
@@ -554,7 +604,7 @@ def _scenario(
 ) -> ScenarioResult:
     base = inp.model_dump(mode="json", exclude={"sensitivity", "scenarios"})
     try:
-        variant = ValuationInput.model_validate(deep_merge(_drop_derived(base), overrides))
+        variant = ValuationInput.model_validate(_apply_overrides(_drop_derived(base), overrides))
         life, contribution, discount, resolved = _resolve(variant, store, NullRecorder())
     except ValueError as exc:
         raise ValueError(f"시나리오 '{name}' 계산 실패: {exc}") from exc

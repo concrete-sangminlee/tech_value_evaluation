@@ -29,6 +29,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from pydantic import BaseModel, Field
 from tve_engine.reference import ReferenceTable
 
+from .clock import today
+
 MAX_PACK_BYTES = 20 * 1024 * 1024
 
 
@@ -82,7 +84,7 @@ def build_pack(
         id=pack_id,
         title=title,
         version=version,
-        issued=date.today(),
+        issued=today(),
         publisher=publisher,
         tables=entries,
     )

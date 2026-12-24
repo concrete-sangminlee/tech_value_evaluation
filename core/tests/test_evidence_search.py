@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -74,16 +75,21 @@ def test_docx_without_pages() -> None:
     assert check.anchor is not None and check.anchor.locator == "para:2"
 
 
-@settings(max_examples=40, deadline=None)
+@settings(max_examples=200, deadline=None)
 @given(st.data())
-def test_any_substring_of_a_line_is_found(doc, data) -> None:  # type: ignore[no-untyped-def]
+def test_any_substring_of_a_line_is_found_unless_it_cuts_a_number(doc, data) -> None:  # type: ignore[no-untyped-def]
     line = data.draw(st.sampled_from([b.text for b in doc.blocks]))
     start = data.draw(st.integers(0, max(0, len(line) - 8)))
     end = data.draw(st.integers(start + 8, len(line))) if len(line) >= start + 8 else len(line)
     quote = line[start:end]
     if len(quote.replace(" ", "")) < 4:
         return
-    assert verify_quote(quote, doc).status == CitationStatus.EXACT
+    cut = any(
+        m.start() < start < m.end() or m.start() < end < m.end()
+        for m in re.finditer(r"\d+(?:[.,]\d+)*", line)
+    )
+    expected = CitationStatus.NUMBER_MISMATCH if cut else CitationStatus.EXACT
+    assert verify_quote(quote, doc).status == expected
 
 
 def test_evidence_requires_source_fields() -> None:

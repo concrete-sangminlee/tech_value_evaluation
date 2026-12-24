@@ -190,7 +190,11 @@ _CATALOG: dict[str, tuple[str, VerificationStatus]] = {
         "기말 할인: 할인 시점 = 기간 종료 시점 (2021 실무가이드 pp.78, 117)",
         S.VERIFIED,
     ),
-    "discount.mid_year": ("기중 할인: 할인 시점 = 기간 중간 시점 (가이드 외 방식)", S.UNVERIFIED),
+    "discount.mid_year": (
+        "기중 할인: 할인 시점 = 기간 중간 시점. 마지막 해 투자액 회수만 기간 말 시점으로 "
+        "할인한다 (가이드 외 방식)",
+        S.UNVERIFIED,
+    ),
     "fcf.investment_recovery": (
         "마지막 기간에 투자액 회수 = (자본적지출 누계 − 감가상각비 누계) + 순운전자본 증가 누계 "
         "(2021 실무가이드 p.96, 표 23). 자산 부분이 음수이면 0 (구현상 가정)",

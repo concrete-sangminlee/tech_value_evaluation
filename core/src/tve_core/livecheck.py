@@ -12,11 +12,12 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from .clock import today
 from .connectors.base import ConnectorError, EgressProxy
 from .connectors.public_data import (
     DART_KEY_ENV,
@@ -115,15 +116,24 @@ def check_llm(config: GatewayConfig, backends: dict[str, Any] | None = None) -> 
                     system="점검용 요청입니다. 지시대로만 답하세요.",
                     system_data_class=DataClass.C1,
                     messages=[Message.user("'확인'이라는 한 단어로만 답하세요.", DataClass.C1)],
-                    max_tokens=16,
+                    # 답하기 전에 생각하는 모델이 있어, 짧은 답이라도 넉넉히 준다
+                    max_tokens=1000,
                     step="live-check",
                 )
             )
             record = gateway.calls[-1]
             text = response.text().strip()[:40]
+            if not text or response.stop_reason == "refusal":
+                raise RuntimeError(
+                    f"모델 {record.model}에 연결했지만 답을 받지 못했습니다 "
+                    f"(종료 사유 {response.stop_reason}). 모델 설정을 확인하세요"
+                )
+            note = (
+                "" if response.stop_reason == "end_turn" else f", 종료 사유 {response.stop_reason}"
+            )
             return (
                 f"모델 {record.model}, 등급 {record.tier}, "
-                f"허용 등급 {bc.max_data_class.value}, 응답 '{text}'"
+                f"허용 등급 {bc.max_data_class.value}, 응답 '{text}'{note}"
             )
 
         results.append(_timed(f"LLM {bc.name} ({bc.kind})", call))
@@ -151,7 +161,7 @@ def check_public_data(egress: EgressProxy) -> list[CheckResult]:
     def ecos() -> str:
         _need(ECOS_KEY_ENV)
         stat, cycle, item = ECOS_BASE_RATE
-        month = date.today().replace(day=1)
+        month = today().replace(day=1)
         start = f"{month.year - 1}{month.month:02d}"
         rows, _ = EcosConnector(egress).series(stat, cycle, start, f"{month:%Y%m}", item)
         last = rows[-1] if rows else {}

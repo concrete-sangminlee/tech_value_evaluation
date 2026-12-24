@@ -15,7 +15,7 @@ from ..graph import NodeStatus
 from ..reports.models import strip_control
 from ..scanning import find_injection
 from ..security import DataClass
-from ..storage import DocumentRow, RecordRow
+from ..storage import DocumentRow, RecordRow, ReportRow
 from ._common import NotFoundError, StateError
 from .projects import ProjectsLayer
 
@@ -41,7 +41,6 @@ class DocumentsLayer(ProjectsLayer):
                     ]
                 }
             )
-        key = self.blobs.put(data, namespace=pid)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
@@ -53,6 +52,8 @@ class DocumentsLayer(ProjectsLayer):
             ).first()
             if same is not None:
                 raise StateError(f"같은 내용의 자료를 이미 올렸습니다: {same}")
+            # 해석하는 동안 프로젝트가 지워졌으면 위에서 멈춘다 (지운 프로젝트에 파일을 남기지 않음)
+            key = self.blobs.put(data, namespace=pid)
             s.add(
                 DocumentRow(
                     project_id=pid,
@@ -204,13 +205,25 @@ class DocumentsLayer(ProjectsLayer):
         return filename, data
 
     def delete_document(self, user: User, pid: str, doc_id: str) -> None:
-        """잘못 올린 자료를 지운다. 그 자료를 인용한 근거도 지우고 AI 분석은 다시 해야 한다."""
+        """잘못 올린 자료를 지운다. 그 자료를 인용한 근거도 지우고 AI 분석은 다시 해야 한다.
+
+        검토·승인된 보고서가 인용한 자료는 지울 수 없다 (승인한 근거의 원문이 사라진다).
+        """
         require(user, Role.EVALUATOR)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
             if self._graph(row).locked:
                 raise StateError("발행된 평가의 자료는 지울 수 없습니다")
             doc = self._document_row(s, pid, doc_id)
+            signed = any(
+                self._graph(row).status(gate) == NodeStatus.CONFIRMED
+                for gate in ("review", "approval")
+            )
+            if signed and self._report_cites(s, pid, doc_id):
+                raise StateError(
+                    "검토·승인된 보고서가 인용한 자료라 지울 수 없습니다. 꼭 지워야 하면 "
+                    "검토자나 승인자에게 반려를 받은 뒤 지우세요"
+                )
             key, filename, row_id = doc.blob_key, doc.filename, doc.id
             s.delete(doc)
             cited = [
@@ -242,6 +255,25 @@ class DocumentsLayer(ProjectsLayer):
             "document.delete",
             pid,
             {"doc_id": doc_id, "evidence_removed": len(cited)},
+        )
+
+    @staticmethod
+    def _report_cites(s: Any, pid: str, doc_id: str) -> bool:
+        """가장 최근 보고서의 본문이 이 자료를 인용하는가."""
+        draft = s.scalars(
+            select(ReportRow.draft).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
+        ).first()
+        if draft is None:
+            return False
+        cited = {
+            e
+            for sec in draft.get("sections", [])
+            for x in sec.get("sentences", [])
+            for e in x.get("evidence_ids", [])
+        }
+        return any(
+            eid in cited and ev.get("document_id") == doc_id
+            for eid, ev in (draft.get("evidence") or {}).items()
         )
 
     @staticmethod

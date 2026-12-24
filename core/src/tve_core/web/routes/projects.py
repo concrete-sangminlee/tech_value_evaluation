@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from functools import partial
 from typing import Any
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from tve_engine.money import format_money
 
+from ... import clock
 from ...auth import Role
 from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import parse_form as parse_benchmark
-from ...pilot import KST
 from ...reports.placeholders import external_outcomes
 from ...service import PURPOSES
+from ...service._proposal_rules import MONEY_KEYS
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
 from ...worklist import HINTS as TODO_HINTS
@@ -34,6 +40,9 @@ def register(app: FastAPI, ui: Ui) -> None:
     page = ui.page
     service = ui.service
     user_of = ui.user_of
+    # 자료 해석은 수십 초 걸릴 수 있어 별도 스레드에서 한다 (그동안 다른 화면이 멈추지 않게).
+    # 한 번에 하나씩 처리한다: 같은 자료의 중복 확인과 프로젝트 데이터 키 생성이 겹치지 않는다.
+    uploads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tve-upload")
 
     @app.get("/", response_class=HTMLResponse)
     async def home(request: Request) -> Response:
@@ -44,8 +53,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             projects=service.list_projects(user),
             worklist=service.worklist(user),
             next_steps=service.next_steps(user),
-            kst=KST,
-            today=date.today().isoformat(),
+            today=clock.today().isoformat(),
         )
 
     @app.post("/projects")
@@ -74,6 +82,7 @@ def register(app: FastAPI, ui: Ui) -> None:
         draft, errors = service.input_draft(user, pid)
         latest = service.latest_valuation(user, pid)
         report = service.latest_report(user, pid)
+        qa = service.report_view(user, pid).qa if report else None  # 보고서 화면과 같은 QA
         engagement = service.engagement(user, pid)
         bench = service.benchmark(user, pid)
         project = service.project(user, pid)
@@ -86,6 +95,10 @@ def register(app: FastAPI, ui: Ui) -> None:
             project=project,
             documents=service.documents(user, pid),
             proposals=service.proposals(user, pid),
+            proposal_notes=service.proposal_notes(user, pid),
+            agent_reports=service.agent_reports(user, pid),
+            money_keys=MONEY_KEYS,
+            money_unit=(draft.get("meta") or {}).get("currency_unit"),
             findings=service.findings(user, pid),
             evidence=service.evidence(user, pid),
             input_yaml=_yaml(draft),
@@ -94,7 +107,7 @@ def register(app: FastAPI, ui: Ui) -> None:
             external_outcomes=external_outcomes(latest[2]) if latest else [],
             review_comments=service.review_comments(user, pid),
             report=report[1] if report else None,
-            qa=report[2] if report else None,
+            qa=qa,
             terms=service.terms(user, pid),
             llm_ready=service.gateway is not None,
             usage=service.usage(user, pid),
@@ -114,14 +127,14 @@ def register(app: FastAPI, ui: Ui) -> None:
             else {},
             time_kinds=TIME_KINDS,
             fmt_minutes=format_minutes,
-            today=datetime.now(KST).date().isoformat(),
+            today=clock.today().isoformat(),
             quality=service.quality_review(user, pid),
             approval=service.approval_view(user, pid),
             todo=service.project_todo(user, pid),
             todo_hints=TODO_HINTS,
             evaluator_options=service.users_with_role(Role.EVALUATOR),
             hints=quality_hints(
-                report[2] if report else None,
+                qa,
                 engagement,
                 draft,
                 service.input_notes(user, pid),
@@ -226,7 +239,11 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def upload(request: Request, pid: str, file: UploadFile) -> Response:
         await check_csrf(request)
         data = await file.read()
-        doc = service.upload(user_of(request), pid, file.filename or "upload", data)
+        work = partial(service.upload, user_of(request), pid, file.filename or "upload", data)
+        # 요청 ID가 로그에 이어지도록 문맥을 함께 넘긴다
+        doc = await asyncio.get_running_loop().run_in_executor(
+            uploads, partial(contextvars.copy_context().run, work)
+        )
         flash(
             request,
             f"{doc.filename}: {doc.doc_type.label}, 블록 {len(doc.blocks)}개"
@@ -263,7 +280,8 @@ def register(app: FastAPI, ui: Ui) -> None:
         if decision not in ("accept", "reject"):
             raise HTTPException(404)
         p = service.decide(user_of(request), pid, prop, decision == "accept")
-        flash(request, f"{p.label}: {'수용' if decision == 'accept' else '거절'}")
+        done = "수용" if decision == "accept" else "거절"
+        flash(request, f"{p.label}: {done}" + (f". {p.notice}" if p.notice else ""))
         return back(pid, "#proposals")
 
     @app.post("/projects/{pid}/input")
@@ -295,7 +313,8 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def valuation(request: Request, pid: str) -> Response:
         await check_csrf(request)
         result = service.run_valuation(user_of(request), pid)
-        flash(request, f"기술가치 {result.tech_value:,.1f}{result.meta.currency_unit.value}")
+        unit = result.meta.currency_unit
+        flash(request, f"기술가치 {format_money(result.tech_value, unit)}{unit.value}")
         return back(pid, "#valuation")
 
     async def _archive(request: Request, params: Any) -> Response:
@@ -376,8 +395,16 @@ def register(app: FastAPI, ui: Ui) -> None:
         request: Request, pid: str, username: str = Form(), action: str = Form("add")
     ) -> Response:
         await check_csrf(request)
-        service.set_member(user_of(request), pid, username.strip(), action == "add")
-        flash(request, f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}")
+        _, redrafted = service.change_member(
+            user_of(request), pid, username.strip(), action == "add"
+        )
+        text = f"참여자를 {'추가' if action == 'add' else '제외'}했습니다: {username}"
+        if redrafted:
+            text += (
+                ". 보고서 초안의 평가자 표에도 바로 반영했습니다. 이미 검토나 승인을 받았으면 "
+                "다시 받아야 합니다"
+            )
+        flash(request, text)
         return back(pid, "#members")
 
     @app.post("/projects/{pid}/revision")

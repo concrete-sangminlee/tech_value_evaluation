@@ -17,7 +17,7 @@ from tve_engine.models import ValuationInput, ValuationResult
 from .builder import evidence_numbers
 from .models import ReportDraft, strip_control
 from .placeholders import Resolver
-from .render import DRAFT_BANNER, FONT, SIGNATURE_COLUMNS, cover_lines, render_text, signature_rows
+from .render import FONT, SIGNATURE_COLUMNS, banner, cover_lines, render_text, signature_rows
 from .spec import ReportSpec
 
 MIMETYPE = "application/hwp+zip"
@@ -204,13 +204,14 @@ def render_hwpx(
     inp: ValuationInput,
     result: ValuationResult,
     extra_meta: dict[str, str] | None = None,
+    notice: str | None = None,
 ) -> bytes:
     """DOCX와 같은 내용(제목·섹션·문장·표)을 HWPX로. 숫자는 여기서 자리표시자를 채운다."""
     resolver = Resolver(inp, result, spec.clauses, spec.validity, extra_meta, draft=draft)
     numbers = evidence_numbers(draft)
     sec = _Section()
-    if draft.status != "issued":
-        sec.para(DRAFT_BANNER, CHAR_BOLD)
+    if top := banner(draft, notice):
+        sec.para(top, CHAR_BOLD)
     sec.para(draft.title, CHAR_TITLE)
     for line in cover_lines(draft, inp, extra_meta):
         sec.para(line)

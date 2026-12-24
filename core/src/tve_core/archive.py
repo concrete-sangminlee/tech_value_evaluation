@@ -14,6 +14,7 @@ from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel
+from tve_engine.money import format_money
 
 from .search import tokenize
 
@@ -256,7 +257,9 @@ def candidates(cases: list[SimilarCase]) -> tuple[list[Candidate], list[Candidat
             cand = market.setdefault(m.name, Candidate(name=m.name, used=0, projects=[], detail=""))
             cand.used += 1
             cand.projects.append((e.project_id, e.name))
-            cand.detail = cand.detail or f"{year}거래금액 {m.price:,.1f} {unit}{src}".strip()
+            cand.detail = (
+                cand.detail or f"{year}거래금액 {format_money(m.price, unit)} {unit}{src}".strip()
+            )
         for p in e.peers:
             cand = peers.setdefault(p.name, Candidate(name=p.name, used=0, projects=[]))
             cand.used += 1

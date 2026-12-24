@@ -64,6 +64,19 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: uv venv .venv && uv pip install --python .venv/bin/python -e ../engine -e ".[dev,postgres]"
+      # 복원 시험은 실제 복원처럼 DB 컨테이너의 도구를 쓴다. 러너의 pg_dump는 서버보다 새 버전일 수 있다
+      - name: PostgreSQL tools from the server container
+        env:
+          DB: ${{ job.services.postgres.id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pgtools"
+          for t in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec %s exec -i -e PGUSER -e PGPASSWORD -e PGDATABASE %s %s "$@"\n' \
+              "$(command -v docker)" "$DB" "$t" > "$RUNNER_TEMP/pgtools/$t"
+            chmod +x "$RUNNER_TEMP/pgtools/$t"
+          done
+          echo "$RUNNER_TEMP/pgtools" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/pgtools/pg_dump" --version | grep ' 16\.'
       - name: Test on PostgreSQL
         env:
           TVE_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/tve_test

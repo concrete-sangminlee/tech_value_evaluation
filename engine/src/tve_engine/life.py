@@ -175,7 +175,7 @@ def resolve_life(
 
     legal = inp.legal_remaining_years
     lead = inp.commercialization_lead_years
-    capped = False
+    limit: float | None = None  # 현금흐름 추정기간(준비기간 + 수명)의 법적 상한
     if legal is not None and inp.term_extension_years is not None:
         # 의약품: (준비기간 + 수명)을 (법적 잔존기간 + 존속기간 연장)으로 제한 (pp.160~161)
         rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
@@ -188,24 +188,24 @@ def resolve_life(
             formula="법적 잔존기간 + 존속기간 연장(최대 5년)",
             inputs=("life.legal_remaining", "life.term_extension"),
         )
+        limit = cap
         if final + lead > cap + EPS:
             rec.warn(
                 f"사업화 준비기간 {lead}년 + 경제적 수명 {final:.2f}년이 유효 존속기간 "
                 f"{cap:.2f}년을 넘어 현금흐름 추정기간을 {cap:.2f}년으로 줄입니다"
             )
             final = cap - lead
-            capped = True
             if final <= 0:
                 raise ValueError("사업화 준비기간이 유효 존속기간보다 깁니다")
     elif legal is not None:
         rec.step("life.legal_remaining", "법적 잔존기간", legal, "년")
+        limit = legal + lead  # 상한은 수명에만 걸고, 준비기간은 그 뒤에 더한다 (5단계)
         if final > legal + EPS:
             rec.warn(
                 f"경제적 수명 {final:.2f}년이 법적 잔존기간 {legal:.2f}년을 넘어 "
                 "잔존기간을 적용합니다"
             )
             final = legal
-            capped = True
         if lead and final + lead > legal + EPS:
             # 가이드 5단계(p.70): 준비기간은 법적 상한을 적용한 수명 뒤에 더한다. 값은 그대로 둔다
             rec.warn(
@@ -234,10 +234,11 @@ def resolve_life(
         )
     rounding: Rounding = inp.rounding
     horizon = final + lead
-    if capped and rounding == "round" and math.floor(horizon + 0.5) > horizon + EPS:
-        # 반올림하면 법적 상한을 넘는다 (예: 잔존 3.5년 → 4년치). 만료일까지만 비례 반영한다
+    if limit is not None and rounding == "round" and math.floor(horizon + 0.5) > limit + EPS:
+        # 반올림하면 법적 상한을 넘는다 (예: 잔존 3.5년 → 4년치, 수명 4.6년·잔존 4.7년 → 5년치).
+        # 수명이 상한에 걸렸는지와 관계없이 수명만큼만 비례 반영한다
         rec.warn(
-            f"법적 상한이 걸린 수명 {final:.2f}년을 반올림하면 상한을 넘어, 마지막 해를 "
+            f"경제적 수명 {final:.2f}년을 반올림하면 법적 상한을 넘어, 마지막 해를 "
             f"{horizon - math.floor(horizon):.2f}년만 반영합니다 (비례 배분)"
         )
         rounding = "prorate"

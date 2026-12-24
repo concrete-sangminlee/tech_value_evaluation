@@ -1,30 +1,41 @@
-"""보고서 초안·QA, 평가 기본사항, 문장 편집, 검토·승인·반려·발행."""
+"""보고서 초안·QA, 평가 기본사항, 문장 편집, 검토·승인·반려."""
 
 from __future__ import annotations
 
 import hashlib
 import secrets
-from collections.abc import Callable, Mapping
-from datetime import date, datetime
+from collections.abc import Mapping
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from tve_engine import ValuationInput
 from tve_engine.models import ValuationResult
 
-from .. import reportno
 from ..approval import ApprovalLine, ApprovalPolicy, SignOff, check_line
 from ..auth import AuthorizationError, Role, User, require
 from ..engagement import Assessor, Engagement
+from ..evidence.models import Evidence
 from ..graph import GraphLockedError, NodeStatus
 from ..quality import ItemResult, QualityReview, parse_checklist, problems_for_pass
-from ..reports import ReportDraft, ReportSpec, Sentence, build_report, check_report
-from ..reports.builder import apply_engagement
-from ..reports.models import RemovedSentence, Signature, strip_control
+from ..reports import (
+    ReportDraft,
+    ReportSpec,
+    Sentence,
+    build_report,
+    check_report,
+)
+from ..reports.builder import apply_engagement, refresh_evidence_table
+from ..reports.models import RemovedSentence, strip_control
 from ..reports.qa import QaReport, Severity
-from ..storage import ProjectRow, ReportRow, SettingRow, UserRow, now
+from ..storage import (
+    ProjectRow,
+    ReportRow,
+    UserRow,
+    ValuationRow,
+    now,
+)
 from ._common import (
     AUTHOR_ACTIONS,
     GATE_NODES,
@@ -36,6 +47,18 @@ from ._common import (
     _clean_text,
     _must,
     _report_sha,
+    _utc,
+    log,
+)
+from ._report_drafts import (
+    Base,
+    DraftChangedError,
+    ReportView,
+    _check_evidence_table,
+    _load_draft,
+    _qa_note,
+    _retry,
+    _stored_qa,
 )
 from .valuation import ValuationLayer
 
@@ -70,11 +93,14 @@ class ReportsLayer(ValuationLayer):
             row = self._row(s, user, pid, write=True)
             graph = self._graph(row)
             purpose = row.purpose
+        if graph.locked:
+            raise StateError("발행된 보고서는 바꿀 수 없습니다")
         if latest is None or graph.status("valuation") != NodeStatus.DONE:
             raise StateError("가치 산정을 먼저 실행하세요")
         vid, inp, result = latest
         spec = self._spec(purpose)
-        draft = build_report(
+        # 모델이 문장을 쓰는 몇 분 동안 DB를 잡지 않는다. 그사이 바뀐 것은 저장할 때 다시 본다
+        fresh = build_report(
             spec,
             inp,
             result,
@@ -84,16 +110,54 @@ class ReportsLayer(ValuationLayer):
             project_id=pid,
             report_id=f"rpt_{secrets.token_hex(4)}",
         )
-        previous = self.latest_report(user, pid)
-        if previous is not None:
-            with self.db.session() as s:
-                prev_row = s.get(ReportRow, previous[0])
-                same_valuation = prev_row is not None and prev_row.valuation_id == vid
-            draft = _carry_over(previous[1], draft, keep_approvals=same_valuation)
+        for _ in range(5):
+            saved = self._save_new_report(user, pid, vid, inp, result, spec, fresh)
+            if saved is not None:
+                return saved
+        raise StateError("다른 평가자가 보고서를 고치고 있어 저장하지 못했습니다. 다시 만드세요")
+
+    def _save_new_report(
+        self,
+        user: User,
+        pid: str,
+        vid: int,
+        inp: ValuationInput,
+        result: ValuationResult,
+        spec: ReportSpec,
+        fresh: ReportDraft,
+    ) -> tuple[ReportDraft, QaReport] | None:
+        """지금 초안의 평가자 문장을 이어 붙여 새 초안으로 저장한다.
+
+        이어 붙이는 사이 누가 초안을 고쳤으면 None (다시 이어 붙인다).
+        """
+        with self.db.session() as s:
+            prev = self._report_row(s, pid)
+            before = (prev.id, prev.draft) if prev is not None else None
+            same_valuation = prev is not None and prev.valuation_id == vid
+        draft = fresh.model_copy(deep=True)
+        if before is not None:
+            draft = _carry_over(_load_draft(before[1]), draft, keep_approvals=same_valuation)
+        self._sync_evidence(pid, draft)
         self._apply_engagement(draft, pid, spec, inp, result)
         qa = self._check(draft, pid, spec, inp, result)
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid, write=True)
+            s.refresh(row, with_for_update=True)
+            newest = s.scalars(
+                select(ValuationRow.id)
+                .where(ValuationRow.project_id == pid)
+                .order_by(ValuationRow.id.desc())
+            ).first()
+            if newest != vid or self._graph(row).status("valuation") != NodeStatus.DONE:
+                raise StateError(
+                    "초안을 만드는 동안 평가 입력이나 산정 결과가 바뀌었습니다. 가치 산정을 "
+                    "확인한 뒤 초안을 다시 만드세요"
+                )
+            prev = self._report_row(s, pid)
+            if ((prev.id, prev.draft) if prev is not None else None) != before:
+                return None
+            self._graph_update(s, row, "report", NodeStatus.DONE, user)
+            self._mark_qa(s, row, user, qa)
             s.add(
                 ReportRow(
                     project_id=pid,
@@ -102,26 +166,85 @@ class ReportsLayer(ValuationLayer):
                     qa=qa.model_dump(mode="json"),
                 )
             )
-            self._graph_update(s, row, "report", NodeStatus.DONE, user)
-            self._graph_update(
-                s,
-                row,
-                "qa",
-                NodeStatus.DONE if qa.passed else NodeStatus.FAILED,
-                user,
-                f"오류 {len(qa.errors)} · 경고 {len(qa.warnings)}",
-            )
         return draft, qa
+
+    def _mark_qa(self, s: Any, row: ProjectRow, user: User, qa: QaReport) -> None:
+        self._graph_update(
+            s,
+            row,
+            "qa",
+            NodeStatus.DONE if qa.passed else NodeStatus.FAILED,
+            user,
+            _qa_note(qa),
+        )
+
+    @staticmethod
+    def _report_row(s: Any, pid: str) -> ReportRow | None:
+        row: ReportRow | None = s.scalars(
+            select(ReportRow).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
+        ).first()
+        return row
+
+    def _sync_evidence(self, pid: str, draft: ReportDraft) -> bool:
+        """본문이 인용한 근거를 빠짐없이 싣고 근거 목록 표를 본문과 맞춘다. 바뀌었는지 돌려준다.
+
+        초안에 없는 근거는 자료함 기록에서, 거기서도 지워졌으면 이전 초안에서 찾는다.
+        """
+        missing = {e for _, x in draft.sentences() for e in x.evidence_ids} - set(draft.evidence)
+        found: dict[str, Evidence] = {}
+        if missing:
+            with self.db.session() as s:
+                older = s.scalars(
+                    select(ReportRow.draft)
+                    .where(ReportRow.project_id == pid)
+                    .order_by(ReportRow.id)
+                )
+                stored = {k: v for d in older for k, v in (d.get("evidence") or {}).items()}
+                stored |= {d["id"]: d for d in self._records(s, pid, "evidence")}
+            found = {e: Evidence.model_validate(stored[e]) for e in missing if e in stored}
+            draft.evidence.update(found)
+        return refresh_evidence_table(draft) or bool(found)
 
     def latest_report(self, user: User, pid: str) -> tuple[int, ReportDraft, QaReport] | None:
         with self.db.session() as s:
             self._row(s, user, pid)
-            r = s.scalars(
-                select(ReportRow).where(ReportRow.project_id == pid).order_by(ReportRow.id.desc())
-            ).first()
+            r = self._report_row(s, pid)
             if r is None:
                 return None
-            return r.id, ReportDraft.model_validate(r.draft), QaReport.model_validate(r.qa)
+            draft = _load_draft(r.draft)
+            return r.id, draft, _stored_qa(draft, r.qa)
+
+    def report_view(self, user: User, pid: str) -> ReportView:
+        """최신 보고서와 그 보고서를 만든 산정. 화면과 파일은 이 산정으로 숫자를 채운다."""
+        with self.db.session() as s:
+            row = self._row(s, user, pid)
+            r = self._report_row(s, pid)
+            if r is None:
+                raise StateError("보고서 초안이 없습니다")
+            v = _must(s.get(ValuationRow, r.valuation_id), "가치 산정")
+            newest = s.scalars(
+                select(ValuationRow.id)
+                .where(ValuationRow.project_id == pid)
+                .order_by(ValuationRow.id.desc())
+            ).first()
+            graph = self._graph(row)
+            draft = _load_draft(r.draft)
+            view = ReportView(
+                draft=draft,
+                qa=_stored_qa(draft, r.qa),
+                inp=ValuationInput.model_validate(v.input),
+                result=ValuationResult.model_validate(v.result),
+                valued_at=_utc(v.created_at),
+                outdated=not graph.locked
+                and (newest != v.id or graph.status("report") == NodeStatus.STALE),
+            )
+        if view.outdated:
+            # 저장된 QA는 바뀌기 전 산정으로 한 검사다: 지금 산정으로 다시 본다
+            latest = self.latest_valuation(user, pid)
+            assert latest is not None
+            _, inp, result = latest
+            view.qa = self._check(view.draft, pid, self._spec(inp.meta.purpose.value), inp, result)
+        return view
 
     def engagement(self, user: User, pid: str) -> Engagement:
         with self.db.session() as s:
@@ -185,7 +308,7 @@ class ReportsLayer(ValuationLayer):
         *,
         for_issue: bool = False,
     ) -> QaReport:
-        return check_report(
+        qa = check_report(
             draft,
             spec,
             inp,
@@ -195,6 +318,57 @@ class ReportsLayer(ValuationLayer):
             engagement=self._engagement_of(pid),
             assessors=self.assessors(pid),
         )
+        _check_evidence_table(draft, qa)
+        return qa
+
+    # ---- 평가자 적격성 표: 참여자·자격이 바뀌면 발행 전 초안에 바로 반영한다 ----
+
+    def set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
+        return self.change_member(user, pid, username, add)[0]
+
+    def change_member(
+        self, user: User, pid: str, username: str, add: bool
+    ) -> tuple[list[str], bool]:
+        """참여자를 넣거나 뺀다. (참여자, 보고서 초안도 바뀌었는지)를 돌려준다."""
+        members = self._set_member(user, pid, username, add)
+        return members, self._refresh_assessors(user, pid)
+
+    def set_qualification(self, user: User, text: str, username: str | None = None) -> int:
+        """자격·경력을 저장하고, 함께 바뀐 발행 전 보고서 초안의 수를 돌려준다."""
+        self._set_qualification(user, text, username)
+        changed = 0
+        target = username or user.username
+        with self.db.session() as s:
+            rows = s.execute(select(ProjectRow.id, ProjectRow.created_by, ProjectRow.members))
+            pids = [pid for pid, author, members in rows if target in (author, *(members or []))]
+        for pid in pids:
+            try:
+                changed += self._refresh_assessors(user, pid)
+            except (StateError, GraphLockedError):
+                # 그사이 발행됐거나 다른 사람이 계속 고치고 있다: 발행할 때 다시 확인한다
+                log.info("assessor table not refreshed", extra={"project": pid})
+        return changed
+
+    def _refresh_assessors(self, user: User, pid: str) -> bool:
+        """초안의 적격성 표를 지금 참여자·자격으로 바꾼다. 바뀌면 검토·승인을 다시 받는다."""
+        return _retry(lambda: self._refresh_assessors_once(user, pid))
+
+    def _refresh_assessors_once(self, user: User, pid: str) -> bool:
+        with self.db.session() as s:
+            row = _must(s.get(ProjectRow, pid), "프로젝트")
+            rep = self._report_row(s, pid)
+            if rep is None or self._graph(row).locked:
+                return False
+            valuation = _must(s.get(ValuationRow, rep.valuation_id), "가치 산정")
+            base, draft = (rep.id, rep.draft), _load_draft(rep.draft)
+        inp = ValuationInput.model_validate(valuation.input)
+        result = ValuationResult.model_validate(valuation.result)
+        if not self._apply_engagement(draft, pid, self._spec(inp.meta.purpose.value), inp, result):
+            return False
+        # 자격을 적은 본인이나 관리자를 보고서 작성자로 세지 않게 단계 기록에 이름을 넣지 않는다
+        self._save_report(user, pid, base, draft, as_author=False)
+        self.audit.append(user.actor, "report.assessors", pid, {"report_id": draft.id})
+        return True
 
     def save_engagement(self, user: User, pid: str, data: dict[str, Any]) -> Engagement:
         """평가 기본사항을 저장한다. 보고서 초안이 있으면 일반사항 표·제한조건에 바로 반영하고,
@@ -220,35 +394,63 @@ class ReportsLayer(ValuationLayer):
             return engagement
         # 의뢰자명 등은 기밀일 수 있어 감사 기록에는 바뀐 항목 이름만 남긴다
         self.audit.append(user.actor, "project.engagement", pid, {"changed": changed})
-        rep = self.latest_report(user, pid)
-        latest = self.latest_valuation(user, pid)
-        if rep is not None and latest is not None:
-            rid, draft, _ = rep
-            _, inp, result = latest
-            if self._apply_engagement(draft, pid, self._spec(inp.meta.purpose.value), inp, result):
-                self._save_report(user, pid, rid, draft)
+        _retry(lambda: self._refresh_engagement(user, pid))
         return engagement
 
-    def _save_report(self, user: User, pid: str, report_id: int, draft: ReportDraft) -> QaReport:
+    def _refresh_engagement(self, user: User, pid: str) -> None:
+        latest = self.latest_valuation(user, pid)
+        if latest is None or self.latest_report(user, pid) is None:
+            return
+        base, draft, _ = self._open_draft(user, pid)
+        _, inp, result = latest
+        if self._apply_engagement(draft, pid, self._spec(inp.meta.purpose.value), inp, result):
+            self._save_report(user, pid, base, draft)
+
+    def _save_report(
+        self,
+        user: User,
+        pid: str,
+        base: Base,
+        draft: ReportDraft,
+        *,
+        as_author: bool = True,
+    ) -> QaReport:
+        """고친 초안을 저장한다. 읽은 뒤 저장된 초안이 달라졌으면 덮어쓰지 않고 거절한다."""
+        self._sync_evidence(pid, draft)
         latest = self.latest_valuation(user, pid)
         assert latest is not None
         _, inp, result = latest
         with self.db.session() as s:
-            purpose = self._row(s, user, pid, write=True).purpose
+            purpose = self._row(s, user, pid, write=as_author).purpose
         qa = self._check(draft, pid, self._spec(purpose), inp, result)
         with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid, write=True)
-            rep = _must(s.get(ReportRow, report_id), "보고서")
+            row = self._row(s, user, pid, write=as_author)
+            s.refresh(row, with_for_update=True)
+            rep = self._report_row(s, pid)
+            if rep is None or rep.id != base[0]:
+                raise DraftChangedError(
+                    "그사이 보고서 초안이 새로 만들어졌습니다. 보고서 화면을 다시 열어 고치세요"
+                )
+            if rep.draft != base[1]:
+                raise DraftChangedError(
+                    "그사이 다른 사람이 이 보고서를 고쳐 저장하지 않았습니다. 보고서 화면을 다시 "
+                    "열어 확인하고 고치세요"
+                )
+            graph = self._graph(row)
+            if graph.locked:
+                raise GraphLockedError("발행된 보고서는 바꿀 수 없습니다")
+            # 산정이 바뀌어 초안을 다시 만들어야 하면 QA 단계는 '다시 실행 필요'로 둔다
+            if graph.ready("qa"):
+                if as_author:
+                    self._mark_qa(s, row, user, qa)
+                else:
+                    status = NodeStatus.DONE if qa.passed else NodeStatus.FAILED
+                    graph.mark("qa", status, note=_qa_note(qa))
+                    if status == NodeStatus.FAILED:
+                        graph.invalidate_downstream("qa")
+                    row.graph = graph.dump()
             rep.draft = draft.model_dump(mode="json")
             rep.qa = qa.model_dump(mode="json")
-            self._graph_update(
-                s,
-                row,
-                "qa",
-                NodeStatus.DONE if qa.passed else NodeStatus.FAILED,
-                user,
-                f"오류 {len(qa.errors)} · 경고 {len(qa.warnings)}",
-            )
         return qa
 
     def edit_sentence(
@@ -262,8 +464,9 @@ class ReportsLayer(ValuationLayer):
         """문장을 고친다. evidence_ids를 주면 근거도 그 목록으로 바꾼다 (None이면 그대로)."""
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
-        rid, draft, qa = self._require_report(user, pid, write=True)
+        base, draft, qa = self._open_draft(user, pid)
         stored = self.evidence(user, pid) if evidence_ids is not None else {}
+        repaired = self._sync_evidence(pid, draft)
         for section, sentence in draft.sentences():
             if sentence.id == sentence_id:
                 self._check_section(user, pid, section.id, section.title)
@@ -283,7 +486,8 @@ class ReportsLayer(ValuationLayer):
                     and cited == now_cited
                     and not sentence.clause
                 ):
-                    return qa  # 바뀐 것이 없으면 섹션 승인을 풀지 않는다
+                    # 바뀐 것이 없으면 섹션 승인을 풀지 않는다
+                    return self._save_report(user, pid, base, draft) if repaired else qa
                 if evidence_ids is not None and not sentence.clause:
                     for e in cited:
                         draft.evidence[e] = known[e]
@@ -304,6 +508,7 @@ class ReportsLayer(ValuationLayer):
                 break
         else:
             raise NotFoundError(f"문장을 찾을 수 없습니다: {sentence_id}")
+        qa = self._save_report(user, pid, base, draft)
         self.audit.append(
             user.actor,
             "report.edit",
@@ -314,7 +519,7 @@ class ReportsLayer(ValuationLayer):
                 "after_sha256": hashlib.sha256(text.encode()).hexdigest(),
             },
         )
-        return self._save_report(user, pid, rid, draft)
+        return qa
 
     def add_sentence(
         self,
@@ -326,7 +531,7 @@ class ReportsLayer(ValuationLayer):
     ) -> QaReport:
         require(user, Role.EVALUATOR)
         text = _clean_text(text)
-        rid, draft, _ = self._require_report(user, pid, write=True)
+        base, draft, _ = self._open_draft(user, pid)
         section = draft.section(section_id)
         self._check_section(user, pid, section.id, section.title)
         known = self.evidence(user, pid)
@@ -343,13 +548,14 @@ class ReportsLayer(ValuationLayer):
             )
         )
         section.approved = False
+        qa = self._save_report(user, pid, base, draft)
         self.audit.append(user.actor, "report.add_sentence", pid, {"section": section_id})
-        return self._save_report(user, pid, rid, draft)
+        return qa
 
     def remove_sentence(self, user: User, pid: str, sentence_id: str) -> QaReport:
         """초안 문장을 지운다. 보고서에는 빠지고 지운 기록(``draft.removed``)에 남는다."""
         require(user, Role.EVALUATOR)
-        rid, draft, _ = self._require_report(user, pid, write=True)
+        base, draft, _ = self._open_draft(user, pid)
         for section in draft.sections:
             for sentence in section.sentences:
                 if sentence.id != sentence_id:
@@ -370,6 +576,7 @@ class ReportsLayer(ValuationLayer):
                         at=now(),
                     )
                 )
+                qa = self._save_report(user, pid, base, draft)
                 self.audit.append(
                     user.actor,
                     "report.remove_sentence",
@@ -381,17 +588,18 @@ class ReportsLayer(ValuationLayer):
                         "text_sha256": hashlib.sha256(sentence.text.encode()).hexdigest(),
                     },
                 )
-                return self._save_report(user, pid, rid, draft)
+                return qa
         raise NotFoundError(f"문장을 찾을 수 없습니다: {sentence_id}")
 
     def approve_section(self, user: User, pid: str, section_id: str) -> QaReport:
         require(user, Role.EVALUATOR)
-        rid, draft, _ = self._require_report(user, pid, write=True)
+        base, draft, _ = self._open_draft(user, pid)
         section = draft.section(section_id)
         self._check_section(user, pid, section.id, section.title)
         section.approved = True
+        qa = self._save_report(user, pid, base, draft)
         self.audit.append(user.actor, "report.approve_section", pid, {"section": section_id})
-        return self._save_report(user, pid, rid, draft)
+        return qa
 
     # ---- L1 섹션 담당 ----
 
@@ -536,17 +744,26 @@ class ReportsLayer(ValuationLayer):
         elif not line.may_approve(user.username):
             raise AuthorizationError(f"결재선에 지정된 승인자가 아닙니다 (지정: {line.approver})")
 
-    def _require_report(
-        self, user: User, pid: str, *, write: bool = False
-    ) -> tuple[int, ReportDraft, QaReport]:
-        """최신 초안. ``write``면 편집 권한(참여자)을 먼저 확인한다: 감사 기록보다 앞서야 한다."""
+    def _require_report(self, user: User, pid: str) -> tuple[int, ReportDraft, QaReport]:
         rep = self.latest_report(user, pid)
         if rep is None:
             raise StateError("보고서 초안이 없습니다")
         with self.db.session() as s:
-            if self._graph(self._row(s, user, pid, write=write)).locked:
+            if self._graph(self._row(s, user, pid)).locked:
                 raise StateError("발행된 보고서는 바꿀 수 없습니다")
         return rep
+
+    def _open_draft(self, user: User, pid: str) -> tuple[Base, ReportDraft, QaReport]:
+        """고칠 초안. 편집 권한(참여자)을 먼저 확인하고, 저장할 때 견줄 원래 내용도 돌려준다."""
+        with self.db.session() as s:
+            row = self._row(s, user, pid, write=True)
+            rep = self._report_row(s, pid)
+            if rep is None:
+                raise StateError("보고서 초안이 없습니다")
+            if self._graph(row).locked:
+                raise StateError("발행된 보고서는 바꿀 수 없습니다")
+            draft = _load_draft(rep.draft)
+            return (rep.id, rep.draft), draft, _stored_qa(draft, rep.qa)
 
     def _authors(self, row: ProjectRow) -> set[str]:
         """이 평가를 작성·수정한 사람: 작성자, 참여자, 평가자 단계를 진행했거나 자료·입력·
@@ -765,109 +982,6 @@ class ReportsLayer(ValuationLayer):
         with self.db.session() as s:
             row = self._row(s, user, pid)
             return list(row.review_comments or [])
-
-    def issue(self, user: User, pid: str) -> ReportDraft:
-        require(user, Role.APPROVER)
-        rid, draft, _ = self._require_report(user, pid)
-        latest = self.latest_valuation(user, pid)
-        if latest is None:
-            raise StateError("가치 산정 결과가 없습니다")
-        _, inp, result = latest
-        signed_draft = draft.model_copy(deep=True)  # 검토 서명이 가리키는 내용 (발행 표시 전)
-        spec = self._spec(inp.meta.purpose.value)
-        engagement, assessors = self._engagement_of(pid), self.assessors(pid)
-        institution = self._institution_line(inp.meta.valuation_date)
-        with self.db.session() as s, s.begin():
-            row = self._row(s, user, pid)
-            self._check_duties(row, user, "issued")
-            self._check_line(row, user, "issued")
-            draft.status = "issued"
-            draft.issued_at = now()
-            draft.report_no, bump_seq = self._next_report_no(s, row, draft.issued_at)
-            draft.signatures = self._signatures(s, row, user, draft.issued_at, signed_draft)
-            # 일반사항 표의 보고일을 채운다 (내용은 승인된 그대로)
-            apply_engagement(draft, spec, inp, result, engagement, assessors, institution)
-            rep = _must(s.get(ReportRow, rid), "보고서")
-            rep.draft = draft.model_dump(mode="json")
-            self._graph_update(s, row, "issued", NodeStatus.DONE, user, draft.id)
-            bump_seq()  # 마지막에 쓴다 (위 docstring)
-        self.audit.append(
-            user.actor, "report.issue", pid, {"report_id": draft.id, "tech_value": draft.tech_value}
-        )
-        return draft
-
-    def _next_report_no(
-        self, s: Any, row: ProjectRow, issued_at: datetime
-    ) -> tuple[str, Callable[[], None]]:
-        """기관 번호 형식으로 보고서 번호를 정하고, 일련번호를 올리는 함수를 돌려준다 (K1).
-
-        일련번호 행은 발행 트랜잭션 처음에 잠가 읽고(PostgreSQL FOR UPDATE), 올리는 쓰기는
-        트랜잭션 마지막에 한다. SQLite는 먼저 쓰면 감사 기록(별도 연결)이 잠금에 걸린다.
-        발행이 실패해 트랜잭션이 되돌려지면 번호도 되돌려진다.
-        """
-        fmt = self.institution().report_no_format
-        seq, bump = 0, lambda: None
-        if reportno.uses_seq(fmt):
-            scope = reportno.seq_scope(fmt, issued_at)
-            self._ensure_seq_row()
-            counter = s.scalars(
-                select(SettingRow).where(SettingRow.key == "report_seq").with_for_update()
-            ).one()
-            seq = int((counter.value or {}).get(scope, 0)) + 1
-
-            def bump() -> None:
-                counter.value = {**(counter.value or {}), scope: seq}
-                counter.updated_at = now()
-
-        number = reportno.render(
-            fmt,
-            issued_at=issued_at,
-            seq=seq,
-            project_id=row.id,
-            revision=row.revision or 1,
-            purpose=row.purpose,
-        )
-        return number, bump
-
-    def _ensure_seq_row(self) -> None:
-        """일련번호 행을 미리 만든다 (처음 두 건이 동시에 발행돼도 행을 하나만 만들게)."""
-        try:
-            with self.db.session() as s, s.begin():
-                if s.get(SettingRow, "report_seq") is None:
-                    s.add(SettingRow(key="report_seq", value={}, updated_by="system"))
-        except IntegrityError:
-            pass  # 다른 발행이 먼저 만들었다
-
-    def _signatures(
-        self,
-        s: Any,
-        row: ProjectRow,
-        issuer: User,
-        at: datetime,
-        draft: ReportDraft | None = None,
-    ) -> list[Signature]:
-        """보고서 서명란: 작성 평가자, 검토자, 승인·발행자 (단계 기록의 수행자)."""
-        graph = self._graph(row)
-
-        def person(role: str, username: str | None, when: datetime | None) -> Signature | None:
-            if not username:
-                return None
-            user_row = s.scalars(select(UserRow).where(UserRow.username == username)).first()
-            name = user_row.display_name if user_row is not None else username
-            return Signature(role=role, name=name, username=username, at=when)
-
-        evaluators = [row.created_by] + [m for m in (row.members or []) if m != row.created_by]
-        out = [person("평가자", u, graph.state["valuation"].updated_at) for u in evaluators]
-        sha = _report_sha(draft) if draft is not None else None
-        signoffs = self._line(row).valid_signoffs(sha) if sha else []
-        if signoffs:
-            out.extend(person("검토자", so.by, so.at) for so in signoffs)
-        else:
-            out.append(person("검토자", graph.state["review"].by, graph.state["review"].updated_at))
-        out.append(person("승인자", graph.state["approval"].by, graph.state["approval"].updated_at))
-        if issuer.username != graph.state["approval"].by:
-            out.append(person("발행자", issuer.username, at))
-        return [x for x in out if x is not None]
 
     def qa_blockers(self, qa: QaReport) -> list[str]:
         return [i.code for i in qa.issues if i.severity == Severity.ERROR]

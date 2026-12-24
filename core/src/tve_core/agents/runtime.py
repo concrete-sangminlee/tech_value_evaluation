@@ -7,15 +7,18 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 
 from pydantic import BaseModel, Field
 
 from ..llm.gateway import Gateway
-from ..llm.types import Effort, LlmRequest, Message, ToolResult
+from ..llm.types import INVALID_JSON, Effort, LlmRequest, Message, ToolCall, ToolResult
 from ..security import DataClass
 from .context import AgentContext
-from .tools import Tool, error
+from .tools import Tool, ToolOutput, error
+
+log = logging.getLogger("tve.agents")
 
 
 class AgentSpec(BaseModel):
@@ -51,6 +54,23 @@ class AgentRunner:
         self.gateway = gateway
         self.tools = {t.name: t for t in tools}
 
+    def _invoke(self, spec: AgentSpec, call: ToolCall, ctx: AgentContext) -> ToolOutput:
+        tool = self.tools.get(call.name)
+        if tool is None or call.name not in spec.tools:
+            return error(f"사용할 수 없는 도구입니다: {call.name}")
+        if INVALID_JSON in call.arguments:
+            return error("도구 인자가 올바른 JSON 객체가 아닙니다. 형식을 고쳐 다시 호출하세요")
+        try:
+            return tool.invoke(call.arguments, ctx)
+        except Exception as exc:
+            # 도구 하나의 예상 밖 오류로 앞선 결과까지 잃지 않게 한다. 예외 문구에는 문서 내용이나
+            # 인자가 들어 있을 수 있으므로 종류만 남긴다.
+            log.error("도구 '%s' 실행 중 예상하지 못한 오류: %s", call.name, type(exc).__name__)
+            return error(
+                f"'{call.name}' 도구가 예상하지 못한 오류로 결과를 돌려주지 못했습니다. "
+                "다른 방법을 쓰거나, 확인하지 못한 내용을 마지막 요약에 적으세요"
+            )
+
     def run(self, spec: AgentSpec, ctx: AgentContext, task: str) -> AgentRun:
         missing = [t for t in spec.tools if t not in self.tools]
         if missing:
@@ -61,6 +81,8 @@ class AgentRunner:
         ctx.current_agent = spec.name
         ctx.audit.append(f"agent:{spec.name}", "agent.start", ctx.project_id, {"step": spec.step})
 
+        if ctx.project_facts:
+            task = f"[평가 조건]\n{ctx.project_facts}\n\n[과제]\n{task}"
         messages = [Message.user(task, DataClass.C3)]
         logs: list[ToolCallLog] = []
         stop_reason = "max_turns"
@@ -87,12 +109,7 @@ class AgentRunner:
             if calls:
                 results = []
                 for call in calls:
-                    tool = self.tools.get(call.name)
-                    output = (
-                        tool.invoke(call.arguments, ctx)
-                        if tool is not None and call.name in spec.tools
-                        else error(f"사용할 수 없는 도구입니다: {call.name}")
-                    )
+                    output = self._invoke(spec, call, ctx)
                     logs.append(
                         ToolCallLog(
                             name=call.name,

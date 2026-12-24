@@ -15,11 +15,13 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from itertools import count
 from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from ..security import DataClass
 from .types import (
+    INVALID_JSON,
     LlmRequest,
     LlmResponse,
     Message,
@@ -67,6 +69,11 @@ def resolve_env(value: str | None) -> str | None:
 
 class BackendUnavailableError(RuntimeError):
     """연결 실패·과부하 등 일시적 오류. 게이트웨이는 다음 허용 백엔드로 넘어간다."""
+
+
+def is_transient_status(status: int) -> bool:
+    """다른 백엔드로 넘어갈 HTTP 상태 (시간 초과·충돌·과다 요청·서버 오류)."""
+    return status in (408, 409, 429) or status >= 500
 
 
 class Backend(ABC):
@@ -150,6 +157,7 @@ _ANTHROPIC_STOP: dict[str, StopReason] = {
     "refusal": "refusal",
     "pause_turn": "pause_turn",
 }
+# 이름으로 알아보는 일시적 오류. 연결 오류에는 상태 코드가 없다. 그 밖에는 상태 코드로 판단한다
 _TRANSIENT_ERRORS = {
     "APIConnectionError",
     "APITimeoutError",
@@ -203,7 +211,10 @@ class AnthropicBackend(Backend):
             else:
                 message = self.client.messages.create(**params)
         except Exception as exc:
-            if type(exc).__name__ in _TRANSIENT_ERRORS:
+            status = getattr(exc, "status_code", None)
+            if type(exc).__name__ in _TRANSIENT_ERRORS or (
+                isinstance(status, int) and is_transient_status(status)
+            ):
                 raise BackendUnavailableError(f"{self.name}: {type(exc).__name__}") from exc
             raise
         return self._response(message, request)
@@ -276,6 +287,34 @@ _OPENAI_STOP: dict[str, StopReason] = {
 }
 
 
+def _content_text(content: Any) -> str:
+    """답변 본문. 문자열이 아니라 조각 목록으로 보내는 서버도 있다."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    texts = [p.get("text") if isinstance(p, dict) else p for p in content]
+    return "".join(t for t in texts if isinstance(t, str))
+
+
+def _tool_arguments(raw: Any) -> dict[str, Any]:
+    """도구 인자. 객체 그대로, JSON 문자열, 두 번 감싼 JSON 문자열을 모두 받는다.
+
+    객체로 읽지 못하면 ``INVALID_JSON``에 원문을 담는다. 실행 루프가 모델에 오류로 돌려준다.
+    """
+    value = raw
+    for _ in range(2):
+        if not isinstance(value, str):
+            break
+        try:
+            value = json.loads(value) if value.strip() else None
+        except ValueError:
+            return {INVALID_JSON: raw}
+    if value is None:
+        return {}
+    return value if isinstance(value, dict) else {INVALID_JSON: raw}
+
+
 class OpenAICompatibleBackend(Backend):
     """폐쇄망 로컬 모델 서버용. ``/chat/completions`` 형식을 쓴다."""
 
@@ -317,10 +356,14 @@ class OpenAICompatibleBackend(Backend):
                 resp = http.post(url, json=payload, headers=headers)
         except httpx.TransportError as exc:
             raise BackendUnavailableError(f"{self.name}: {exc}") from exc
-        if resp.status_code in (429, 500, 502, 503, 504):
+        if is_transient_status(resp.status_code):
             raise BackendUnavailableError(f"{self.name}: HTTP {resp.status_code}")
         resp.raise_for_status()
-        return self._response(resp.json(), request)
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise BackendUnavailableError(f"{self.name}: 응답이 JSON이 아닙니다") from exc
+        return self._response(data, request)
 
     def _messages(self, request: LlmRequest) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -354,26 +397,34 @@ class OpenAICompatibleBackend(Backend):
                     out.append({"role": "user", "content": "\n".join(texts)})
         return out
 
-    def _response(self, data: dict[str, Any], request: LlmRequest) -> LlmResponse:
-        choice = data["choices"][0]
-        message = choice.get("message", {})
+    def _response(self, data: Any, request: LlmRequest) -> LlmResponse:
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            # HTTP 200에 오류 본문을 담아 보내는 서버가 있다. 본문에는 요청 내용이 섞일 수 있어
+            # 옮기지 않는다.
+            raise BackendUnavailableError(f"{self.name}: 응답에 모델 답변(choices)이 없습니다")
+        choice = choices[0]
+        message = choice.get("message") or {}
         parts: list[Part] = []
-        if message.get("content"):
-            parts.append(TextPart(text=message["content"], data_class=request.data_class))
+        if text := _content_text(message.get("content")):
+            parts.append(TextPart(text=text, data_class=request.data_class))
         for call in message.get("tool_calls") or []:
-            fn = call.get("function", {})
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {"_invalid_json": fn.get("arguments")}
-            parts.append(ToolCall(id=call.get("id", ""), name=fn.get("name", ""), arguments=args))
+            fn = call.get("function") or {}
+            parts.append(
+                ToolCall(
+                    # 번호를 주지 않는 서버가 있다. 결과를 짝지으려면 대화 안에서 겹치지 않아야 한다
+                    id=str(call.get("id") or f"call_{uuid4().hex}"),
+                    name=str(fn.get("name") or ""),
+                    arguments=_tool_arguments(fn.get("arguments")),
+                )
+            )
         usage = data.get("usage") or {}
         return LlmResponse(
             parts=parts,
             stop_reason=_OPENAI_STOP.get(choice.get("finish_reason", ""), "other"),
             usage=Usage(
-                input_tokens=int(usage.get("prompt_tokens", 0)),
-                output_tokens=int(usage.get("completion_tokens", 0)),
+                input_tokens=int(usage.get("prompt_tokens") or 0),
+                output_tokens=int(usage.get("completion_tokens") or 0),
             ),
             backend=self.name,
             model=str(data.get("model", "")),

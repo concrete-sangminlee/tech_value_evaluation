@@ -93,9 +93,17 @@ server {
 | `TVE_PROFILE` | `S` | `P` | `A` (외부 연동 프록시가 모든 송신을 막는다) |
 | LLM 설정 | `core/config/llm.profile-s.example.yaml` | `llm.profile-p.example.yaml` (Bedrock 서울, 교차 리전 추론 끔) | `llm.profile-a.example.yaml` (사내 추론 서버) |
 | 송신 허용 | LLM API + 공공 데이터 호스트 | 고객 정책 (VPC 엔드포인트 권장) | 없음 (사내 추론 서버만) |
-| 공공 데이터 키 | 환경 변수 (`DART_API_KEY` 등) | 같음 | 쓰지 않음 |
+| 공공 데이터 키 | `.env`의 `TVE_DART_API_KEY`, `TVE_KIPRIS_ACCESS_KEY`, `TVE_KOSIS_API_KEY`, `TVE_ECOS_API_KEY` | 같음 | 쓰지 않음 |
 
-LLM 설정 파일은 `deploy/config/llm.yaml`에 두면 컨테이너의 `/config/llm.yaml`로 읽기 전용으로 붙는다. 모델 식별자와 키는 설정 파일 안에서 `env:` 참조로만 쓴다.
+LLM 설정 파일은 `deploy/config/llm.yaml`에 두면 컨테이너의 `/config/llm.yaml`로 읽기 전용으로 붙는다. 모델 식별자와 키는 설정 파일 안에서 `env:` 참조로만 쓰고 값은 `.env`에 적는다. 예시 파일이 읽는 변수는 다음과 같다.
+
+| 예시 파일 | `.env`에 채울 변수 |
+|---|---|
+| `llm.profile-s.example.yaml` | `ANTHROPIC_API_KEY`, `TVE_MODEL_LIGHT`, `TVE_MODEL_STANDARD`, `TVE_MODEL_HEAVY` |
+| `llm.profile-p.example.yaml` | `TVE_BEDROCK_MODEL_LIGHT`, `TVE_BEDROCK_MODEL_STANDARD`, `TVE_BEDROCK_MODEL_HEAVY`, 사내 모델로 넘기려면 `TVE_LOCAL_BASE_URL`, `TVE_LOCAL_MODEL` |
+| `llm.profile-a.example.yaml` | `TVE_LOCAL_MODEL` (서버 주소는 파일의 `base_url`에 적는다) |
+
+컨테이너에는 `docker-compose.yml`의 `environment` 목록에 있는 변수만 들어간다. 설정할 수 있는 변수는 모두 `.env.example`에 있고, 비워 두면 기본값을 쓴다 (`TVE_MFA_REQUIRED_ROLES`만 비우면 필수 역할이 없다). 설정 파일에서 다른 변수 이름을 쓰면 `environment` 목록에도 더한다. `.env`를 바꾼 뒤에는 `docker compose ... up -d`로 컨테이너를 다시 만든다. `restart`로는 새 값이 들어가지 않는다.
 
 폐쇄망(A)은 인터넷이 없으므로 이미지를 밖에서 만들어 **서명된 설치 번들**로 옮긴다 (`deploy/offline-bundle.sh`).
 

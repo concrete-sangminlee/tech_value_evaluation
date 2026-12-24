@@ -86,5 +86,50 @@ page.on('dialog', () => { throw new Error('바꾼 것이 없는데 물었습니�
 await page.click('a:has-text("과거 평가 검색")');
 await page.waitForURL(`${BASE}/archive`);
 
+// 6. 근거를 더해 저장한 뒤 뒤로 가도 고른 근거가 그대로 보이고, 글만 고쳐 저장해도 빠지지 않는다
+await page.goto(`${BASE}/`);
+const link = page.locator('a:has-text("예시: 가상 소재 기술 IP 담보 평가")').first();
+const demo = BASE + (await link.getAttribute('href')).match(/\/projects\/[^/#?]+/)[0];
+await page.goto(demo);
+await page.click('a:has-text("기술설명서.docx")');
+for (let i = 0; i < 3; i += 1) {
+  const line = page.locator('details.cite').nth(i);
+  await line.locator('summary').click();
+  await line.locator('button').click();
+  await page.waitForFunction((n) => document.querySelectorAll('.block .chip').length === n, i + 1);
+}
+await page.goto(`${demo}/report`);
+const rights = page.locator('section.card#rights');
+const adding = rights.locator('form[action$="/sentences"]');
+await rights.locator('summary:has-text("평가자 문장 추가")').click();
+await adding.locator('textarea').fill('근거를 고르는 문장이다.');
+await adding.locator('input[name=evidence]').nth(0).check();
+await adding.locator('button').click();
+await page.waitForSelector('.sentence:has-text("근거를 고르는 문장이다.")');
+
+const written = rights.locator('.sentence').last();
+const editing = written.locator('form:has(textarea)');
+const picked = () => editing.locator('input[name=evidence]:checked')
+  .evaluateAll((els) => els.map((el) => el.value).sort());
+async function open() {
+  if (!(await editing.isVisible())) await written.locator('summary:has-text("수정")').click();
+  await editing.locator('input[name=evidence]').nth(2).waitFor();
+}
+await page.goto(`${demo}/report`);
+await open();
+await editing.locator('input[name=evidence]').nth(2).check(); // 바로 다음 것이 아닌 근거
+const chosen = await picked();
+assert.equal(chosen.length, 2);
+await editing.locator('button').click();
+await page.waitForURL(/\/report#/);
+await page.goBack();
+await open();
+assert.deepEqual(await picked(), chosen, '뒤로 간 화면에서 고른 근거가 달라짐');
+await editing.locator('textarea').fill('글만 고친 문장이다.');
+await editing.locator('button').click();
+await page.waitForSelector('.sentence:has-text("글만 고친 문장이다.")');
+await open();
+assert.deepEqual(await picked(), chosen, '글만 고쳤는데 근거가 빠짐');
+
 await browser.close();
 console.log('폼 값 보존 E2E 통과');

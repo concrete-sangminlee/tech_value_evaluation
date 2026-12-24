@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import date, timedelta
 from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.orm import SessionTransactionOrigin
 
 from ..archive import (
     ArchiveEntry,
@@ -23,11 +25,22 @@ from ..archive import ranges as assumption_ranges
 from ..archive import search as archive_search
 from ..archive import similar as similar_cases
 from ..auth import AuthorizationError, Role, User, require
+from ..clock import today
 from ..engagement import Engagement
 from ..graph import NodeStatus, ValuationGraph
 from ..storage import DocumentRow, JobRow, ProjectRow, RecordRow, ReportRow, UserRow, ValuationRow
 from ._common import PURPOSES, NotFoundError, ProjectView, StateError, _must, input_template
 from .organization import OrganizationLayer
+
+# 프로젝트 행 잠금 (PostgreSQL): 고치는 거래끼리만 기다리고, 자료·제안을 넣는 거래는 막지 않는다
+ROW_LOCK = {"key_share": True}
+
+
+def edition_name(name: str, revision: int) -> str:
+    """개정판 이름: 원래 평가명 뒤에 지금 판 표시 하나만 붙인다 (열 길이 256자 안에서)."""
+    suffix = f" (개정 {revision})" if revision > 1 else ""
+    base = re.sub(r"( \(개정 \d+\))+$", "", name.strip()) if suffix else name.strip()
+    return base[: 256 - len(suffix)] + suffix
 
 
 class SimilarView(BaseModel):
@@ -70,7 +83,7 @@ class ProjectsLayer(OrganizationLayer):
                         purpose, self.engagement_defaults()
                     ).model_dump(mode="json"),
                     retain_until=(
-                        date.today() + timedelta(days=self.settings.retention_days)
+                        today() + timedelta(days=self.settings.retention_days)
                         if self.settings.retention_days
                         else None
                     ),
@@ -85,8 +98,15 @@ class ProjectsLayer(OrganizationLayer):
         읽기: 참여자, 또는 검토·승인·감사·관리자 역할 (전체 열람).
         쓰기(평가자 작업: 자료·입력·산정·보고서 편집): 참여자만. 다른 역할을 함께 가진
         사용자라도 참여하지 않은 프로젝트는 고칠 수 없다.
+
+        고치는 거래(``s.begin()``으로 연 것)에서는 행을 잠그고 최신 값을 읽는다. 단계 상태가 한
+        열에 모여 있어, 잠그지 않으면 웹과 워커가 서로의 단계 변경을 옛 값으로 덮어쓴다.
         """
-        row = s.get(ProjectRow, pid)
+        tx = s.get_transaction()
+        lock = tx is not None and tx.origin is SessionTransactionOrigin.BEGIN
+        row = s.get(
+            ProjectRow, pid, with_for_update=ROW_LOCK if lock else None, populate_existing=lock
+        )
         if row is None:
             raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
         member = user.username in (row.members or [])
@@ -108,15 +128,19 @@ class ProjectsLayer(OrganizationLayer):
                 continue
         return views
 
-    def _archive_entries(self, user: User) -> tuple[list[ArchiveEntry], dict[str, str]]:
-        """이 사용자가 볼 수 있는 프로젝트의 색인 항목과, 프로젝트 → 개정 계보 첫 판 id."""
+    def _archive_entries(
+        self, user: User
+    ) -> tuple[list[ArchiveEntry], dict[str, str], dict[str, int]]:
+        """이 사용자가 볼 수 있는 프로젝트의 색인 항목, 프로젝트 → 개정 계보 첫 판 id와 판 번호."""
         reviewers = {Role.REVIEWER, Role.APPROVER, Role.AUDITOR, Role.ADMIN}
         sees_all = bool(reviewers & set(user.roles))
         entries = []
         parents: dict[str, str | None] = {}
+        revisions: dict[str, int] = {}
         with self.db.session() as s:
             for row in s.scalars(select(ProjectRow)):
                 parents[row.id] = row.revision_of
+                revisions[row.id] = row.revision or 1
                 if not sees_all and user.username not in row.members:
                     continue
                 v = s.scalars(
@@ -141,11 +165,11 @@ class ProjectsLayer(OrganizationLayer):
                 pid = up
             return pid
 
-        return entries, {pid: root(pid) for pid in parents}
+        return entries, {pid: root(pid) for pid in parents}, revisions
 
     def search_archive(self, user: User, query: ArchiveQuery) -> list[ArchiveHit]:
         """기관 안의 과거 평가 검색. 이 사용자가 볼 수 있는 프로젝트만 대상이다."""
-        entries, _ = self._archive_entries(user)
+        entries, _, _ = self._archive_entries(user)
         hits = archive_search(entries, query)
         # 검색어는 의뢰기업명 등 기밀일 수 있어 감사 기록에는 길이만 남긴다
         self.audit.append(
@@ -163,15 +187,25 @@ class ProjectsLayer(OrganizationLayer):
         return hits
 
     def similar_cases(self, user: User, pid: str) -> SimilarView:
-        """유사 과거 평가와 가정 범위 비교 (J2). 같은 개정 계보(이전·다음 판)는 빼고 고른다."""
+        """유사 과거 평가와 가정 범위 비교 (J2). 같은 개정 계보(이전·다음 판)는 빼고 고른다.
+
+        다른 평가도 개정판은 입력을 물려받으므로, 산정 결과가 있는 가장 나중 판 하나만 센다.
+        """
         with self.db.session() as s:
             self._row(s, user, pid)
-        entries, roots = self._archive_entries(user)
+        entries, roots, revisions = self._archive_entries(user)
         target = next((e for e in entries if e.project_id == pid), None)
         if target is None:  # 볼 수 있는 프로젝트인데 색인에 없을 수는 없다
             raise NotFoundError(pid)
         lineage = {p for p, r in roots.items() if r == roots.get(pid)}
-        cases = similar_cases(target, entries, exclude=lineage)
+        latest: dict[str, ArchiveEntry] = {}
+        for e in entries:
+            if e.tech_value is None:
+                continue
+            kept = latest.get(roots[e.project_id])
+            if kept is None or revisions[e.project_id] > revisions[kept.project_id]:
+                latest[roots[e.project_id]] = e
+        cases = similar_cases(target, list(latest.values()), exclude=lineage)
         self.audit.append(
             user.actor, "archive.similar", pid, {"cases": [c.entry.project_id for c in cases]}
         )
@@ -227,15 +261,22 @@ class ProjectsLayer(OrganizationLayer):
         user: User,
         note: str | None = None,
     ) -> None:
-        graph = ValuationGraph.for_purpose(row.purpose, row.graph)
+        """단계 상태를 바꾸고 감사 기록을 남긴다.
+
+        감사 기록은 다른 연결로 쓴다. 이 거래에서 이미 DB에 쓴 것이 있으면 SQLite에서 잠기므로,
+        그때는 ``_graph_mark``로 바꾸고 거래가 끝난 뒤 기록한다.
+        """
+        event = self._graph_mark(row, node, status, user, note)
+        self.audit.append(user.actor, "graph.update", row.id, event)
+
+    def _graph_mark(
+        self, row: ProjectRow, node: str, status: NodeStatus, user: User, note: str | None = None
+    ) -> dict[str, Any]:
+        """단계 상태만 바꾼다. 남길 감사 기록 내용을 돌려준다."""
+        graph = self._graph(row)
         stale = graph.mark(node, status, by=user.username, note=note)
         row.graph = graph.dump()
-        self.audit.append(
-            user.actor,
-            "graph.update",
-            row.id,
-            {"node": node, "status": status.value, "stale": stale},
-        )
+        return {"node": node, "status": status.value, "stale": stale}
 
     def _graph(self, row: ProjectRow) -> ValuationGraph:
         return ValuationGraph.for_purpose(row.purpose, row.graph)
@@ -287,7 +328,8 @@ class ProjectsLayer(OrganizationLayer):
     def _delete_one(self, user: User, pid: str, reason: str) -> dict[str, int]:
         counts: dict[str, int] = {}
         with self.db.session() as s, s.begin():
-            row = s.get(ProjectRow, pid)
+            # 워커와 같은 순서(프로젝트 → 작업)로 잠근다
+            row = s.get(ProjectRow, pid, with_for_update=ROW_LOCK)
             if row is None:
                 raise NotFoundError(f"프로젝트를 찾을 수 없습니다: {pid}")
             tables: list[tuple[Any, str]] = [
@@ -310,7 +352,7 @@ class ProjectsLayer(OrganizationLayer):
 
     def set_retention(self, user: User, pid: str, until: date | None) -> None:
         require(user, Role.ADMIN)
-        if until is not None and until < date.today():
+        if until is not None and until < today():
             raise ValueError(
                 "보존 기한은 오늘 이후여야 합니다 (지난 날짜는 다음 만료 삭제 때 바로 지워짐)"
             )
@@ -322,11 +364,11 @@ class ProjectsLayer(OrganizationLayer):
         )
 
     def expired_projects(self, on: date | None = None) -> list[dict[str, Any]]:
-        today = on or date.today()
+        on = on or today()
         with self.db.session() as s:
             rows = s.scalars(
                 select(ProjectRow).where(
-                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < today
+                    ProjectRow.retain_until.is_not(None), ProjectRow.retain_until < on
                 )
             ).all()
             return [{"id": r.id, "name": r.name, "retain_until": r.retain_until} for r in rows]
@@ -359,7 +401,7 @@ class ProjectsLayer(OrganizationLayer):
         with self.db.session() as s:
             return list(self._row(s, user, pid).members or [])
 
-    def set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
+    def _set_member(self, user: User, pid: str, username: str, add: bool) -> list[str]:
         """프로젝트 참여 평가자 추가·제거 (작성자 또는 관리자). 작성자는 뺄 수 없다."""
         with self.db.session() as s, s.begin():
             row = self._row(s, user, pid)
@@ -397,6 +439,18 @@ class ProjectsLayer(OrganizationLayer):
         )
         return members
 
+    def _revision_retention(self, inherited: date | None) -> date | None:
+        """개정판의 보존 기한. 새 평가가 받는 기간보다 짧지 않게 한다.
+
+        원본에 기한이 없으면 개정판도 없다. 원본의 기한이 지났고 기본 기간도 없으면 비워 둔다
+        (작업 중인 개정판이 원본과 함께 만료 삭제되지 않게).
+        """
+        if inherited is None:
+            return None
+        if self.settings.retention_days:
+            return max(inherited, today() + timedelta(days=self.settings.retention_days))
+        return inherited if inherited >= today() else None
+
     def create_revision(self, user: User, pid: str, reason: str) -> str:
         """발행된 평가의 개정판을 만든다.
 
@@ -431,6 +485,7 @@ class ProjectsLayer(OrganizationLayer):
         new_pid = "prj_" + secrets.token_hex(6)
         graph = ValuationGraph.for_purpose(source["purpose"])
         with self.db.session() as s, s.begin():
+            self._row(s, user, pid, write=True)  # 두 사람이 함께 눌러도 하나만 만든다
             existing = s.scalars(select(ProjectRow.id).where(ProjectRow.revision_of == pid)).first()
             if existing is not None:
                 # 같은 판에서 개정판이 갈라지면 어느 쪽이 최신인지 알 수 없다
@@ -440,7 +495,7 @@ class ProjectsLayer(OrganizationLayer):
             s.add(
                 ProjectRow(
                     id=new_pid,
-                    name=f"{source['name']} (개정 {source['revision']})",
+                    name=edition_name(source["name"], source["revision"]),
                     purpose=source["purpose"],
                     valuation_date=source["valuation_date"],
                     created_by=user.username,
@@ -450,7 +505,7 @@ class ProjectsLayer(OrganizationLayer):
                     engagement=source["engagement"],
                     confidential_terms=source["terms"],
                     members=[user.username],
-                    retain_until=source["retain_until"],
+                    retain_until=self._revision_retention(source["retain_until"]),
                     revision_of=pid,
                     revision=source["revision"],
                 )

@@ -8,6 +8,7 @@ from typing import Any
 
 from tve_engine.models import ValuationInput, ValuationResult
 
+from ..clock import kst
 from .builder import evidence_numbers
 from .models import ReportDraft, clean_model
 from .placeholders import Resolver
@@ -15,6 +16,16 @@ from .spec import ReportSpec
 
 FONT = "맑은 고딕"
 DRAFT_BANNER = "AI 활용 초안 — 평가자 검토 전 (외부 제출 금지)"
+
+
+OUTDATED_NOTICE = "입력이나 산정 결과가 바뀌기 전의 초안입니다. 초안을 다시 만드세요"
+REBUILT_NOTICE = "발행본 파일이 없어 다시 만든 파일입니다. 발행 당시 파일과 다를 수 있습니다"
+
+
+def banner(draft: ReportDraft, notice: str | None) -> str:
+    """문서 맨 위에 적는 알림 (DOCX 머리말·HWPX 첫 줄 공통). 없으면 빈 글."""
+    lines = [DRAFT_BANNER] if draft.status != "issued" else []
+    return " / ".join([*lines, notice] if notice else lines)
 
 
 def cover_lines(draft: ReportDraft, inp: ValuationInput, meta: dict[str, str] | None) -> list[str]:
@@ -27,7 +38,8 @@ def cover_lines(draft: ReportDraft, inp: ValuationInput, meta: dict[str, str] | 
         f"평가기준일: {inp.meta.valuation_date.isoformat()}  ·  금액 단위: {draft.currency_unit}"
     )
     if draft.status == "issued" and draft.issued_at is not None:
-        lines.append(f"보고서 번호: {draft.report_no}  ·  발행일: {draft.issued_at:%Y-%m-%d}")
+        issued = kst(draft.issued_at, "%Y-%m-%d")
+        lines.append(f"보고서 번호: {draft.report_no}  ·  발행일: {issued}")
         lines.append(f"계산 엔진 {draft.engine_version}")
     else:
         lines.append(f"양식: {draft.form_status}  ·  엔진 {draft.engine_version}")
@@ -42,8 +54,8 @@ def signature_rows(draft: ReportDraft, meta: dict[str, str] | None = None) -> li
     보여 준다."""
     head = (meta or {}).get("institution_head", "")
     if draft.status == "issued" and draft.signatures:
-        rows = [[x.role, x.name, f"{x.at:%Y-%m-%d}" if x.at else "", ""] for x in draft.signatures]
-        when = f"{draft.issued_at:%Y-%m-%d}" if draft.issued_at else ""
+        rows = [[x.role, x.name, kst(x.at, "%Y-%m-%d"), ""] for x in draft.signatures]
+        when = kst(draft.issued_at, "%Y-%m-%d")
         return [*rows, ["기술평가기관장", head, when, ""]]
     rows = [[role, "(발행 시 기재)", "", ""] for role in ("평가자", "검토자", "승인자")]
     return [*rows, ["기술평가기관장", head or "(발행 시 기재)", "", ""]]
@@ -62,9 +74,10 @@ def render_docx(
     path: str | Path,
     extra_meta: dict[str, str] | None = None,
     template: bytes | None = None,
+    notice: str | None = None,
 ) -> Path:
     """보고서 DOCX. template(기관 양식 DOCX)이 있으면 그 문서의 스타일·머리말·꼬리말·용지 설정을
-    그대로 두고 본문만 채운다."""
+    그대로 두고 본문만 채운다. notice는 머리말에 함께 적는 알림이다."""
     draft = clean_model(draft)
     inp = inp.model_copy(update={"meta": clean_model(inp.meta)})
     import io
@@ -88,13 +101,13 @@ def render_docx(
         normal.font.size = Pt(10)
         normal.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
 
-    if draft.status != "issued":
+    if top := banner(draft, notice):
         header = doc.sections[0].header
         first = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
         if first.text.strip():
-            first.insert_paragraph_before(DRAFT_BANNER)
+            first.insert_paragraph_before(top)
         else:
-            first.text = DRAFT_BANNER
+            first.text = top
 
     def heading(text: str, level: int) -> None:
         try:

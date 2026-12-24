@@ -49,6 +49,11 @@ def xml_to_obj(elem: Any) -> Any:
     return out
 
 
+def as_dict(value: Any) -> dict[str, Any]:
+    """빈 요소(빈 문자열)나 예상과 다른 형식이면 빈 dict로 본다."""
+    return value if isinstance(value, dict) else {}
+
+
 def as_list(value: Any) -> list[Any]:
     if value is None or value == "":
         return []
@@ -90,7 +95,7 @@ class DartConnector:
             secret_params=["crtfc_key"],
             query_params=["corp_code"],
         )
-        data = json.loads(snap.body)
+        data = as_dict(json.loads(snap.body))
         status = str(data.get("status", ""))
         if status not in ("000", _DART_NO_DATA):
             raise ConnectorError(f"OpenDART 오류 {status}: {data.get('message', '')}")
@@ -114,7 +119,7 @@ class DartConnector:
             params["fs_div"] = fs_div
             path = "fnlttSinglAcntAll.json"
         data, snap = self._json(path, params)
-        return list(data.get("list") or []), snap
+        return [r for r in as_list(data.get("list")) if isinstance(r, dict)], snap
 
     def company(self, corp_code: str) -> tuple[dict[str, Any], ExternalSnapshot]:
         data, snap = self._json("company.json", {"corp_code": corp_code})
@@ -164,7 +169,7 @@ class KiprisConnector:
         import os
 
         self.egress = egress
-        self.base = os.environ.get(KIPRIS_BASE_ENV, KIPRIS_DEFAULT_BASE).rstrip("/")
+        self.base = (os.environ.get(KIPRIS_BASE_ENV) or KIPRIS_DEFAULT_BASE).rstrip("/")
 
     def _xml(
         self, path: str, params: dict[str, str], key_param: str
@@ -198,7 +203,7 @@ class KiprisConnector:
             {"applicationNumber": number},
             "ServiceKey",
         )
-        item = obj.get("body", {}).get("item", {}) if isinstance(obj, dict) else {}
+        item = as_dict(as_dict(as_dict(obj).get("body")).get("item"))
         if not item:
             raise ConnectorError(
                 f"KIPRIS에서 출원번호 {number}를 찾지 못했습니다 (미공개 또는 오류)"
@@ -209,8 +214,8 @@ class KiprisConnector:
         self, path: str, params: dict[str, str], name: str
     ) -> tuple[list[Any], ExternalSnapshot]:
         obj, snap = self._xml(path, params, "accessKey")
-        items = obj.get("body", {}).get("items", {}) if isinstance(obj, dict) else {}
-        return as_list(items.get(name) if isinstance(items, dict) else None), snap
+        items = as_dict(as_dict(as_dict(obj).get("body")).get("items"))
+        return as_list(items.get(name)), snap
 
     def claims(self, application_number: str) -> tuple[list[str], ExternalSnapshot]:
         number = normalize_application_number(application_number)
@@ -303,7 +308,7 @@ class KosisConnector:
             raise ConnectorError(f"KOSIS 오류 {data['err']}: {data.get('errMsg', '')}")
         if not isinstance(data, list):
             raise ConnectorError("KOSIS 응답 형식이 예상과 다릅니다")
-        return data, snap
+        return [r for r in data if isinstance(r, dict)], snap
 
     def search(
         self, keyword: str, count: int = 10
@@ -336,7 +341,9 @@ class KosisConnector:
         }
         if obj_l2:
             params["objL2"] = obj_l2
-        return self._rows("Param/statisticsParameterData.do", params, [])
+        # 모델이 정한 값은 모두 기밀어 검사 대상이다. 'ALL'은 도구의 기본값이라 뺀다.
+        checked = [k for k, v in params.items() if k != "prdSe" and v != "ALL"]
+        return self._rows("Param/statisticsParameterData.do", params, checked)
 
 
 # ---------------------------------------------------------------------------
@@ -368,13 +375,15 @@ class EcosConnector:
         parts = [key, "json", "kr", "1", str(max_rows), stat_code, cycle, start, end, item_code]
         url = f"{ECOS_BASE}/StatisticSearch/" + "/".join(parts)
         snap = self.egress.get("ECOS", url, {}, secret_path=key)
-        data = json.loads(snap.body)
+        data = as_dict(json.loads(snap.body))
         if "RESULT" in data:
-            code = data["RESULT"].get("CODE", "")
+            result = as_dict(data["RESULT"])
+            code = result.get("CODE", "")
             if code == "INFO-200":  # 해당 데이터 없음
                 return [], snap
-            raise ConnectorError(f"ECOS 오류 {code}: {data['RESULT'].get('MESSAGE', '')}")
-        return list(data.get("StatisticSearch", {}).get("row") or []), snap
+            raise ConnectorError(f"ECOS 오류 {code}: {result.get('MESSAGE', '')}")
+        rows = as_list(as_dict(data.get("StatisticSearch")).get("row"))
+        return [r for r in rows if isinstance(r, dict)], snap
 
 
 # ---------------------------------------------------------------------------
@@ -469,11 +478,9 @@ class PatentLookup(Tool):
         kipris = KiprisConnector(ctx.egress)
         number = normalize_application_number(args.application_number)
         item, snap = kipris.bibliography(number)
-        summary = item.get("biblioSummaryInfoArray", {}).get("biblioSummaryInfo", {})
-        if isinstance(summary, list):
-            summary = summary[0] if summary else {}
-        ipc_array = item.get("ipcInfoArray")
-        ipc_rows = as_list(ipc_array.get("ipcInfo")) if isinstance(ipc_array, dict) else []
+        summaries = as_list(as_dict(item.get("biblioSummaryInfoArray")).get("biblioSummaryInfo"))
+        summary = as_dict(summaries[0]) if summaries else {}
+        ipc_rows = as_list(as_dict(item.get("ipcInfoArray")).get("ipcInfo"))
         ipcs = [_ipc_text(r) for r in ipc_rows]
         fields = [
             "inventionTitle",
@@ -487,7 +494,9 @@ class PatentLookup(Tool):
             "claimCount",
             "finalDisposal",
         ]
-        biblio = {f: summary.get(f) for f in fields if isinstance(summary, dict)}
+        biblio = {f: summary.get(f) for f in fields}
+        if not any(biblio.values()):
+            return error(f"KIPRIS 응답에 출원번호 {number}의 서지 정보가 비어 있습니다")
         quote = "; ".join(f"{k}={v}" for k, v in biblio.items() if v)
         ev = _evidence(
             ctx,

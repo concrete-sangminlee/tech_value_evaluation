@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...auth import Role
-from ...service import StateError
 from ..common import Ui, check_seen
 
 
@@ -23,7 +23,8 @@ def register(app: FastAPI, ui: Ui) -> None:
     @app.post("/projects/{pid}/report")
     async def report(request: Request, pid: str) -> Response:
         await check_csrf(request)
-        _, qa = service.build_report(user_of(request), pid)
+        # AI가 문장을 쓰면 몇 분이 걸린다: 다른 사용자의 요청을 막지 않게 따로 돌린다
+        _, qa = await run_in_threadpool(service.build_report, user_of(request), pid)
         flash(
             request,
             f"보고서 초안을 만들었습니다: QA 오류 {len(qa.errors)}건, 경고 {len(qa.warnings)}건",
@@ -33,33 +34,33 @@ def register(app: FastAPI, ui: Ui) -> None:
     @app.get("/projects/{pid}/report", response_class=HTMLResponse)
     async def report_page(request: Request, pid: str) -> Response:
         user = user_of(request)
-        rep = service.latest_report(user, pid)
-        if rep is None:
-            raise StateError("보고서 초안이 없습니다")
-        latest = service.latest_valuation(user, pid)
-        assert latest is not None
+        view = service.report_view(user, pid)
         from ...reports.builder import evidence_numbers
         from ...reports.placeholders import Resolver
         from ...reports.render import render_text
 
-        spec = service._spec(latest[1].meta.purpose.value)
+        spec = service._spec(view.inp.meta.purpose.value)
         resolver = Resolver(
-            latest[1],
-            latest[2],
+            view.inp,
+            view.result,
             spec.clauses,
             spec.validity,
-            service.report_meta(latest[1]),
-            draft=rep[1],
+            service.report_meta(view.inp),
+            draft=view.draft,
         )
         project = service.project(user, pid)
         return page(
             request,
             "report.html",
             project=project,
-            draft=rep[1],
-            qa=rep[2],
+            draft=view.draft,
+            qa=view.qa,
+            notices=view.notices,
+            outdated=view.outdated,
+            missing_files=service.missing_issued_files(user, pid),
+            pick=request.query_params.get("pick", ""),
             render=lambda t: render_text(resolver, t),
-            numbers=evidence_numbers(rep[1]),
+            numbers=evidence_numbers(view.draft),
             evidence=list(service.evidence(user, pid).values()),
             owners=service.section_owners(user, pid),
             members=service.members(user, pid),
@@ -190,6 +191,12 @@ def register(app: FastAPI, ui: Ui) -> None:
         await check_csrf(request)
         service.issue(user_of(request), pid)
         flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
+        if missing := service.missing_issued_files(user_of(request), pid):
+            flash(
+                request,
+                f"{', '.join(missing)} 발행본 파일은 만들지 못했습니다. DOCX로 제출하세요",
+                "error",
+            )
         return back(pid, "#gates")
 
     @app.get("/projects/{pid}/report.docx")

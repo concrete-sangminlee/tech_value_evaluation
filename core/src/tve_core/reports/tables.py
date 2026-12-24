@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from tve_engine.models import TraceStep, ValuationInput, ValuationResult, VerificationStatus
+from tve_engine.money import format_money
 
 from ..evidence.models import Evidence, SourceType
 from .models import TableBlock
@@ -24,15 +25,17 @@ SOURCE_LABEL = {
 }
 
 
-def money(v: float) -> str:
-    return f"{v:,.1f}"
+def money_in(inp: ValuationInput) -> Callable[[float], str]:
+    """평가 통화 단위에 맞는 자릿수로 금액을 쓰는 함수 (단위 이름은 표 제목·비고에 있다)."""
+    unit = inp.meta.currency_unit
+    return lambda v: format_money(v, unit)
 
 
 def pct(v: float) -> str:
     return f"{v * 100:.2f}%"
 
 
-def _step_value(step: TraceStep) -> str:
+def _step_value(step: TraceStep, money: Callable[[float], str]) -> str:
     if step.unit == "비율":
         return pct(step.value)
     if step.unit == "년":
@@ -43,36 +46,49 @@ def _step_value(step: TraceStep) -> str:
         return f"{step.value:g}"
     if step.unit.startswith("지수"):
         return f"{step.value:.4f}"
-    return money(step.value)
+    if step.unit == "금액":
+        return money(step.value)
+    return f"{step.value:,.1f}"
 
 
-def _trace_table(table_id: str, title: str, result: ValuationResult, prefix: str) -> TableBlock:
+def _trace_table(
+    table_id: str,
+    title: str,
+    inp: ValuationInput,
+    result: ValuationResult,
+    prefix: str,
+    exclude: tuple[str, ...] = (),
+) -> TableBlock:
+    """계산 추적에서 prefix로 시작하는 단계를 표로 만든다. exclude로 시작하는 단계는 뺀다."""
+    money = money_in(inp)
+    steps = [s for s in result.trace if s.key.startswith(prefix) and not s.key.startswith(exclude)]
     rows = [
-        [s.label, _step_value(s), s.formula or ""]
-        for s in result.trace
-        if s.key.startswith(prefix) and not s.key.startswith(f"{prefix}tct.")
+        [s.label, _step_value(s, money), s.formula or ""]
+        for s in steps
+        if not s.key.startswith(f"{prefix}tct.")
     ]
-    tct = [s for s in result.trace if s.key.startswith(f"{prefix}tct.")]
-    rows = [[s.label, _step_value(s), "기준값"] for s in tct] + rows
+    tct = [s for s in steps if s.key.startswith(f"{prefix}tct.")]
+    rows = [[s.label, _step_value(s, money), "기준값"] for s in tct] + rows
     return TableBlock(id=table_id, title=title, columns=["항목", "값", "산식·비고"], rows=rows)
 
 
 def life_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
-    t = _trace_table("life", "경제적 수명 산정", result, "life.")
+    t = _trace_table("life", "경제적 수명 산정", inp, result, "life.")
     if result.economic_life.evaluator_override:
         t.note = "확정 수명은 평가자 합의값이다."
     return t
 
 
 def discount_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
-    return _trace_table("discount", "할인율 산정", result, "discount.")
+    return _trace_table("discount", "할인율 산정", inp, result, "discount.")
 
 
 def contribution_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
-    return _trace_table("contribution", "기술기여도 산정", result, "contribution.")
+    return _trace_table("contribution", "기술기여도 산정", inp, result, "contribution.")
 
 
 def cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     unit = inp.meta.currency_unit.value
     years = [str(r.period.year) for r in result.table]
     lines: list[tuple[str, Callable[..., str], bool]] = [
@@ -94,6 +110,12 @@ def cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     note = f"금액 단위: {unit}."
     if any(x != 1 for x in lengths):
         note += " 마지막 기간은 경제적 수명의 소수 부분만큼 비례 배분했다."
+    last = result.table[-1]
+    if last.investment_recovery and last.period.end_timing != last.period.timing:
+        note += (
+            f" 기중 할인이지만 {last.period.year}년의 투자액 회수는 기간 말 시점으로 할인하므로, "
+            "그 해 현재가치는 기술 현금흐름에 표의 할인계수를 곱한 값과 다르다."
+        )
     return TableBlock(
         id="cashflow",
         title="추정 현금흐름과 현재가치",
@@ -104,6 +126,7 @@ def cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
 
 
 def market_size_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     years = [str(r.period.year) for r in result.table]
     n = len(years)
     rev = inp.revenue
@@ -123,6 +146,7 @@ def market_size_table(inp: ValuationInput, result: ValuationResult) -> TableBloc
 
 
 def revenue_costs_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     years = [str(r.period.year) for r in result.table]
     rows = [
         ["매출", *[money(r.revenue) for r in result.table]],
@@ -141,8 +165,9 @@ def revenue_costs_table(inp: ValuationInput, result: ValuationResult) -> TableBl
 
 UNAVAILABLE = "계산 불가"
 UNAVAILABLE_NOTE = (
-    "'계산 불가'는 해당 조건에서 할인율이 0 이하가 되거나 경제적 수명이 남지 않아 "
-    "가치를 구할 수 없는 경우이다."
+    "'계산 불가'는 해당 조건에서 할인율이 0 이하 또는 100% 이상이 되거나, 기술기여도가 100%를 "
+    "넘거나, 경제적 수명이 남지 않거나, 늘어난 연도의 추정값이 입력되지 않아 가치를 구할 수 없는 "
+    "경우이다."
 )
 
 
@@ -160,7 +185,28 @@ def _notes(*parts: str | None) -> str | None:
     return text or None
 
 
+def _life_cap_note(result: ValuationResult) -> str | None:
+    """늘린 수명이 법적 상한에 걸려 그만큼 늘지 않은 민감도 행을 밝힌다."""
+    base = result.economic_life.years
+    capped = [
+        (shift_text(t.parameter, t.shift_kind, p.shift), p.parameter_value)
+        for t in (result.sensitivity.one_way if result.sensitivity else [])
+        if t.parameter == "economic_life"
+        for p in t.points
+        if p.tech_value is not None
+        and p.parameter_value is not None
+        and p.parameter_value < base + p.shift - 1e-9
+    ]
+    if not capped:
+        return None
+    return (
+        f"경제적 수명 {', '.join(shift for shift, _ in capped)}은 법적 잔존기간으로 제한되어 "
+        f"{capped[0][1]:.2f}년으로 계산한 값이다."
+    )
+
+
 def sensitivity_one_way(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     rows = []
     if result.sensitivity:
         for t in result.sensitivity.one_way:
@@ -180,12 +226,14 @@ def sensitivity_one_way(inp: ValuationInput, result: ValuationResult) -> TableBl
         rows=rows,
         note=_notes(
             None if rows else "민감도 분석을 실행하지 않았다.",
+            _life_cap_note(result),
             UNAVAILABLE_NOTE if missing else None,
         ),
     )
 
 
 def sensitivity_two_way(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     two = result.sensitivity.two_way if result.sensitivity else None
     if two is None:
         return TableBlock(
@@ -264,12 +312,13 @@ def _require_royalty(result: ValuationResult) -> None:
 
 def royalty_rate_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
     _require_royalty(result)
-    t = _trace_table("royalty_rate", "로열티율 산정", result, "royalty.")
-    t.rows = [r for r in t.rows if "년 " not in r[0]]  # 연도별 행은 현금흐름 표에
-    return t
+    # 연도별 수입·현재가치는 현금흐름 표에 있다. 거래 이름에도 '2023년'이 들어갈 수 있어 키로 고른다
+    yearly = ("royalty.income[", "royalty.pv[")
+    return _trace_table("royalty_rate", "로열티율 산정", inp, result, "royalty.", exclude=yearly)
 
 
 def royalty_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     _require_royalty(result)
     assert result.royalty is not None
     rows = [
@@ -301,6 +350,7 @@ def royalty_cashflow_table(inp: ValuationInput, result: ValuationResult) -> Tabl
 
 
 def royalty_sensitivity_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     _require_royalty(result)
     assert result.royalty is not None
     rows = []
@@ -346,6 +396,7 @@ def rnpv_probability_table(inp: ValuationInput, result: ValuationResult) -> Tabl
 
 
 def rnpv_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     _require_rnpv(result)
     rnpv = result.rnpv
     assert rnpv is not None
@@ -394,6 +445,7 @@ def rnpv_cashflow_table(inp: ValuationInput, result: ValuationResult) -> TableBl
 
 
 def cost_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     if result.cost is None:
         raise ValueError("원가접근법 결과가 없습니다. 평가 입력에 cost를 넣으세요")
     c = result.cost
@@ -418,6 +470,7 @@ def cost_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
 
 
 def market_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     if result.market is None:
         raise ValueError("시장접근법 결과가 없습니다. 평가 입력에 market을 넣으세요")
     m, spec = result.market, inp.market
@@ -497,6 +550,7 @@ def peers_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
 
 
 def conclusion_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     if result.conclusion is None:
         raise ValueError("복수 방법 결론이 없습니다. 평가 입력에 conclusion을 넣으세요")
     c = result.conclusion
@@ -527,6 +581,7 @@ def _require_in_kind(result: ValuationResult) -> None:
 
 
 def in_kind_summary_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     _require_in_kind(result)
     ik, ikin = result.in_kind, inp.in_kind
     assert ik is not None and ikin is not None
@@ -619,6 +674,7 @@ def scenario_changes(overrides: dict[str, Any]) -> str:
 
 
 def scenarios_table(inp: ValuationInput, result: ValuationResult) -> TableBlock:
+    money = money_in(inp)
     overrides = {sc.name: sc.overrides for sc in inp.scenarios}
     rows = [
         [

@@ -19,6 +19,7 @@ from .models import (
     ValuationResult,
     VerificationStatus,
 )
+from .money import format_money
 
 
 def _sensitivity_candidates(s: OneWaySensitivity, prefix: str) -> list[tuple[float, str]]:
@@ -76,14 +77,15 @@ def check_in_kind(inp: ValuationInput, result: ValuationResult) -> InKindResult:
         add(
             "IK_OVER_VALUE",
             "error",
-            f"출자 가액 {amount:,.1f}{unit}이 평가액 {value:,.1f}{unit}을 넘습니다",
+            f"출자 가액 {format_money(amount, unit)}{unit}이 평가액 "
+            f"{format_money(value, unit)}{unit}을 넘습니다",
         )
     elif amount > conservative:
         add(
             "IK_OVER_CONSERVATIVE",
             "warning",
-            f"출자 가액이 보수적 하한({basis}) {conservative:,.1f}{unit}을 넘습니다. "
-            "하한을 넘는 근거를 보고서에 설명하세요",
+            f"출자 가액이 보수적 하한({basis}) {format_money(conservative, unit)}{unit}을 "
+            "넘습니다. 하한을 넘는 근거를 보고서에 설명하세요",
         )
     elif conservative > 0 and amount > conservative * ik.margin_warning:
         add(
