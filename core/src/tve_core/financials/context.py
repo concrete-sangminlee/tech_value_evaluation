@@ -17,6 +17,8 @@ from .captions import (
     company_name,
     foreign_word,
     is_harmless,
+    is_known_group,
+    marks_of,
     read_caption,
     statement_title,
     without_number,
@@ -31,15 +33,19 @@ from .periods import (
     is_lead_word,
     looks_like_period,
     one_period,
+    period_namer,
     title_texts,
     without_years,
 )
+from .primary import COST_DOUBT, ranked, signs_checked, without_notes
 from .scope import chapter_of, plan_chapter, says_actual
 from .state import Dropped, Row, Section, Source
 from .titles import noted
 from .units import strip_unit
 from .vocabulary import condition_word, different_names, strange_words
 
+_NOTHING = re.compile(r"^\W*해당(?:사항)?(?:이)?없(?:음|습니다)")
+NO_BASIS = "없음"
 _KEPT = 100  # 옮겨 적는 글 한 줄의 길이
 _SPAN_NAME = re.compile(
     r"^[(\[]?\s*(?:기\s?간|회계\s?기간|사업\s?연도|대상\s?기간|기준일?|결산일?|작성\s?기준일?)\s*[:：]?\s*"
@@ -59,6 +65,9 @@ class ContextReader(HeaderReader):
     rows: list[Row]
     dropped: list[Dropped]
     sources: list[Source]
+    main: set[int]
+    annotated: bool
+    _titled_basis: dict[str, str]
     _flow: Section
     _period_sources: list[int]
     _notes_above: list[Note]
@@ -140,7 +149,7 @@ class ContextReader(HeaderReader):
         """새 표의 이름 뒤에 제목 없이 이어진 값: 앞 표의 제목을 쓰되 까닭을 따로 적어 둔다."""
         old = self.sources[section.source] if section.source >= 0 else Source()
         above = tuple(t[:_KEPT] for t in section.above)
-        placed = replace(old, caption=above)
+        placed = replace(old, caption=(*old.caption, *above)[-6:])
         self._place_source(section, placed)
         doubts = [d for d in (doubt, *section.doubts) if d]
         self.sources.append(
@@ -275,6 +284,39 @@ class ContextReader(HeaderReader):
             for p, n in zip(self.periods, self._period_sources, strict=True)
         ]
 
+    def _goes_on(self, section: Section, block: Block, text: str) -> bool:
+        """다음 쪽에서 같은 제목 줄을 되풀이한 재무제표의 뒷부분인가."""
+        page = block.anchor.page
+        if page is None or section.page is None or page != section.page + 1 or section.source < 0:
+            return False
+        same = compact(self.sources[section.source].heading) == compact(text)
+        groups = all(is_known_group(t) for t in section.above)
+        return same and groups and statement_title(section.where) is not None
+
+    def _chapter_basis(self, section: Section, text: str) -> str:
+        """사업보고서의 '2. 연결재무제표' 다음에 오는 '4. 재무제표'는 별도재무제표의 장이다.
+
+        연결할 회사가 없으면 '요약 연결재무제표' 아래에 '해당사항이 없습니다'라고만 적는다.
+        """
+        name = compact(without_number(strip_unit(text)))
+        if _NOTHING.search(name):
+            return NO_BASIS if section.caption.basis == "연결" else ""
+        if name == "연결재무제표":
+            self._titled_basis["재무제표"] = "연결"
+        elif name == "재무제표" and self._titled_basis.get("재무제표") == "연결":
+            return "별도"
+        return ""
+
+    def _watch_basis(self, section: Section, title: str, text: str) -> None:
+        """'연결 손익계산서' 뒤에 '손익계산서'라고만 적힌 것은 별도재무제표다."""
+        if title == "현금흐름표":
+            return  # 연결재무제표의 주석에도 '33. 현금흐름표'라는 제목이 있다
+        basis = marks_of(strip_unit(text)).basis
+        if basis:
+            self._titled_basis.setdefault(title, basis)
+        elif self._titled_basis.get(title) == "연결" and section.caption.basis != "별도":
+            section.caption = replace(section.caption, basis="별도")
+
     def _prefer_later(self) -> None:
         """'경쟁사' 단락 뒤의 이름 없는 표와 그 뒤의 표에 같은 항목이 있으면 뒤의 값을 쓴다."""
         last: dict[tuple[str, Period], Row] = {}
@@ -282,12 +324,17 @@ class ContextReader(HeaderReader):
             if r.period.year and not r.doubt:
                 old = last.get((r.account, r.period))
                 last[r.account, r.period] = r if old is None or r.source > old.source else old
+        sizes: dict[int, set[str]] = {}
+        for r in self.rows:
+            sizes.setdefault(r.source, set()).add(r.account)
         left: dict[str, list[str]] = {}
         kept = []
         for r in self.rows:
             rival = self.sources[r.source].rival if r.source >= 0 else ""
             new = last.get((r.account, r.period), r)
-            if rival and new.source > r.source and new.value != r.value:
+            # 주석처럼 몇 항목만 적은 표가 앞의 재무제표를 밀어내지 않는다
+            whole = len(sizes[new.source]) >= len(sizes[r.source])
+            if rival and whole and new.source > r.source and new.value != r.value:
                 left.setdefault(rival, []).append(r.label)
             else:
                 kept.append(r)
@@ -298,6 +345,32 @@ class ContextReader(HeaderReader):
                 f"앞에 적힌 제목 '{rival}' 다음의 표와 그 뒤의 표에 {named}이 다르게 적혀 있어 "
                 "뒤의 값을 썼습니다. 어느 표가 회사 자신의 값인지 확인하세요"
             )
+
+    def _prefer_statements(self) -> None:
+        """본표의 값을 앞세운다. 주석이 달린 긴 문서이면 쓰지 않을 주석 표와 그 경고를 뺀다."""
+        name = period_namer(self.periods)
+        self.rows, self.main, left = ranked(self.rows, self.sources, name)
+        self.warnings.extend(left)
+        sure = signs_checked(self.rows, name)
+        self.rows = [
+            replace(r, doubt="") if r.doubt == COST_DOUBT and (r.source, r.account) in sure else r
+            for r in self.rows
+        ]
+        found = without_notes(self.rows, self.sources, self.main, name)
+        if found is None:
+            return
+        self.annotated, (kept, told) = True, found
+        self.warnings.extend(told)
+        self.rows = kept
+        used, names = {r.source for r in kept}, {name(r.period) for r in kept}
+        places = [n for n, p in enumerate(self.periods) if name(p) in names]
+        self.periods = [self.periods[n] for n in places]
+        self._period_sources = [self._period_sources[n] for n in places]
+        live = {w for n, w in self._told if n in used}
+        stale = {w for _, w in self._told} - live
+        self.warnings = [w for w in self.warnings if w not in stale]
+        read = {r.account for r in kept}
+        self.dropped = [d for d in self.dropped if d.account not in read]
 
     def _report_sources(self) -> None:
         """값을 쓴 표에 남은 의심을 알린다."""

@@ -56,6 +56,7 @@ from .columns import (
     is_paired,
     spread,
 )
+from .context import NO_BASIS
 from .dating import dated_period, year_finder
 from .layout import arranged
 from .lines import (
@@ -81,7 +82,9 @@ from .periods import (
     scan_header,
     title_texts,
 )
+from .primary import COST_DOUBT
 from .scope import mark_used, next_statement, open_level, saw_row, set_caption, softened
+from .sides import split_sides
 from .signs import by_count, fit_signs
 from .state import Dropped, Row, Section, Source
 from .titles import EVENT_LABEL, headed, is_event
@@ -100,6 +103,8 @@ _PART_ROW = re.compile(
     r"\(?(?:계획|목표|추정|예상|예산|전망|잠정|가결산|가마감|(?:[상하]반기|제?[1-4]분기|[1-4]Q)(?:누[계적])?|당기|당분기|당반기|누계|누적)치?"
     r"(?:\([A-Z]\))?\)?"
 )
+_CUT_NAME = re.compile(r"^(?:\d+\.\s*)?[^\d.]*[가-힣]\s?(?:및|,)$")
+_INDEX_LINE = re.compile(r"(?:[.·]\s?){6,}\s*\d*\s*$")  # 차례의 '연결재무제표......26'
 _ACCOUNT_CODE = re.compile(r"\d{1,6}")
 _CUT_CELL = re.compile(r"\W*\d[\d,. ]*(?:,\s*\d{3}|\d{3},|\.\d{3}\.\d{3})\W*(?:[천백만억]*원)?\W*")
 _DOTTED = re.compile(r"\W?[1-9]\d{0,2}\.\d{3}\W?")  # 쉼표 대신 점을 찍은 '900.000'
@@ -119,7 +124,6 @@ _NEGATIVE_DOUBT = (
     "확인하세요"
 )
 _SUBTOTAL_DOUBT = "'소계'를 계정 전체의 금액으로 읽었습니다. 다른 묶음이 더 있으면 확인하세요"
-_COST_DOUBT = "비용을 빼는 금액의 표시(괄호나 △)로 적은 것으로 보고 양수로 읽었습니다. 확인하세요"
 _MIXED_COST_DOUBT = "비용에 음수와 양수가 섞여 있습니다. 부호와 금액을 원문과 비교하세요"
 
 
@@ -165,7 +169,7 @@ class StatementReader(CheckReader):
     """문서를 위에서 아래로 읽으며 기간·단위를 적용한다."""
 
     def __init__(self, blocks: Sequence[Block], name: str = "") -> None:
-        self.blocks = arranged(blocks)
+        self.blocks = arranged(split_sides(blocks))
         self.rows: list[Row] = []
         self.periods: list[Period] = []
         self.unmatched: list[str] = []
@@ -176,6 +180,9 @@ class StatementReader(CheckReader):
         # 파일 이름의 '계획', '전망'은 문서의 이름일 뿐일 수 있어 '추정'만 믿는다
         self._file = replace(named, forecast="추정" in name, plan=False)
         self.sources: list[Source] = []
+        self.main: set[int] = set()  # 재무제표 본표의 번호
+        self.annotated = False  # 주석이 달린 긴 문서
+        self._told: list[tuple[int, str]] = []  # 표 하나에 관한 경고와 그 표
         self._period_sources: list[int] = []
         self._notes_above: list[Note] = []
         self._company = company_name(name.rpartition(".")[0].replace("_", " "))
@@ -190,6 +197,7 @@ class StatementReader(CheckReader):
         self._last_table: Section | None = None
         self._mixed: list[Header] = []  # 오른쪽이 합계가 아닌 행이 나온 표의 제목
         self._unnamed = 0
+        self._titled_basis: dict[str, str] = {}  # 재무제표 이름에 직접 적힌 연결·별도
         self._title_years: list[int | None] | None = None  # 한 해만 적은 표들의 해
         self._noted: list[Header] = []  # 제목에 없는 주석 번호가 붙은 행이 있는 표의 제목
         self._doubtful: list[Block] = []  # 옆의 금액에 견주어 한 숫자만 아주 작은 행
@@ -216,6 +224,7 @@ class StatementReader(CheckReader):
         self._settle_years()
         self._apply_notes()
         self._prefer_later()
+        self._prefer_statements()
         self._report_sources()
         self._report_doubts()
         return self
@@ -278,8 +287,10 @@ class StatementReader(CheckReader):
         self._line_above = above.text if above.cells is None and block.cells is None else ""
         section = self._enter(block)
         text = normalize(block.text)
-        if block.cells is None and self._is_running(block, text):
+        if block.cells is None and (self._is_running(block, text) or _INDEX_LINE.search(text)):
             return
+        if block.cells is None and section.used and _CUT_NAME.search(text):
+            return  # 두 줄에 나뉜 행 이름의 앞줄: '8. 종속기업, 공동기업 및'
         filled = [c for c in block.cells or () if c.strip()]
         row_unit = self._read_unit(section, i, text)
         if self._read_note(section, block, text):
@@ -300,8 +311,10 @@ class StatementReader(CheckReader):
             return
         second = section.adjacent and section.source >= 0
         # 금액을 읽은 표 뒤에 글이 있고 제목 줄이 다시 나오면 다른 표다. 앞 표의 단위를 잇지 않는다
-        stale, again = section.unit_stale, section.unit_used and section.used and section.above
-        section.unit_stale = stale or (bool(again) and not self._ruled)
+        stale = section.unit_stale
+        again = section.unit_used and section.used and bool(section.above)
+        again = again and not self._goes_on(section, block, text)
+        section.unit_stale = stale or (again and not self._ruled)
         # '2025년 3분기 실적'은 열의 제목이 아니라 아래에 놓인 표들의 제목이다
         named = alone and re.search(r"실적|결산", text) and read_caption(text).marks.partial
         header = not (named and one_period(text)) and self._read_header(section, i)
@@ -387,6 +400,7 @@ class StatementReader(CheckReader):
             doubt = next_statement(s, text) or ended
             if doubt and doubt not in s.doubts:
                 s.doubts = (*s.doubts, doubt)
+            self._watch_basis(s, title, text)
             sheet = re.match(r"'.*' 시트", s.where)
             s.where = f"{sheet[0]} {title}" if sheet else title
             if mark is None:
@@ -434,8 +448,9 @@ class StatementReader(CheckReader):
                 s.title, s.renamed = Marks(), ""
             elif is_plain_title(without_number(strip_unit(text))):
                 s.renamed = text  # 표 안의 묶음 이름일 수도 있다. 기간 제목이 오면 새 표로 본다
-            if found.marks.basis:
-                s.caption = replace(s.caption, basis=found.marks.basis)
+            basis = self._chapter_basis(s, text) or found.marks.basis
+            if basis:
+                s.caption = replace(s.caption, basis="" if basis == NO_BASIS else basis)
             if found.title or found.flow:
                 s.flow, s.balances = found.flow, False
             if found.title:
@@ -754,7 +769,7 @@ class StatementReader(CheckReader):
         doubt = fit.doubt
         named = all(not p.column for p, _ in fit.amounts)
         if account in _COSTS and False in signs and named:
-            doubt = doubt or (_MIXED_COST_DOUBT if True in signs else _COST_DOUBT)
+            doubt = doubt or (_MIXED_COST_DOUBT if True in signs else COST_DOUBT)
         if False in signs and named and account in _BALANCES | {"revenue"}:
             doubt = doubt or _NEGATIVE_DOUBT
         for written, number in fit.amounts:
@@ -788,9 +803,10 @@ class StatementReader(CheckReader):
             if not opened or compact(opened)[:20] != compact(section.forgotten)[:20]:
                 self._open_source(section, [section.forgotten])
             why = "앞 표의 기간을 쓰지 않았습니다" if section.lost else "기간을 붙이지 않았습니다"
-            self.warnings.append(
+            self._tell(
                 f"'{text}' 행부터는 어느 기간의 값인지 알 수 없어 {why}. "
-                "그 아래 값은 원문을 보고 직접 입력하세요"
+                "그 아래 값은 원문을 보고 직접 입력하세요",
+                section.source,
             )
             section.forgotten = ""
         carried = ""

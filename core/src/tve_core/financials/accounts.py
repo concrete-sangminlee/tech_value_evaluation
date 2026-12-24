@@ -19,10 +19,21 @@ ACCOUNTS: dict[str, tuple[str, ...]] = {
         "판매비와일반관리비",
         "판매비및일반관리비",
         "일반관리비및판매비",
+        "관리비및판매비",
         "판매및관리비",
     ),
     "operating_income": ("영업이익", "영업이익(손실)", "영업손실", "영업손익"),
-    "net_income": ("당기순이익", "당기순이익(손실)", "당기순손실", "당기순손익", "순이익"),
+    "net_income": (
+        "당기순이익",
+        "당기순이익(손실)",
+        "당기순손실",
+        "당기순손익",
+        "순이익",
+        "연결당기순이익",
+        "연결당기순이익(손실)",
+        "연결당기순손실",
+        "연결당기순손익",
+    ),
     "depreciation": ("감가상각비", "유형자산감가상각비", "유형자산상각비"),
     "amortization": ("무형자산상각비", "무형고정자산상각비", "무형자산상각"),
     "interest_expense": ("이자비용",),
@@ -57,7 +68,7 @@ ACCOUNT_LABELS = {
 }
 
 # 이름 자체가 손실을 뜻하면 양수 값을 음수로 본다
-LOSS_LABELS = {"영업손실", "당기순손실", "매출총손실"}
+LOSS_LABELS = {"영업손실", "당기순손실", "연결당기순손실", "매출총손실"}
 
 _ALIAS_INDEX = {compact(alias): key for key, aliases in ACCOUNTS.items() for alias in aliases}
 ENUM_PREFIX = re.compile(

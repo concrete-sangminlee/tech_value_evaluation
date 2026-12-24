@@ -477,6 +477,16 @@ def latest_full_year(names: Sequence[str], columns: dict[str, Period]) -> str | 
     return full[0][0] if len(full) == 1 else None
 
 
+def listed(names: Sequence[str], columns: dict[str, Period]) -> str:
+    """사람이 고를 기간의 이름. 해를 아는 열이 있으면 '표3 열2' 같은 열은 뺀다."""
+    dated = [n for n in names if n in columns and columns[n].year] or list(names)
+    more = f" 외 {len(dated) - _LISTED}개" if len(dated) > _LISTED else ""
+    return ", ".join(dated[:_LISTED]) + more
+
+
+_LISTED = 12
+
+
 def period_warnings(names: Sequence[str], columns: dict[str, Period]) -> list[str]:
     out: list[str] = []
     closing = closing_month(columns.values())
@@ -505,7 +515,7 @@ def period_warnings(names: Sequence[str], columns: dict[str, Period]) -> list[st
         )
     if names and latest is None:
         out.append(
-            f"가장 최근 결산 기간을 정하지 못했습니다. 읽은 열: {', '.join(names)}. "
+            f"가장 최근 결산 기간을 정하지 못했습니다. 읽은 열: {listed(names, columns)}. "
             "재무제표를 확인해 기간을 직접 지정하세요"
         )
     return out

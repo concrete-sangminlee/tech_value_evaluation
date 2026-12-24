@@ -29,12 +29,14 @@ from .periods import (
     period_namer,
     period_warnings,
 )
+from .primary import is_part
 from .reader import StatementReader
 from .state import Dropped, Row, Source
 from .vocabulary import different_names, strange_words
 
 # models.HIDDEN_SHEET_MARK와 같은 표시. 숨은 시트에서 읽은 블록의 시트 이름 끝에 붙는다
 _HIDDEN_SHEET = re.compile(r"^sheet:.*\(숨은 시트\)!")
+_MANY = 5  # 같은 두 표에서 이만큼 다르면 한 줄로 묶어 알린다
 _BALANCE_ACCOUNTS = {
     "total_assets",
     "total_liabilities",
@@ -130,18 +132,21 @@ def extract_financials(document: Document) -> FinancialExtract:
     columns = _named(reader.periods)
     name = period_namer(reader.periods)
     values, conflicts = _first_values(
-        FinancialValue(
-            account=r.account,
-            period=name(r.period),
-            value=r.value,
-            label=r.label,
-            row_text=r.block.text,
-            document_id=document.id,
-            anchor=r.block.anchor,
-            unit=r.unit,
-            source=r.source if r.source >= 0 else None,
-        )
-        for r in sorted(rows, key=lambda r: bool(r.doubt))  # 의심이 남은 값은 다른 값이 없을 때만
+        (
+            FinancialValue(
+                account=r.account,
+                period=name(r.period),
+                value=r.value,
+                label=r.label,
+                row_text=r.block.text,
+                document_id=document.id,
+                anchor=r.block.anchor,
+                unit=r.unit,
+                source=r.source if r.source >= 0 else None,
+            )
+            for r in rows
+        ),
+        reader.main,
     )
     warnings.extend(conflicts)
     for d in reader.dropped:
@@ -196,18 +201,31 @@ def _used_sources(
 
 
 def _first_values(
-    found: Iterable[FinancialValue],
+    found: Iterable[FinancialValue], main: set[int]
 ) -> tuple[dict[tuple[str, str], FinancialValue], list[str]]:
     """같은 계정·기간의 값은 먼저 나온 것을 쓴다. 뒤의 값이 다르면 어느 표가 맞는지 묻는다."""
     values: dict[tuple[str, str], FinancialValue] = {}
     others: dict[tuple[str, str], FinancialValue] = {}
     for v in found:
         first = values.setdefault((v.account, v.period), v)
-        if not _is_same(first, v):
+        if not _is_same(first, v) and not is_part(v.account, first.source, v.source, main):
             others.setdefault((v.account, v.period), v)
     warnings = []
+    pairs: dict[tuple[int | None, int | None], list[FinancialValue]] = {}
+    for key, other in others.items():
+        pairs.setdefault((values[key].source, other.source), []).append(values[key])
+    for (source, _), several in pairs.items():
+        if source is not None and len(several) >= _MANY:
+            named = ", ".join(f"{v.period} {ACCOUNT_LABELS[v.account]}" for v in several)
+            other = others[several[0].account, several[0].period]
+            warnings.append(
+                f"{named} 금액이 두 표에서 다릅니다: 뒤의 표에는 '{other.row_text[:50]}'처럼 적혀 "
+                "있습니다. 앞의 값을 썼으니 회사 전체의 값이 맞는지 확인하세요"
+            )
     for key, other in others.items():
         first = values[key]
+        if first.source is not None and len(pairs[first.source, other.source]) >= _MANY:
+            continue
         warnings.append(
             f"{first.period} {ACCOUNT_LABELS[first.account]} 금액이 두 곳에서 다릅니다: "
             f"'{first.row_text[:50]}'의 {first.value:,.10g}{_unit_name(first)}, "
@@ -303,7 +321,10 @@ def _apply_only_unit(reader: StatementReader, warnings: list[str]) -> list[Row]:
     if not units:
         warnings.append("금액 단위(예: '단위: 천원')를 찾지 못했습니다")
         return reader.rows
-    if len(mixed := list(dict.fromkeys(r.unit for r in reader.rows if r.unit))) > 1:
+    if (
+        len(mixed := list(dict.fromkeys(r.unit for r in reader.rows if r.unit))) > 1
+        and not reader.annotated
+    ):
         warnings.append(
             f"한 문서에 금액 단위가 섞여 있습니다: {', '.join(mixed)}. "
             "각 표에 적힌 단위로 환산해 계산했으니 단위를 확인하세요"
@@ -437,7 +458,7 @@ def merge_extracts(extracts: Sequence[FinancialExtract]) -> FinancialExtract:
             update = {"period": period, "unit": v.unit or e.unit, "source": source}
             found.append(v.model_copy(update=update))
         sources.extend(e.sources)
-    values, conflicts = _first_values(found)
+    values, conflicts = _first_values(found, set())
     warnings.extend(conflicts)
     if values:
         warnings.extend(period_warnings(list(columns), columns))

@@ -36,8 +36,10 @@ _NUMBERING = re.compile(
     r"|(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVX]+|\d{1,2}|[가-하])[.)](?!\d))\s*",
     re.IGNORECASE,
 )
+# 표의 기준이 아니라 연결할 회사를 설명한 말: '연결대상 종속회사 개황'
+_MENTIONED = re.compile(r"연결\s?(?:대상|실체|범위)\S*")
 _BASIS = re.compile(
-    r"(?<![가-힣])(연결|별도|개별)(?=\s*(?:$|[,/·|]|기준|재무|요약|손익|포괄|현금|자본|대차|실적"
+    r"(?:(?<![가-힣])|(?<=요약))(연결|별도|개별)(?=\s*(?:$|[,/·|]|기준|재무|요약|손익|포괄|현금|자본|대차|실적"
     r"|매출|경영|추정))"
 )
 _FORECAST = re.compile(r"추정|예상|예측|전망|향후|미래|계획|예산|목표")
@@ -63,7 +65,7 @@ _COMPETITOR = re.compile(
 )
 # 뒤에 '투자주식', '거래'가 오면 신청 회사 자신의 계정이나 거래다
 _RELATED = re.compile(
-    r"(?<![가-힣])(?:자회사|종속\s?(?:회사|기업)|관계\s?(?:회사|기업|사)|모\s?(?:회사|기업)|그룹|합산|지배\s?회사"
+    r"(?<![가-힣])(?:자회사|(?<![와과및]\s)(?<![와과및]\s그\s)(?:종속\s?(?:회사|기업)(?!\s?[,·]\s?(?:공동|관계)\s?기업)|관계\s?(?:회사|기업|사))|모\s?(?:회사|기업)|그룹|합산|지배\s?회사"
     r"|계열\s?(?:회사|사)|특수\s?관계자|피투자\s?(?:회사|기업)|피합병\s?(?:회사|법인)|(?:기술\s?)?(?:도입|이전|실시)\s?(?:기업|회사)"
     r"|(?:해외|현지|합작|합자|종속|미국|중국|일본|베트남|인도|유럽|독일|홍콩|싱가포르|태국|멕시코)\s?법인)"
     r"(?=(?:별|의|와의|에\s?대한)?\s*(?:$|[:,]|채권\S*채무|거래\s?(?:내역|현황)|\(주\)|주식회사|요약|재무|손익(?!에)|경영|실적|현황|매출|대차))"
@@ -239,7 +241,7 @@ def marks_of(text: str, *, months: bool = True) -> Marks:
     s = _spaced(text)
     if (m := _IN_TITLE_DATE.search(s)) and is_table_name(s[: m.start()]):
         s = f"{s[: m.start()]} 기준 {s[m.end() :]}"  # '재무현황 (기준일: 2025.09.30)'
-    bases = set(_BASIS.findall(s))
+    bases = set() if "기준서" in s else set(_BASIS.findall(_MENTIONED.sub(" ", s)))
     found = _PARTIAL.search(_FOUR_QUARTERS.sub(" ", s))
     partial = compact(found[0]) if found else ""
     years = {int(a or f"20{b}") for a, b in _YEARS.findall(s)}

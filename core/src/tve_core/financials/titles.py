@@ -314,3 +314,10 @@ def is_split_after(scanned: Sequence[HeaderCell]) -> bool:
     last = max(n for n, c in enumerate(scanned) if c.period)
     after = [c for c in scanned[last + 1 :] if c.holds != "text"]
     return [c.holds for c in after] == ["", "rate"]
+
+
+def beside(column: HeaderCell, above: HeaderCell) -> HeaderCell:
+    """윗줄에 적힌 표시를 잇는다. 윗줄의 해가 다르면 다른 표의 글이다."""
+    old, new = above.period, column.period
+    other = old and new and old.year and new.year and old.year != new.year
+    return column if other else noted(column, above)
