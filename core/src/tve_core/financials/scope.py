@@ -30,7 +30,7 @@ from .captions import (
     without_plan,
 )
 from .periods import Period, is_lead_word, one_period
-from .state import HEAD, INFO, LIST, Level, Section
+from .state import HEAD, INFO, LIST, OVER_DOUBT, Level, Section
 from .titles import is_table_name
 from .units import strip_unit
 from .vocabulary import is_plain_title, strange_words
@@ -494,7 +494,7 @@ def chapter_of(section: Section) -> str:
 
 def _over_doubt(written: str, text: str) -> str:
     return (
-        f"앞에 적힌 제목 '{written}'의 말이 '{normalize(text)[:40]}' 아래에도 걸리면 회사 자신의 "
+        f"{OVER_DOUBT}'{written}'의 말이 '{normalize(text)[:40]}' 아래에도 걸리면 회사 자신의 "
         "한 해 결산값이 아니니 확인하세요"
     )
 

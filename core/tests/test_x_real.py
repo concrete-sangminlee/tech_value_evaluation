@@ -184,8 +184,9 @@ def test_basis_written_without_a_space_after_summary() -> None:
 
 @pytest.mark.parametrize("cut", [2, 3, 4])
 @pytest.mark.parametrize("again", [True, False])
-def test_income_statement_goes_on_to_the_next_page(cut: int, again: bool) -> None:
-    head = ["손익계산서", "(단위: 원)", "과목 2025년 2024년"]
+@pytest.mark.parametrize("title", ["손익계산서", "1. 회사 개요"])
+def test_income_statement_goes_on_to_the_next_page(cut: int, again: bool, title: str) -> None:
+    head = [title, "손익계산서", "(단위: 원)", "과목 2025년 2024년"]
     rows = [r.replace(" 22,23", "").replace(" 27,30", "").replace(" 24,27", "") for r in INCOME]
     second = [*(["- 7 -", head[-1]] if again else ["- 7 -"]), *rows[cut:]]
     fx = read(ingest(make_pdf([[*head, *rows[:cut]], second]), "재무제표.pdf"))
@@ -297,6 +298,15 @@ def test_statement_and_group_in_the_first_columns() -> None:
 def test_particles_follow_the_last_letter() -> None:
     assert with_particle("매출원가", "을", "를") == "매출원가를"
     assert with_particle("영업이익", "을", "를") == "영업이익을"
+
+
+@pytest.mark.parametrize(
+    "line", ["손익계산서 (계속)", "(앞 쪽에서 계속)", "(주) 감사받지 않은 재무제표임"]
+)
+def test_line_inside_the_statement_does_not_end_it(line: str) -> None:
+    rows = [r.replace(" 22,23", "").replace(" 27,30", "").replace(" 24,27", "") for r in INCOME]
+    fx = read(pdf("손익계산서", "(단위: 원)", "과목 2025년 2024년", *rows[:3], line, *rows[3:]))
+    assert amounts(fx, "operating_income")["2025"] == 2_000_000_000
 
 
 def test_table_after_a_competitor_title_does_not_go_on_from_the_statement() -> None:

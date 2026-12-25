@@ -32,6 +32,9 @@ class Level:
     table: str = ""
 
 
+OVER_DOUBT = "앞에 적힌 제목 "  # 앞의 제목이 이 표에도 걸릴 수 있다는 경고의 첫머리
+
+
 @dataclass
 class Source:
     """값이 적힌 표 하나와 그 위아래의 글. 평가자가 원문과 견주어 볼 수 있게 값과 함께 돌려준다."""
