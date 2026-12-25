@@ -14,8 +14,11 @@ from collections.abc import Callable, Sequence
 from itertools import pairwise
 
 from .accounts import ACCOUNT_LABELS, plain, with_particle
+from .captions import statement_title, without_number
 from .periods import Period
 from .state import Row, Source
+from .titles import is_table_name
+from .units import strip_unit
 
 COST_DOUBT = "비용을 빼는 금액의 표시(괄호나 △)로 적은 것으로 보고 양수로 읽었습니다. 확인하세요"
 INCOME = frozenset({"revenue", "cogs", "gross_profit", "sga", "operating_income", "net_income"})
@@ -134,8 +137,13 @@ def sums_wrong(
 
 def _goes_on(before: Source, after: Source) -> bool:
     """같은 재무제표 이름, 기간 제목, 단위 아래에 이어진 표인가."""
-    same = (before.where, before.heading, before.unit) == (after.where, after.heading, after.unit)
-    return same and bool(before.where)
+    if after.rival or not before.where:
+        return False
+    for line in after.caption:  # '재무현황'처럼 다른 이름이 적혀 있으면 새로 시작한 표다
+        named = is_table_name(without_number(strip_unit(line)))
+        if named and statement_title(line) != before.where:
+            return False
+    return (before.where, before.heading, before.unit) == (after.where, after.heading, after.unit)
 
 
 def _by_nature(sources: Sequence[Source], r: Row) -> bool:

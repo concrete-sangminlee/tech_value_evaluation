@@ -11,7 +11,7 @@ from tve_core.documents.safety import UnreadableDocumentError
 from tve_core.financials import FinancialExtract
 from tve_core.financials.accounts import with_particle
 
-from .builders import make_hwpx, make_pdf
+from .builders import make_hwpx, make_pdf, make_xlsx
 
 HEAD = "과 목 주석 제 5(당) 기 제 4(전) 기"
 SPAN = (
@@ -297,3 +297,13 @@ def test_statement_and_group_in_the_first_columns() -> None:
 def test_particles_follow_the_last_letter() -> None:
     assert with_particle("매출원가", "을", "를") == "매출원가를"
     assert with_particle("영업이익", "을", "를") == "영업이익을"
+
+
+def test_table_after_a_competitor_title_does_not_go_on_from_the_statement() -> None:
+    head = ("(단위: 천원)", ["구분", "2025년", "2024년"])
+    own = (["매출액", "1,500", "1,200"], ["매출원가", "900", "720"], ["영업이익", "200", "150"])
+    names = ("경쟁사 현황", ["기업명", "주요제품", "설립"], ["한빛전자", "센서", "2010"])
+    other = ("재무현황", *head, ["당기순이익", "600", "500"])
+    rows = [[r] if isinstance(r, str) else r for r in ("손익계산서", *head, *own, *names, *other)]
+    fx = read(ingest(make_xlsx({"Sheet1": rows}), "자료.xlsx"))
+    assert not amounts(fx, "net_income") and amounts(fx, "revenue")["2025"] == 1500
