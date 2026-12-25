@@ -202,3 +202,14 @@ def parse_number(token: str) -> float | None:
     digits = re.sub(r"[^\d.]", "", t)
     value = float(digits)
     return -value if negative else value
+
+
+def with_particle(word: str, closed: str, opened: str) -> str:
+    """받침이 있으면 closed, 없으면 opened를 붙인 말: '매출원가를', '영업이익을'."""
+    last = ord(word[-1]) - ord("가")
+    return word + (closed if 0 <= last < 11172 and last % 28 else opened)
+
+
+def plain(value: float) -> str:
+    """경고에 적을 금액: 1.523e+10이 아니라 15,230,000,000."""
+    return f"{value:,.4f}".rstrip("0").rstrip(".")

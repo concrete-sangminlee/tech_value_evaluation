@@ -478,8 +478,11 @@ def latest_full_year(names: Sequence[str], columns: dict[str, Period]) -> str | 
 
 
 def listed(names: Sequence[str], columns: dict[str, Period]) -> str:
-    """사람이 고를 기간의 이름. 해를 아는 열이 있으면 '표3 열2' 같은 열은 뺀다."""
+    """사람이 고를 기간의 이름. 표 번호로만 부르는 열은 되도록 뺀다."""
     dated = [n for n in names if n in columns and columns[n].year] or list(names)
+    closing = closing_month(columns.values())
+    whole = [n for n in dated if closing != 0 and is_full_year(columns[n], closing)]
+    dated = whole or dated  # 분기 열보다 한 해 전체의 열을 고르게 한다
     more = f" 외 {len(dated) - _LISTED}개" if len(dated) > _LISTED else ""
     return ", ".join(dated[:_LISTED]) + more
 

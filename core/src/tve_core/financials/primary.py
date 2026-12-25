@@ -11,8 +11,9 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 
-from .accounts import ACCOUNT_LABELS
+from .accounts import ACCOUNT_LABELS, plain, with_particle
 from .periods import Period
 from .state import Row, Source
 
@@ -29,6 +30,7 @@ _BALANCE = frozenset(
 )
 _PARTS = frozenset({"receivables", "inventories", "payables"})  # 주석에서 나누어 적는 잔액
 _SPREAD = frozenset({"depreciation", "amortization", "interest_expense"})
+_ROUNDING = 3  # 단위를 줄이며 반올림해 생기는 차이
 _LONG = 15  # 표가 이만큼 있으면 주석이 달린 감사보고서나 사업보고서로 본다
 _LEAST = 3  # 이만큼의 항목이 함께 있어야 본표로 본다
 
@@ -45,8 +47,9 @@ def ranked(
         if r.source >= 0:
             seen[r.source].add(r.account)
     income = {n for n, a in seen.items() if "revenue" in a and len(a & INCOME) >= _LEAST}
-    for n in sorted(seen):  # 다음 쪽으로 이어진 손익계산서
-        if n - 1 in income and _goes_on(sources[n - 1], sources[n]) and not seen[n] & seen[n - 1]:
+    for before, n in pairwise(sorted(seen)):  # 다음 쪽으로 이어진 손익계산서
+        joined = before in income and _goes_on(sources[before], sources[n])
+        if joined and not seen[n] & seen[before]:
             income.add(n)
     balance = {n for n, a in seen.items() if len(a & _BALANCE) >= 2 and n not in income}
     covered = {name(r.period) for r in rows if r.source in income}
@@ -61,8 +64,8 @@ def ranked(
         else:
             kept.append(r)
     notes = [
-        f"손익계산서에서 {ACCOUNT_LABELS[account]}를 찾지 못했습니다. 다른 표의 '{text}' 행은 일부 "
-        "금액일 수 있어 쓰지 않았습니다. 원문을 보고 직접 입력하세요"
+        f"손익계산서에서 {with_particle(ACCOUNT_LABELS[account], '을', '를')} 찾지 못했습니다. "
+        f"다른 표의 '{text}' 행은 일부 금액일 수 있어 쓰지 않았습니다. 원문을 보고 직접 입력하세요"
         for account, text in left.items()
     ]
 
@@ -94,6 +97,39 @@ def signs_checked(rows: Sequence[Row], name: Callable[[Period], str]) -> set[tup
                 right = abs(found[whole] - found[part] - found[total]) <= 2
                 sure[source, part] = sure.get((source, part), True) and right
     return {key for key, right in sure.items() if right}
+
+
+def sums_wrong(
+    rows: Sequence[Row], sources: Sequence[Source], name: Callable[[Period], str]
+) -> list[str]:
+    """같은 표에서 '매출액 - 매출원가 = 매출총이익'처럼 맞아야 할 합이 맞지 않으면 알릴 말.
+
+    잘못 읽었거나 원문에 오타가 있는 경우다.
+    """
+    tables: dict[tuple[int, str], dict[str, Row]] = defaultdict(dict)
+    for r in rows:
+        if r.source >= 0:
+            tables[r.source, name(r.period)].setdefault(r.account, r)
+    told = []
+    for (_, period), found in tables.items():
+        for total, first, sign, second in (
+            ("gross_profit", "revenue", -1, "cogs"),
+            ("total_assets", "total_liabilities", 1, "total_equity"),
+        ):
+            if not {total, first, second} <= found.keys():
+                continue
+            t, a, b = (found[k] for k in (total, first, second))
+            worked = a.value + sign * b.value
+            if abs(worked - t.value) > max(_ROUNDING, abs(a.value) * 1e-5):
+                one, two, sum_of = (ACCOUNT_LABELS[k] for k in (first, second, total))
+                verb = "에서" if sign < 0 else "에"
+                told.append(
+                    f"{period} {one} {plain(a.value)}{verb} {two} {plain(b.value)}"
+                    f"{'만큼 빼면' if sign < 0 else '만큼 더하면'} {plain(worked)}인데 "
+                    f"{with_particle(sum_of, '은', '는')} {plain(t.value)}입니다. 잘못 읽었거나 "
+                    "원문에 오타가 있을 수 있으니 원문과 비교하세요"
+                )
+    return told
 
 
 def _goes_on(before: Source, after: Source) -> bool:
