@@ -19,7 +19,7 @@ from tve_engine.models import CurrencyUnit
 
 from ..documents.models import Anchor, Block, Document
 from ..evidence.verify import normalize
-from .accounts import ACCOUNT_LABELS, match_account
+from .accounts import ACCOUNT_LABELS, match_account, plain
 from .captions import name_year
 from .dating import year_finder
 from .periods import (
@@ -228,8 +228,8 @@ def _first_values(
             continue
         warnings.append(
             f"{first.period} {ACCOUNT_LABELS[first.account]} 금액이 두 곳에서 다릅니다: "
-            f"'{first.row_text[:50]}'의 {first.value:,.10g}{_unit_name(first)}, "
-            f"'{other.row_text[:50]}'의 {other.value:,.10g}{_unit_name(other)}. "
+            f"'{first.row_text[:50]}'의 {plain(first.value)}{_unit_name(first)}, "
+            f"'{other.row_text[:50]}'의 {plain(other.value)}{_unit_name(other)}. "
             "앞의 값을 썼으니 회사 전체의 값이 맞는지 확인하세요"
         )
     return values, warnings

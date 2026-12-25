@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
 from functools import lru_cache
@@ -83,6 +84,30 @@ def _stand_up(char: dict[str, Any]) -> dict[str, Any]:
     return {**char, **box, "width": x1 - x0, "height": bottom - top, "upright": True}
 
 
+def _hidden_spaces(chars: list[dict[str, Any]]) -> set[tuple[float, float]]:
+    """다른 글자 위에 겹쳐 찍힌 빈칸의 자리.
+
+    양쪽 맞춤으로 저장한 PDF에는 이런 빈칸이 있어 '31,630'이 '3 1,630'으로 갈라진다.
+    """
+    lines: dict[int, list[tuple[float, float]]] = {}
+    for c in chars:
+        if not c["text"].isspace():
+            lines.setdefault(round(c["top"]), []).append((c["x0"], c["x1"]))
+    for spans in lines.values():
+        spans.sort()
+    found = set()
+    for c in chars:
+        if not c["text"].isspace():
+            continue
+        middle = (c["x0"] + c["x1"]) / 2
+        for top in range(round(c["top"]) - 1, round(c["top"]) + 2):
+            spans = lines.get(top, [])
+            n = bisect_right(spans, (middle, float("inf"))) - 1
+            if n >= 0 and middle < spans[n][1]:
+                found.add((c["x0"], c["top"]))
+    return found
+
+
 def _image_share(page: Any) -> float:
     """그림이 쪽을 덮는 비율. 스캐너가 한 쪽을 여러 조각으로 저장하기도 해 넓이를 더한다."""
     covered = 0.0
@@ -110,7 +135,13 @@ def parse_pdf(data: bytes) -> ParsedContent:
         for page_no, page in enumerate(pdf.pages, start=1):
             # 옆으로 누운 글자는 그대로 읽으면 숫자가 거꾸로 되거나 한 낱말씩 끊긴다
             sideways = [c for c in page.chars if _is_sideways(c)]
-            body = page.filter(lambda o: not _is_sideways(o)) if sideways else page
+            covered = _hidden_spaces(page.chars)
+
+            def shown(o: dict[str, Any], covered: set[tuple[float, float]] = covered) -> bool:
+                space = o.get("object_type") == "char" and o["text"].isspace()
+                return not _is_sideways(o) and not (space and (o["x0"], o["top"]) in covered)
+
+            body = page.filter(shown) if sideways or covered else page
             lines = (body.extract_text() or "").splitlines()
             for up in (True, False):
                 group = [_stand_up(c) for c in sideways if (c["matrix"][1] > 0) == up]
@@ -162,6 +193,8 @@ def parse_pdf(data: bytes) -> ParsedContent:
 _SECTION_CONDITION = re.compile(r"\[(<=|>=|<>|<|>|=)(-?\d+(?:\.\d+)?)\]")
 _FORMAT_LITERAL = re.compile(r'"[^"]*"|\\.|[_*].|\[[^\]]*\]')
 _YEAR_FORMAT = re.compile(r'(?:[0#]+|General)((?:\s|"[^"]*"|\\.|[()]|[^\W\d_])+)')
+_UNIT_CELL = re.compile(r"단위[^가-힣]*(천|백만|십억)\s*원")
+_UNIT_CELL_MAX = 40
 _YEAR_MARK = re.compile(
     r"(?:년도?)?\s*\(?\s*(?:[ABEFP]|추정치?|예상치?|예측|전망|계획|목표|잠정|가결산|실적|결산|말)?\s*\)?"
 )
@@ -203,6 +236,18 @@ def _display_scale(value: float, number_format: str) -> int:
     return sections[1 if value < 0 and len(sections) > 1 else 0][2]
 
 
+def _written_scale(text: str) -> int:
+    """'(단위: 백만원)'이면 2, '(단위: 천원)'이면 1. 단위를 적은 칸이 아니면 0."""
+    m = _UNIT_CELL.search(text) if len(text) < _UNIT_CELL_MAX else None
+    return {"천": 1, "백만": 2, "십억": 3}[m[1]] if m else 0
+
+
+def _as_shown(value: float, number_format: str) -> str:
+    """엑셀 화면에 보이는 자릿수로 반올림한 글."""
+    m = re.search(r"\.([0#?]+)", number_format.partition(";")[0])
+    return f"{value:.{len(m[1]) if m else 0}f}"
+
+
 def _year_literal(value: object, number_format: str) -> str:
     """'0"E"' 서식의 2026은 화면에 '2026E'로 보인다. 연도에 붙어 보이는 글자를 돌려준다."""
     if not isinstance(value, int) or isinstance(value, bool) or not 1990 <= value <= 2100:
@@ -237,6 +282,7 @@ def parse_xlsx(data: bytes) -> ParsedContent:
         if ws.sheet_state != "visible":
             sheet = f"{ws.title} {HIDDEN_SHEET_MARK}"
         rows_f = ws_f.iter_rows(values_only=True)
+        written = 0  # 시트에 적힌 금액 단위가 줄여 보이는 천 단위 횟수: 백만원이면 2
         for r_no, row_cells in enumerate(ws.iter_rows(), start=1):
             row = [c.value for c in row_cells]
             row_f = next(rows_f, ())
@@ -251,12 +297,15 @@ def parse_xlsx(data: bytes) -> ParsedContent:
                 cells.pop()
             if not any(cells):
                 continue
+            written = next((n for c in cells if (n := _written_scale(c))), written)
             for c_no, (cell, value) in enumerate(zip(row_cells, row, strict=True), start=1):
                 if literal := _year_literal(value, _number_format(cell)):
                     cells[c_no - 1] += literal
                 if isinstance(value, int | float) and not isinstance(value, bool) and value:
                     scale = _display_scale(value, _number_format(cell))
-                    if scale:
+                    if scale and scale == written:  # '(단위: 백만원)' 아래에 백만 단위로 보인다
+                        cells[c_no - 1] = _as_shown(value / 1000**scale, _number_format(cell))
+                    elif scale:
                         where = f"{get_column_letter(c_no)}{r_no}"
                         scaled.setdefault((sheet, scale), []).append(where)
             if sheet != ws.title and ws.title not in hidden:
@@ -317,6 +366,12 @@ def parse_hwpx(data: bytes) -> ParsedContent:
         sections = sorted(
             (int(m.group(1)), name) for name in zf.namelist() if (m := _SECTION_RE.match(name))
         )
+        manifest = "META-INF/manifest.xml"
+        if manifest in zf.namelist() and b"encryption-data" in zf.read(manifest):
+            raise UnreadableDocumentError(
+                "암호를 걸었거나 배포용으로 저장한 한글 파일이라 읽을 수 없습니다. 암호를 풀어 "
+                "다시 저장하거나, 한글에서 PDF로 저장해 올려 주세요"
+            )
         for sec_no, name in sections:
             root = SafeET.fromstring(zf.read(name))
             tracked = tracked or any(
@@ -331,7 +386,16 @@ def parse_hwpx(data: bytes) -> ParsedContent:
             "변경 내용 추적이 남아 있는 문서입니다. 삽입한 글은 넣고 삭제한 글은 빼고 읽었으니 "
             "확정된 내용인지 원본에서 확인하세요"
         )
+    boxed = sum("/box:" in b.anchor.locator for b in blocks)
+    if boxed > _MANY_BOXES and boxed * 2 > len(blocks):
+        warnings.append(
+            "글 대부분이 글상자에 흩어져 있어 표의 행과 열을 알 수 없습니다. PDF를 한글로 바꾼 "
+            "파일이면 원래의 PDF를 올려 주세요"
+        )
     return ParsedContent(blocks=blocks, warnings=warnings)
+
+
+_MANY_BOXES = 30
 
 
 def _hwpx_text(paragraph: Any) -> str:

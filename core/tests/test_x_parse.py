@@ -218,7 +218,7 @@ def test_xlsx_warns_when_the_cell_format_scales_amounts() -> None:
     def edit(wb) -> None:  # type: ignore[no-untyped-def]
         ws = wb.active
         ws.title = "손익"
-        for row in (["(단위: 백만원)"], ["매출액", 1_500_000_000, 1_200_000_000], ["비율", 1200]):
+        for row in (["(단위: 원)"], ["매출액", 1_500_000_000, 1_200_000_000], ["비율", 1200]):
             ws.append(row)
         ws["B2"].number_format = ws["C2"].number_format = "#,##0,,"
         ws["B3"].number_format = "#,##0"
@@ -228,6 +228,20 @@ def test_xlsx_warns_when_the_cell_format_scales_amounts() -> None:
     (warning,) = doc.warnings
     assert "'손익'" in warning and "2개(B2 등)" in warning
     assert "백만 단위" in warning and "1,000,000배" in warning
+
+
+def test_xlsx_reads_scaled_amounts_as_shown_when_the_unit_agrees() -> None:
+    """실제 회사의 실적 파일은 원으로 저장하고 '(단위: 백만원)' 아래에 백만 단위로 줄여 보인다."""
+
+    def edit(wb) -> None:  # type: ignore[no-untyped-def]
+        ws = wb.active
+        for row in (["(단위: 백만원)"], ["매출액", 1_500_400_000, -1_200_000_000]):
+            ws.append(row)
+        ws["B2"].number_format = "#,##0.0,,"
+        ws["C2"].number_format = "#,##0,,"
+
+    doc = _workbook(edit)
+    assert doc.blocks[1].cells == ("매출액", "1500.4", "-1200") and not doc.warnings
 
 
 @pytest.mark.parametrize(

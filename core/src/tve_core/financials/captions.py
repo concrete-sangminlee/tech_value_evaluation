@@ -376,7 +376,10 @@ def is_harmless(text: str) -> bool:
 def is_known_group(name: str) -> bool:
     """계정 이름 앞의 칸에 적힌 '손익', '재무상태', '당사'처럼 회사 전체의 표를 나눈 이름인가."""
     s = re.sub(r"[()\[\]<>\d.]", "", compact(without_number(name)))
-    return not s or bool(_GROUP.fullmatch(s)) or statement_title(name) is not None
+    if not s or _GROUP.fullmatch(s) or statement_title(name) is not None:
+        return True
+    first, _, rest = name.partition(" ")  # '재무상태표 | 자산 | 유동자산'처럼 묶음을 두 칸에 적었다
+    return bool(rest) and statement_title(first) is not None and is_known_group(rest)
 
 
 def is_item(text: str) -> bool:

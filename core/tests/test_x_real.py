@@ -6,10 +6,12 @@ import pytest
 
 from tests.test_x_fin import amounts, pdf, read, suggest, told
 from tve_core.documents import ingest
-from tve_core.documents.parsers import _FILLED_GAP
+from tve_core.documents.parsers import _FILLED_GAP, _hidden_spaces
+from tve_core.documents.safety import UnreadableDocumentError
 from tve_core.financials import FinancialExtract
+from tve_core.financials.accounts import with_particle
 
-from .builders import make_pdf
+from .builders import make_hwpx, make_pdf, make_xlsx
 
 HEAD = "과 목 주석 제 5(당) 기 제 4(전) 기"
 SPAN = (
@@ -182,8 +184,9 @@ def test_basis_written_without_a_space_after_summary() -> None:
 
 @pytest.mark.parametrize("cut", [2, 3, 4])
 @pytest.mark.parametrize("again", [True, False])
-def test_income_statement_goes_on_to_the_next_page(cut: int, again: bool) -> None:
-    head = ["손익계산서", "(단위: 원)", "과목 2025년 2024년"]
+@pytest.mark.parametrize("title", ["손익계산서", "1. 회사 개요"])
+def test_income_statement_goes_on_to_the_next_page(cut: int, again: bool, title: str) -> None:
+    head = [title, "손익계산서", "(단위: 원)", "과목 2025년 2024년"]
     rows = [r.replace(" 22,23", "").replace(" 27,30", "").replace(" 24,27", "") for r in INCOME]
     second = [*(["- 7 -", head[-1]] if again else ["- 7 -"]), *rows[cut:]]
     fx = read(ingest(make_pdf([[*head, *rows[:cut]], second]), "재무제표.pdf"))
@@ -197,3 +200,120 @@ def test_side_by_side_in_a_text_file() -> None:
     fx = read(ingest("\n".join((*rows, *body)).encode(), "재무상태표.csv"))
     assert amounts(fx, "current_liabilities") == {"2025": 300000}
     assert amounts(fx, "total_liabilities") == {"2025": 400000}
+
+
+def scaled_sheet(unit: str, number_format: str) -> FinancialExtract:
+    """셀에는 원 단위로 저장하고 서식으로 줄여 보인 엑셀."""
+    import io
+
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    rows: list[list[object]] = [
+        ["연결손익계산서"],
+        [unit],
+        ["구분", 2025, 2024],
+        ["매출액", 7_669_524_617_938, 7_864_033_123_456],
+        ["영업이익", 771_082_697_170, 495_278_000_000],
+    ]
+    for row in rows:
+        sheet.append(row)
+    for row_cells in sheet.iter_rows(min_row=4, min_col=2):
+        for cell in row_cells:
+            cell.number_format = number_format
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return read(ingest(buffer.getvalue(), "실적.xlsx"))
+
+
+def test_amounts_are_read_as_the_sheet_shows_them() -> None:
+    fx = scaled_sheet("(단위: 백만원)", "#,##0,,")
+    assert amounts(fx, "revenue") == {"2025": 7669525, "2024": 7864033}
+    found = suggest(fx).base_year_revenue
+    assert found is not None and found.value == pytest.approx(7669525)
+    assert not told(fx, "줄어 보입니다")
+
+
+def test_shown_scale_that_differs_from_the_unit_is_told() -> None:
+    fx = scaled_sheet("(단위: 원)", "#,##0,,")
+    assert amounts(fx, "revenue")["2025"] == 7_669_524_617_938 and told(fx, "줄어 보입니다")
+
+
+def test_two_periods_in_one_line() -> None:
+    line = "당기(제17기)\t2024년 12월 31일 현재 전기(제16기)\t2023년 12월 31일 현재"
+    head = ["과\t목", "제 17(당) 기", "", "제 16(전) 기", ""]
+    rows = [head, ["Ⅰ. 유동자산", "", "33,170,374", "", "32,703,240"]]
+    data = make_hwpx(["1. 재 무 상 태 표", line, "(단위:  원)"], rows)
+    fx = read(ingest(data, "재무상태표.hwpx"))
+    assert amounts(fx, "current_assets") == {"2024": 33170374, "2023": 32703240}
+
+
+def test_sum_that_does_not_add_up_is_told() -> None:
+    rows = ("매출액 23,961,422 21,255,000", "매출원가 2,363,092 19,854,000")
+    fx = read(
+        pdf(
+            "손익계산서",
+            "(단위: 천원)",
+            "과목 2018년 2017년",
+            *rows,
+            "매출총이익 1,598,330 1,401,000",
+        )
+    )
+    assert told(fx, "2018 매출액 23,961,422", "오타") and not told(fx, "2017 매출액")
+
+
+def test_space_drawn_over_a_digit() -> None:
+    def char(text: str, x0: float, x1: float) -> dict[str, object]:
+        return {"text": text, "x0": x0, "x1": x1, "top": 255.7}
+
+    chars = [char("3", 318.7, 323.4), char(" ", 318.8, 321.2), char("1", 323.5, 328.2)]
+    apart = [char("3", 100.0, 104.7), char(" ", 104.7, 107.1), char("1", 140.0, 144.7)]
+    assert _hidden_spaces(chars) == {(318.8, 255.7)} and not _hidden_spaces(apart)
+
+
+def test_encrypted_hwpx_says_what_to_do() -> None:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO(make_hwpx(["재무상태표"]))
+    with zipfile.ZipFile(buffer, "a") as archive:
+        archive.writestr("META-INF/manifest.xml", "<m><e><encryption-data/></e></m>")
+    with pytest.raises(UnreadableDocumentError, match="배포용"):
+        ingest(buffer.getvalue(), "결산.hwpx")
+
+
+def test_statement_and_group_in_the_first_columns() -> None:
+    head = "구분,과목대분류,과목중분류,2022년,2021년"
+    rows = (
+        "재무상태표,자산,I. 유동자산,1730650,1514570",
+        "재무상태표,자산,자산총계,12080000,9895740",
+    )
+    fx = read(ingest("\n".join(("(단위: 천원)", head, *rows)).encode(), "재무제표.csv"))
+    assert amounts(fx, "current_assets") == {"2022": 1730650, "2021": 1514570}
+    assert amounts(fx, "total_assets")["2022"] == 12080000
+
+
+def test_particles_follow_the_last_letter() -> None:
+    assert with_particle("매출원가", "을", "를") == "매출원가를"
+    assert with_particle("영업이익", "을", "를") == "영업이익을"
+
+
+@pytest.mark.parametrize(
+    "line", ["손익계산서 (계속)", "(앞 쪽에서 계속)", "(주) 감사받지 않은 재무제표임"]
+)
+def test_line_inside_the_statement_does_not_end_it(line: str) -> None:
+    rows = [r.replace(" 22,23", "").replace(" 27,30", "").replace(" 24,27", "") for r in INCOME]
+    fx = read(pdf("손익계산서", "(단위: 원)", "과목 2025년 2024년", *rows[:3], line, *rows[3:]))
+    assert amounts(fx, "operating_income")["2025"] == 2_000_000_000
+
+
+def test_table_after_a_competitor_title_does_not_go_on_from_the_statement() -> None:
+    head = ("(단위: 천원)", ["구분", "2025년", "2024년"])
+    own = (["매출액", "1,500", "1,200"], ["매출원가", "900", "720"], ["영업이익", "200", "150"])
+    names = ("경쟁사 현황", ["기업명", "주요제품", "설립"], ["한빛전자", "센서", "2010"])
+    other = ("재무현황", *head, ["당기순이익", "600", "500"])
+    rows = [[r] if isinstance(r, str) else r for r in ("손익계산서", *head, *own, *names, *other)]
+    fx = read(ingest(make_xlsx({"Sheet1": rows}), "자료.xlsx"))
+    assert not amounts(fx, "net_income") and amounts(fx, "revenue")["2025"] == 1500

@@ -21,6 +21,20 @@ _NEXT_NAME = re.compile(
 )
 
 
+_BOTH_SPANS = re.compile(
+    r"(당\s*기\s*\(?.*?\d{4}\s*년.*?(?:현재|까지))\s+(전\s*기\s*\(?.*?\d{4}\s*년.*(?:현재|까지))\s*$"
+)
+
+
+def split_spans(blocks: Sequence[Block]) -> list[Block]:
+    """'당기(제17기) 2024년 … 현재 전기(제16기) 2023년 … 현재'처럼 한 줄에 적은 두 기간을 나눈다."""
+    out: list[Block] = []
+    for b in blocks:
+        m = _BOTH_SPANS.match(b.text.strip()) if b.cells is None else None
+        out.extend([_text(b, [m[1]]), _text(b, [m[2]])] if m else [b])
+    return out
+
+
 def split_sides(blocks: Sequence[Block]) -> list[Block]:
     """제목이 좌우로 되풀이되는 표의 행을 왼쪽과 오른쪽으로 나눈다. 다른 줄은 그대로 둔다."""
     out: list[Block] = []

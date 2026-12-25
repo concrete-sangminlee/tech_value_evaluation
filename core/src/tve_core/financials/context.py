@@ -37,7 +37,7 @@ from .periods import (
     title_texts,
     without_years,
 )
-from .primary import COST_DOUBT, ranked, signs_checked, without_notes
+from .primary import COST_DOUBT, ranked, signs_checked, sums_wrong, without_notes
 from .scope import chapter_of, plan_chapter, says_actual
 from .state import Dropped, Row, Section, Source
 from .titles import noted
@@ -356,6 +356,8 @@ class ContextReader(HeaderReader):
             replace(r, doubt="") if r.doubt == COST_DOUBT and (r.source, r.account) in sure else r
             for r in self.rows
         ]
+        wrong = sums_wrong(self.rows, self.sources, name)
+        self.warnings.extend(wrong)
         found = without_notes(self.rows, self.sources, self.main, name)
         if found is None:
             return

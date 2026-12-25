@@ -84,7 +84,7 @@ from .periods import (
 )
 from .primary import COST_DOUBT
 from .scope import mark_used, next_statement, open_level, saw_row, set_caption, softened
-from .sides import split_sides
+from .sides import split_sides, split_spans
 from .signs import by_count, fit_signs
 from .state import Dropped, Row, Section, Source
 from .titles import EVENT_LABEL, headed, is_event
@@ -169,7 +169,7 @@ class StatementReader(CheckReader):
     """문서를 위에서 아래로 읽으며 기간·단위를 적용한다."""
 
     def __init__(self, blocks: Sequence[Block], name: str = "") -> None:
-        self.blocks = arranged(split_sides(blocks))
+        self.blocks = arranged(split_sides(split_spans(blocks)))
         self.rows: list[Row] = []
         self.periods: list[Period] = []
         self.unmatched: list[str] = []
