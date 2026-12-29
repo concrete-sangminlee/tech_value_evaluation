@@ -58,12 +58,12 @@
         {% if not locked and user.has('evaluator') %}<form class="inline" method="post" action="/projects/{{ project.id }}/documents/{{ d.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">지우기</button></form>{% endif %}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">문서가 없습니다</td></tr>{% endfor %}
   </table>
-  {% if not locked %}
+  {% if not locked and user.has('evaluator') %}
   <form class="mt-10" method="post" action="/projects/{{ project.id }}/documents" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.hwp,.txt">
+    <input type="file" name="file" aria-label="올릴 자료" required accept=".pdf,.docx,.xlsx,.hwpx,.hwp,.csv,.txt">
     <button>올리기</button>
-    <p class="muted">PDF·DOCX·XLSX·HWPX·TXT. 업로드 문서는 기밀(C3)로 분류됩니다.</p>
+    <p class="muted">PDF·DOCX·XLSX·HWPX·CSV·TXT. 업로드 문서는 기밀(C3)로 분류됩니다.</p>
   </form>
   {% endif %}
 </section>
@@ -73,8 +73,8 @@
   <p class="muted">외부 조회(특허·통계·웹)에 이 단어가 들어가면 차단합니다. 문서에서 자동 추출한 뒤 보완하세요.</p>
   <form method="post" action="/projects/{{ project.id }}/terms">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="seen" value="{{ seen(terms) }}" autocomplete="off">
-    <textarea name="terms" rows="6">{{ terms | join('\n') }}</textarea>
-    <button {% if locked %}disabled{% endif %}>저장</button>
+    <textarea name="terms" rows="6" aria-label="기밀어 (한 줄에 하나)"{% if not user.has('evaluator') %} readonly{% endif %}>{{ terms | join('\n') }}</textarea>
+    {% if user.has('evaluator') %}<button {% if locked %}disabled{% endif %}>저장</button>{% endif %}
   </form>
 </section>
 </div>
@@ -123,11 +123,11 @@
   <h2>AI 분석</h2>
   {% if not llm_ready %}<p class="issue-warning">LLM 게이트웨이가 설정되지 않았습니다 (TVE_LLM_CONFIG). 입력은 직접 작성할 수 있습니다.</p>{% endif %}
   {% if usage.llm.calls %}<p class="muted">AI 사용량: 호출 {{ usage.llm.calls }}회 · 입력 {{ '{:,}'.format(usage.llm.input_tokens) }} / 출력 {{ '{:,}'.format(usage.llm.output_tokens) }} 토큰{% if usage.llm.cost_usd %} · 약 ${{ '%.2f' % usage.llm.cost_usd }}{% endif %}{% if usage.llm.blocked %} · 정책 차단 {{ usage.llm.blocked }}회{% endif %} · 외부 조회 {{ usage.external.requests }}회</p>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/analysis">
+  {% if user.has('evaluator') %}<form method="post" action="/projects/{{ project.id }}/analysis">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     {% for key, label in AGENT_LABELS.items() %}<label class="mr-12"><input type="checkbox" name="agents" value="{{ key }}" checked> {{ label }}</label>{% endfor %}
     <button {% if locked or not llm_ready %}disabled{% endif %}>분석 실행</button>
-  </form>
+  </form>{% endif %}
   {% for r in agent_reports %}
   <details{% if r.stopped %} open{% endif %}><summary>{{ AGENT_LABELS.get(r.agent, r.agent) }}: AI가 남긴 마지막 요약 <span class="muted">{{ r.at|kst }} · 제안 {{ r.proposals }}건 · 분석 {{ r.findings }}건{% if r.rejected %} · 거부되거나 실패한 도구 호출 {{ r.rejected }}건{% endif %}</span></summary>
     {% if r.stopped %}<p class="issue-warning">{{ r.stopped }}. 조사가 끝나지 않았을 수 있으니 빠진 자료를 확인하세요.</p>{% endif %}
@@ -155,7 +155,7 @@
       <td>{{ p.confidence }}</td>
       <td><span class="chip s-{{ 'done' if p.status == 'accepted' else ('failed' if p.status == 'rejected' else 'pending') }}">{{ p.status }}</span></td>
       <td>
-        {% if not locked and p.status in ['proposed', 'rejected', 'accepted'] %}
+        {% if not locked and user.has('evaluator') and p.status in ['proposed', 'rejected', 'accepted'] %}
         <form class="inline" method="post" action="/projects/{{ project.id }}/proposals/{{ p.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">수용</button></form>
         <form class="inline" method="post" action="/projects/{{ project.id }}/proposals/{{ p.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">거절</button></form>
         {% endif %}
@@ -180,19 +180,20 @@
     <button {% if locked %}disabled{% endif %}>저장</button>
   </form>
   </details>
-  <form class="mt-8" method="post" action="/projects/{{ project.id }}/confirm">
+  {% if user.has('evaluator') %}<form class="mt-8" method="post" action="/projects/{{ project.id }}/confirm">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button {% if locked or input_errors %}disabled{% endif %}>파라미터 확정</button>
-  </form>
+  </form>{% endif %}
 </section>
 
 <section class="card" id="valuation">
   <h2>가치 산정</h2>
   {% if valuation %}
+  {% if not locked and outdated %}<p class="issue-warning" id="outdated"><strong>입력이 바뀌었습니다.</strong> 아래는 이전 입력으로 산정한 값입니다. 파라미터를 확정하고 가치 산정을 다시 실행하세요.</p>{% endif %}
   <table>
     {% set unit = valuation.meta.currency_unit.value %}
     {% set other_methods = [valuation.royalty, valuation.rnpv, valuation.cost, valuation.market] | select | list %}
-    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ {'weighted': '가중평균', 'selected': '방법 채택', 'manual': '평가자 결정'}.get(valuation.conclusion.method, valuation.conclusion.method) }}){% elif other_methods %} (결론 방식 미정: 기술요소법 값){% endif %}</th><td class="num"><strong>{{ valuation.concluded_value|money(unit) }} {{ unit }}</strong></td></tr>
+    <tr><th>최종 평가액{% if valuation.conclusion %} ({{ conclusion_labels.get(valuation.conclusion.method, valuation.conclusion.method) }}){% elif other_methods %} (결론 방식 미정: 기술요소법 값){% endif %}</th><td class="num"><strong>{{ valuation.concluded_value|money(unit) }} {{ unit }}</strong></td></tr>
     <tr><th>기술요소법</th><td class="num">{{ valuation.tech_value|money(unit) }} {{ unit }}</td></tr>
     {% if valuation.royalty %}<tr><th>로열티공제법</th><td class="num">{{ valuation.royalty.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
     {% if valuation.rnpv %}<tr><th>rNPV</th><td class="num">{{ valuation.rnpv.value|money(unit) }} {{ unit }}</td></tr>{% endif %}
@@ -208,9 +209,9 @@
   <p><a href="/projects/{{ project.id }}/model.xlsx">엑셀 모델 내려받기</a></p>
   {% endif %}
   <p class="muted"><a href="/projects/{{ project.id }}/history">산정 이력·입력 변경 보기</a> · <a href="/projects/{{ project.id }}/similar">유사 과거 평가와 가정 비교</a></p>
-  <form method="post" action="/projects/{{ project.id }}/valuation">
+  {% if user.has('evaluator') %}<form method="post" action="/projects/{{ project.id }}/valuation">
     <input type="hidden" name="csrf" value="{{ csrf }}"><button {% if locked %}disabled{% endif %}>가치 산정 실행</button>
-  </form>
+  </form>{% endif %}
 </section>
 
 <section class="card" id="benchmark">
@@ -299,6 +300,8 @@
   {% endif %}
   {% if report and approval.may_review and not approval.signed and not locked %}
   <form method="post" action="/projects/{{ project.id }}/gates/review" id="quality">
+    {# 칸에서 Enter를 누르면 브라우저는 첫 제출 단추를 누른다. 쓸 수 없는 단추를 맨 앞에 두어 아무것도 보내지 않게 한다 #}
+    <button type="submit" disabled hidden></button>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <h3 class="h-sub">내부 품질관리 점검표 (검토자)</h3>
     <p class="muted">{{ checklist.title }}. 모두 적합 또는 해당 없음이어야 검토를 통과시킬 수 있고, 보완 항목이 있으면 의견을 적어 반려합니다. 회색 글씨는 자동 점검 참고이며 판단은 검토자가 합니다.</p>
@@ -315,8 +318,8 @@
       {% endfor %}
     </table></div>
     <p><label>반려 사유 (반려할 때. 보완 항목의 의견은 자동으로 붙습니다) <input type="text" name="comment" maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label></p>
-    <button class="secondary">검토 승인 (검토자)</button>
-    <button class="secondary" formaction="/projects/{{ project.id }}/return">보완 요청 (반려)</button>
+    <button>검토 승인 (검토자)</button>
+    <button class="caution" formaction="/projects/{{ project.id }}/return">보완 요청 (반려)</button>
   </form>
   {% endif %}
   {% if quality %}
@@ -325,12 +328,12 @@
     <ul>{% for item in quality.checklist.items %}{% set r = quality.items.get(item.id) %}{% if r and (r.verdict == 'fix' or r.note) %}<li>{{ item.id }} {{ verdict_label.get(r.verdict, '미판정') }}: {{ r.note }}</li>{% endif %}{% endfor %}</ul>
   </details>
   {% endif %}
-  {% if approval.may_approve %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" {% if locked %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
+  {% if approval.may_approve and not locked %}<form class="inline" method="post" action="/projects/{{ project.id }}/gates/approval"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if not report %}disabled{% endif %}>최종 승인 (승인자)</button></form>{% endif %}
   {% if approval.may_approve and not approval.may_review and not locked and report %}
   <form method="post" action="/projects/{{ project.id }}/return">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>반려 사유 (평가자에게 전달) <input type="text" name="comment" required maxlength="2000" placeholder="예: 시장점유율 근거 보완 필요"></label>
-    <button class="secondary">평가자에게 반려</button>
+    <button class="caution">평가자에게 반려</button>
   </form>
   {% endif %}
   {% if locked %}
@@ -340,7 +343,7 @@
     <button class="secondary">개정판 만들기</button>
   </form>
   {% endif %}
-  {% if approval.may_approve %}<form class="inline" method="post" action="/projects/{{ project.id }}/issue"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {% if locked %}disabled{% endif %}>발행 (승인자)</button></form>{% endif %}
+  {% if approval.may_approve and not locked and report %}<p><a class="btn danger" href="/projects/{{ project.id }}/issue">발행 (승인자)</a> <span class="muted">다음 화면에서 내용을 확인한 뒤 발행합니다</span></p>{% endif %}
 </section>
 
 <section class="card" id="time">

@@ -312,7 +312,10 @@ def test_full_flow_from_setup_to_issue(service: ProjectService) -> None:
     approver = TestClient(create_app(service), follow_redirects=False)
     t3 = _login(approver, "park")
     assert approver.post(f"/projects/{pid}/gates/approval", data={"csrf": t3}).status_code == 303
-    assert approver.post(f"/projects/{pid}/issue", data={"csrf": t3}).status_code == 303
+    assert (
+        approver.post(f"/projects/{pid}/issue", data={"agree": "yes", "csrf": t3}).status_code
+        == 303
+    )
     graph = {n["id"]: n["status"] for n in client.get(f"/api/projects/{pid}").json()["graph"]}
     assert graph["review"] == "confirmed" and graph["issued"] == "done"
     issued = client.get(f"/api/projects/{pid}/report").json()["draft"]
