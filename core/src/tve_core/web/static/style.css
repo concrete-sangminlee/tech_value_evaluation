@@ -27,7 +27,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 button, .btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px;
   cursor: pointer; font: inherit; text-decoration: none; display: inline-block; }
 button.secondary { background: #e4e6eb; color: var(--fg); }
-button.danger { background: var(--err); }
+button.danger, .btn.danger { background: var(--err); }
+button.caution { background: #fff; color: var(--err); border: 1px solid var(--err); }
 form.inline { display: inline; }
 input[type=text], input[type=password], input[type=date], select, textarea { font: inherit; padding: 6px 8px;
   border: 1px solid var(--line); border-radius: 6px; width: 100%; }
@@ -78,6 +79,7 @@ form.owner button { margin: 0; }
 /* 화면 배치 보조 클래스. CSP(style-src 'self')가 style 속성을 막으므로 템플릿은 이것만 쓴다 */
 .nowrap { white-space: nowrap; } .wrap { white-space: normal; } .scroll-x { overflow-x: auto; }
 .w-560 { max-width: 560px; } .w-640 { max-width: 640px; } .w-860 { max-width: 860px; }
+.narrow-640 { max-width: 640px; margin: 20px auto; }
 .narrow-420 { max-width: 420px; margin: 40px auto; } .narrow-460 { max-width: 460px; margin: 40px auto; }
 .mt-8 { margin-top: 8px; } .mt-10 { margin-top: 10px; }
 .mr-8 { margin-right: 8px; } .mr-10 { margin-right: 10px; } .mr-12 { margin-right: 12px; }

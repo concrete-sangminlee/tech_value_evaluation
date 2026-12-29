@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}발행 확인 · {{ project.name }}{% endblock %}
+{% block content %}
+{% set unit = valuation.meta.currency_unit.value %}
+<section class="card narrow-640" id="issue">
+  <h1>보고서 발행 확인</h1>
+  <p class="muted">{{ project.name }}{% if project.revision > 1 %} · 개정 {{ project.revision }}판{% endif %}</p>
+  <table>
+    <tr><th scope="row">{{ label }}</th><td class="num"><strong>{{ valuation.concluded_value|money(unit) }} {{ unit }}</strong></td></tr>
+    <tr><th scope="row">평가 목적</th><td>{{ PURPOSES.get(project.purpose, project.purpose) }}</td></tr>
+    <tr><th scope="row">평가기준일</th><td>{{ project.valuation_date }}</td></tr>
+    <tr><th scope="row">의뢰자</th><td>{{ engagement.client or '적지 않음' }}</td></tr>
+    <tr><th scope="row">평가대상</th><td>{{ engagement.scope or '적지 않음' }}</td></tr>
+    <tr><th scope="row">QA</th><td>오류 {{ qa.errors | length }}건 · 경고 {{ qa.warnings | length }}건{% if qa.warnings %} · <a href="/projects/{{ project.id }}/report">보고서에서 확인</a>{% endif %}</td></tr>
+    <tr><th scope="row">보고서 번호</th><td>발행할 때 정합니다 (형식 {{ number_format }})</td></tr>
+    <tr><th scope="row">최종 승인</th><td>{{ '완료' if approved else '아직 최종 승인하지 않았습니다' }}</td></tr>
+  </table>
+  {% if approved %}
+  <p class="issue-warning"><strong>발행하면 이 평가는 잠깁니다.</strong> 입력·보고서를 더 고칠 수 없고, 바꾸려면 개정판을 만들어 검토와 승인을 다시 받아야 합니다.</p>
+  <form method="post" action="/projects/{{ project.id }}/issue" data-nosave>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p><label class="pick di"><input type="checkbox" name="agree" value="yes" required> 최종 평가액과 보고서 내용을 확인했고, 공식 보고서로 발행합니다</label></p>
+    <button class="danger">공식 보고서 발행</button>
+    <a href="/projects/{{ project.id }}#gates">발행하지 않고 돌아가기</a>
+  </form>
+  {% else %}
+  <p class="issue-warning">검토 승인과 최종 승인을 마친 뒤 발행할 수 있습니다.</p>
+  <p><a href="/projects/{{ project.id }}#gates">프로젝트 화면으로 돌아가기</a></p>
+  {% endif %}
+</section>
+{% endblock %}

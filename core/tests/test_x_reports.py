@@ -477,7 +477,9 @@ def test_hwpx_failure_does_not_block_issue(
     monkeypatch.setattr("tve_core.service.exports.render_hwpx", broken)
     web = TestClient(create_app(service), follow_redirects=False)
     token = _login(web, "park")
-    assert web.post(f"/projects/{pid}/issue", data={"csrf": token}).status_code == 303
+    assert (
+        web.post(f"/projects/{pid}/issue", data={"agree": "yes", "csrf": token}).status_code == 303
+    )
     assert service.project(u["kim"], pid).locked
     assert "HWPX 발행본 파일은 만들지 못했습니다" in web.get(f"/projects/{pid}").text
 

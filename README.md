@@ -52,6 +52,7 @@
 | [docs/PHASE_X.md](docs/PHASE_X.md) | Phase X 전 영역 점검 (AI 분석 경로, 계산과 출력물, 자료 읽기, 운영) |
 | [docs/PHASE_Y.md](docs/PHASE_Y.md) | Phase Y 실제 재무제표로 확인 (감사보고서·사업보고서·결산공고) |
 | [docs/PHASE_Z.md](docs/PHASE_Z.md) | Phase Z 실제 한글·엑셀 파일로 확인 |
+| [docs/PHASE_AA.md](docs/PHASE_AA.md) | Phase AA 분석·근거·보고서 고도화 (진행 중) |
 | [docs/PHASE_P.md](docs/PHASE_P.md) | Phase P 시장접근법·유사기업 (거래사례비교법, 유사기업 재무정보, 후보 추천) |
 | [CHANGELOG.md](CHANGELOG.md) | 단계별 변경 내역과 PR 번호 |
 | [docs/architecture/system.md](docs/architecture/system.md) | 시스템 아키텍처 |

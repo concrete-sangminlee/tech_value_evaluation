@@ -79,7 +79,7 @@ for (const [purpose, file] of CASES) {
   await evaluator.locator('form[action$="/input"] button').click();
   await evaluator.waitForLoadState();
   await click(evaluator, '파라미터 확정');
-  await click(evaluator, '가치 산정 실행', /기술가치 [\d,.]+/);
+  await click(evaluator, '가치 산정 실행', /(최종 평가액 \((가중평균|방법 채택|평가자 결정)\)|기술가치) [\d,.]+/);
   await click(evaluator, '보고서 초안 만들기');
 
   // 평가자: 빈 서술 섹션을 채우고 평가자 확인이 필요한 섹션을 승인한다
@@ -109,13 +109,30 @@ for (const [purpose, file] of CASES) {
   await reviewer.goto(`${BASE}/projects/${pid}`);
   // 내부 품질관리 점검표 (실무가이드 <표 8>): 빈 채로는 통과되지 않고, 모두 적합이면 통과
   await click(reviewer, '검토 승인 (검토자)', /점검표/);
+  await reviewer.goto(`${BASE}/projects/${pid}`);  // 앞의 알림을 지운다
   for (const radio of await reviewer.locator('form#quality input[type=radio][value=ok]').all()) {
     await radio.check();
+  }
+  // 의견·반려 사유를 쓰다 Enter를 눌러도 승인되거나 반려되지 않는다
+  for (const name of ['comment', 'n.A1']) {
+    const box = reviewer.locator(`form#quality input[name="${name}"]`);
+    if (!(await box.count())) continue;
+    await box.fill('시장점유율 근거를 보완해 주세요');
+    await box.press('Enter');
+    await reviewer.waitForTimeout(300);
+    assert.equal(await box.inputValue(), '시장점유율 근거를 보완해 주세요', 'Enter로 폼이 보내짐');
+    assert.equal(await reviewer.locator('.flash').count(), 0, 'Enter로 결재가 처리됨');
+    await box.fill('');
   }
   await click(reviewer, '검토 승인 (검토자)', /검토를 승인했습니다/);
   await approver.goto(`${BASE}/projects/${pid}`);
   await click(approver, '최종 승인 (승인자)');
-  await click(approver, '발행 (승인자)', /발행했습니다/);
+  // 발행은 되돌릴 수 없으므로 확인 화면을 거친다
+  await approver.click('a:has-text("발행 (승인자)")');
+  await approver.waitForLoadState();
+  assert.match(await approver.locator('#issue').textContent(), /발행하면 이 평가는 잠깁니다/);
+  await approver.check('input[name=agree]');
+  await click(approver, '공식 보고서 발행', /발행했습니다/);
   const docx = await approver.request.get(`${BASE}/projects/${pid}/report.docx`);
   assert.equal(docx.status(), 200, `${purpose} DOCX 내려받기`);
 

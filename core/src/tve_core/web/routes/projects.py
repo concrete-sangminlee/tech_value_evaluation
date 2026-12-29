@@ -12,14 +12,15 @@ from typing import Any
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from tve_engine.money import format_money
 
 from ... import clock
 from ...auth import Role
 from ...benchmark import ITEMS as BENCHMARK_ITEMS
 from ...benchmark import parse_form as parse_benchmark
+from ...graph import NodeStatus
+from ...headline import CONCLUSION_LABELS, headline
 from ...reports.placeholders import external_outcomes
-from ...service import PURPOSES
+from ...service import PURPOSES, ProjectView
 from ...service._proposal_rules import MONEY_KEYS
 from ...timelog import KINDS as TIME_KINDS
 from ...timelog import format_minutes, parse_minutes
@@ -31,6 +32,10 @@ from ..quality_view import quality_hints
 
 def _yaml(draft: dict[str, Any]) -> str:
     return yaml.safe_dump(draft, allow_unicode=True, sort_keys=False)
+
+
+def _status(project: ProjectView, node: str) -> str:
+    return next((str(n["status"]) for n in project.graph if n["id"] == node), "")
 
 
 def register(app: FastAPI, ui: Ui) -> None:
@@ -105,6 +110,8 @@ def register(app: FastAPI, ui: Ui) -> None:
             input_errors=errors,
             valuation=latest[2] if latest else None,
             external_outcomes=external_outcomes(latest[2]) if latest else [],
+            conclusion_labels=CONCLUSION_LABELS,
+            outdated=_status(project, "valuation") != NodeStatus.DONE,
             review_comments=service.review_comments(user, pid),
             report=report[1] if report else None,
             qa=qa,
@@ -313,8 +320,7 @@ def register(app: FastAPI, ui: Ui) -> None:
     async def valuation(request: Request, pid: str) -> Response:
         await check_csrf(request)
         result = service.run_valuation(user_of(request), pid)
-        unit = result.meta.currency_unit
-        flash(request, f"기술가치 {format_money(result.tech_value, unit)}{unit.value}")
+        flash(request, headline(result))
         return back(pid, "#valuation")
 
     async def _archive(request: Request, params: Any) -> Response:

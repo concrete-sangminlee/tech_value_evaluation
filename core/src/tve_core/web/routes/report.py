@@ -8,7 +8,8 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from ...auth import Role
+from ...auth import Role, require
+from ...headline import value_label
 from ..common import Ui, check_seen
 
 
@@ -186,10 +187,39 @@ def register(app: FastAPI, ui: Ui) -> None:
         flash(request, "평가자에게 반려했습니다. 검토·승인은 다시 해야 합니다")
         return back(pid, "#gates")
 
+    @app.get("/projects/{pid}/issue", response_class=HTMLResponse)
+    async def issue_page(request: Request, pid: str) -> Response:
+        """발행 확인 화면: 되돌릴 수 없는 일이므로 무엇을 발행하는지 보여 주고 한 번 더 묻는다."""
+        user = user_of(request)
+        require(user, Role.APPROVER)
+        project = service.project(user, pid)
+        found = service.latest_valuation(user, pid)
+        if project.locked or found is None or service.latest_report(user, pid) is None:
+            return back(pid, "#gates")
+        return page(
+            request,
+            "issue.html",
+            project=project,
+            valuation=found[2],
+            label=value_label(found[2]),
+            qa=service.report_view(user, pid).qa,
+            engagement=service.engagement(user, pid),
+            approval=service.approval_view(user, pid),
+            approved=any(
+                n["id"] == "approval" and n["status"] == "confirmed" for n in project.graph
+            ),
+            number_format=service.institution().report_no_format,
+        )
+
     @app.post("/projects/{pid}/issue")
     async def issue(request: Request, pid: str) -> Response:
         await check_csrf(request)
-        service.issue(user_of(request), pid)
+        user = user_of(request)
+        if str((await request.form()).get("agree") or "") != "yes":
+            service.project(user, pid)  # 볼 수 없는 평가인지 먼저 확인한다
+            flash(request, "발행 확인 화면에서 확인란을 선택해야 발행합니다", "error")
+            return RedirectResponse(f"/projects/{pid}/issue", status_code=303)
+        service.issue(user, pid)
         flash(request, "보고서를 발행했습니다. 이 평가는 이제 잠깁니다")
         if missing := service.missing_issued_files(user_of(request), pid):
             flash(

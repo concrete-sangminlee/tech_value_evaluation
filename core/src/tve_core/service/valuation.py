@@ -9,12 +9,12 @@ from typing import Any
 from sqlalchemy import select
 from tve_engine import ValuationInput, evaluate_full
 from tve_engine.models import ValuationResult
-from tve_engine.money import format_money
 
 from ..agents.proposals import Proposal
 from ..agents.registry import ANALYSIS_ORDER
 from ..auth import Role, User, require
 from ..graph import NodeStatus
+from ..headline import headline
 from ..storage import ProjectRow, ValuationRow
 from . import _proposal_rules as rules
 from ._common import (
@@ -391,7 +391,7 @@ class ValuationLayer(JobsLayer):
                 "valuation",
                 NodeStatus.DONE,
                 user,
-                "기술가치 " + format_money(evaluation.result.tech_value, inp.meta.currency_unit),
+                headline(evaluation.result),
             )
         return evaluation.result
 
